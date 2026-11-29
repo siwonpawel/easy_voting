@@ -39,6 +39,24 @@ jobs:
         with:
           path: '.'
 
+      # deploy-pages queries the artifact API immediately after upload; the
+      # artifact service indexes new artifacts asynchronously, so wait until
+      # the artifact is actually listed before deploying.
+      - name: Wait for artifact to be indexed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for i in $(seq 1 18); do
+            count=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/artifacts?name=github-pages" --jq '.total_count')
+            if [ "$count" -ge 1 ]; then
+              echo "github-pages artifact is visible (attempt ${i})"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::github-pages artifact never became visible"
+          exit 1
+
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
