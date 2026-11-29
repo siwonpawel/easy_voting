@@ -24,6 +24,13 @@ CREATE TABLE IF NOT EXISTS submissions (
 );
 CREATE INDEX IF NOT EXISTS submissions_voting_key_created_at_idx
 	ON submissions (voting_key, created_at);
+CREATE TABLE IF NOT EXISTS votings (
+	code TEXT PRIMARY KEY,
+	title TEXT NOT NULL,
+	video_ids TEXT NOT NULL,
+	deadline TIMESTAMPTZ NULL,
+	created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
 `
 
 // PostgresStore is a Store backed by PostgreSQL via the pgx stdlib driver.

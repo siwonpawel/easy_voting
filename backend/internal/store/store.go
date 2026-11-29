@@ -5,10 +5,14 @@ package store
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"eurovision-voting/backend/internal/eurovision"
 )
+
+// ErrNotFound is returned by GetVoting when no voting has the given code.
+var ErrNotFound = errors.New("not found")
 
 // Submission is one stored voting submission.
 type Submission struct {
@@ -24,6 +28,16 @@ type VotingSummary struct {
 	Submissions int
 }
 
+// Voting is a managed voting created from the dashboard: a short link plus
+// its ordered video list and an optional deadline.
+type Voting struct {
+	Code      string
+	Title     string
+	VideoIDs  string // ordered, comma-joined, unique
+	Deadline  *time.Time
+	CreatedAt time.Time
+}
+
 // Store persists and reads voting submissions, oldest first.
 type Store interface {
 	// CreateSubmission stores one submission and returns the row id and
@@ -34,4 +48,14 @@ type Store interface {
 	// ListVotings returns all voting keys with at least one submission,
 	// ordered by the time of the first submission, then by voting key.
 	ListVotings(ctx context.Context) ([]VotingSummary, error)
+	// CreateVoting stores a new managed voting with a freshly generated
+	// short code and returns it.
+	CreateVoting(ctx context.Context, title, videoIDs string, deadline *time.Time) (Voting, error)
+	// GetVoting returns the voting with the given short code, or
+	// ErrNotFound.
+	GetVoting(ctx context.Context, code string) (Voting, error)
+	// ListAllVotings returns every managed voting, oldest first.
+	ListAllVotings(ctx context.Context) ([]Voting, error)
+	// DeleteVoting removes a managed voting (never its submissions).
+	DeleteVoting(ctx context.Context, code string) error
 }

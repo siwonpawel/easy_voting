@@ -115,6 +115,38 @@ or just open `http://localhost:8080/dashboard` in a browser and log in with
 those credentials. The dashboard reads everything from the submissions
 table; the voting API itself stays unauthenticated and unchanged.
 
+## Zarządzanie głosowaniami (voting manager)
+
+The dashboard is also a small **voting manager** — the role the Google Form
+used to play — with plain HTML forms (no client-side JavaScript). The whole
+flow:
+
+1. **Organizer creates a voting** at `/dashboard`: Tytuł (e.g.
+   "Ćwierćfinał 1"), a list of **Filmy** (full YouTube URLs or bare IDs, one or
+   more per line — the same extraction rules as the app's link builder), and
+   an optional **Deadline**. The server stores it in its `votings` table and
+   gives it an 8-character short code.
+2. **Organizer shares the short link** `https://<server>/v/<code>` (shown in
+   the dashboard's Link column, e.g. `https://vote.example.com/v/aB3xZ9kQ`).
+   The `PUBLIC_BASE_URL` env var fixes the base when the server sits behind a
+   proxy or runs on another port; otherwise the request's scheme+host is
+   used.
+3. **Voters open the short link** — no auth needed. `GET /v/<code>`
+   redirects (303) to the app with everything it needs:
+   `/?v=<videoIds>&api=<base>&c=<code>`. The app shows the voting exactly as
+   before; the frontend remembers `c` and sends it as `"code"` when
+   submitting. Old, hand-built `?v=…` links keep working forever — without a
+   code there is simply no deadline check.
+4. **After the deadline**, submissions for that voting are rejected with
+   `410 {"error":"voting deadline passed"}`. Viewing the link still works;
+   only new submissions stop. Deleting a voting (the **Usuń** button) removes
+   only the short link and metadata — its submissions and the per-key
+   statistics below stay intact.
+
+Env vars: `PUBLIC_BASE_URL` (base for short links, optional — see
+[backend/README.md](../backend/README.md)); the manager lives behind the same
+`DASHBOARD_USER`/`DASHBOARD_PASS` gate as the rest of `/dashboard`.
+
 ## IMPORTANT: HTTPS vs. plain-HTTP home servers (mixed content)
 
 A page served over **HTTPS** (for example from GitHub Pages) **cannot** call a

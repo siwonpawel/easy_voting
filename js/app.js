@@ -69,6 +69,8 @@ const ui = {
   storageWarned: false,
   /** Base URL of the optional results API (`?api=…`); null when absent or unparseable. */
   apiBase: null,
+  /** Opaque voting code from short links (`?c=…`); null when absent or empty. */
+  votingCode: null,
 };
 
 const oembedCache = new Map();
@@ -96,6 +98,7 @@ function init() {
 
   ui.builderOpen = state.allIds.length === 0;
   ui.apiBase = parseApiParam(params.get('api'));
+  ui.votingCode = parseVotingCode(params.get('c'));
   if (ui.apiBase) setupSendFeature();
 
   bindEvents();
@@ -884,6 +887,20 @@ function parseApiParam(value) {
   }
 }
 
+/**
+ * Parse the optional `c` query parameter — the voting code from the backend's
+ * short links — into an opaque string: trimmed, capped at 64 characters, and
+ * null when absent or empty.
+ *
+ * @param {string | null} value
+ * @returns {string | null}
+ */
+function parseVotingCode(value) {
+  if (!value) return null;
+  const code = value.trim().slice(0, 64);
+  return code || null;
+}
+
 /** Voting key: unique ids, sorted lexicographically, joined by commas. */
 function votingKey() {
   return [...new Set(state.allIds)].sort().join(',');
@@ -985,11 +1002,14 @@ function buildSubmission() {
     const meta = resolveMetadata(id, state.metadata[id], state.fetched[id]);
     return { id, artist: meta.artist, title: meta.title };
   };
-  return {
+  const submission = {
     voter: sendEls.name.value.trim(),
     ranked: state.ranked.map(song),
     unranked: state.sandbox.map(song),
   };
+  // The voting code is included only when the link carried ?c=….
+  if (ui.votingCode) submission.code = ui.votingCode;
+  return submission;
 }
 
 async function submitResults() {
@@ -1010,6 +1030,11 @@ async function submitResults() {
         body: JSON.stringify(buildSubmission()),
       },
     );
+    if (response.status === 410) {
+      sendEls.status.textContent =
+        'Głosowanie zostało zakończone — wyniki nie zostały wysłane.';
+      return;
+    }
     if (!response.ok) throw new Error('Submission rejected');
 
     let id = null;
