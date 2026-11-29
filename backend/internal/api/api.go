@@ -4,9 +4,11 @@ package api
 import (
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -20,6 +22,12 @@ const (
 	maxVoterLength = 200
 	maxSongLength  = 300 // artist and title
 	maxBodyBytes   = 1 << 20
+	maxHistory     = 50 // submissions returned per voter history
+)
+
+var (
+	usernamePattern = regexp.MustCompile(`^[A-Za-z0-9._-]{3,64}$`)
+	pinPattern      = regexp.MustCompile(`^[0-9]{4,8}$`)
 )
 
 // Config holds the server's optional behaviour toggles.
@@ -82,11 +90,13 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/votings/{votingKey}/submissions", s.handleCreateSubmission)
 	mux.HandleFunc("GET /api/votings/{votingKey}/submissions", s.handleListSubmissions)
 	mux.HandleFunc("GET /api/votings/{votingKey}/totals", s.handleTotals)
+	mux.HandleFunc("GET /api/votings/{votingKey}/voters/{voterName}", s.handleVoterHistory)
 	mux.HandleFunc("GET /healthz", s.handleHealth)
 	mux.HandleFunc("GET /dashboard", s.handleDashboard) // registered alongside the API routes, so it wins over static
 	mux.HandleFunc("POST /dashboard/votings", s.handleCreateVotingForm)
 	mux.HandleFunc("POST /dashboard/votings/{code}/delete", s.handleDeleteVotingForm)
 	mux.HandleFunc("GET /v/{code}", s.handleShortLink) // public short link, works regardless of STATIC_DIR
+	mux.HandleFunc("GET /me", s.handleMe)              // personal dashboard, always on
 	if s.staticDir != "" {
 		mux.Handle("/", http.FileServer(http.Dir(s.staticDir)))
 	}
@@ -109,7 +119,9 @@ type submissionRequest struct {
 	Voter    string      `json:"voter"`
 	Ranked   []songInput `json:"ranked"`
 	Unranked []songInput `json:"unranked"`
-	Code     string      `json:"code"` // optional: the managed voting's short code (?c=)
+	Code     string      `json:"code"`     // optional: the managed voting's short code (?c=)
+	Username string      `json:"username"` // optional: account username, together with pin
+	Pin      string      `json:"pin"`      // optional: account PIN, together with username
 }
 
 type createSubmissionResponse struct {
@@ -128,6 +140,19 @@ type submissionResponse struct {
 type listSubmissionsResponse struct {
 	VotingKey   string               `json:"votingKey"`
 	Submissions []submissionResponse `json:"submissions"`
+}
+
+type historyEntry struct {
+	ID        int64                   `json:"id"`
+	CreatedAt string                  `json:"createdAt"`
+	Ranked    []eurovision.RankedSong `json:"ranked"`
+	Unranked  []eurovision.Song       `json:"unranked"`
+}
+
+type voterHistoryResponse struct {
+	Voter       string         `json:"voter"`
+	Count       int            `json:"count"`
+	Submissions []historyEntry `json:"submissions"`
 }
 
 type totalEntry struct {
@@ -168,6 +193,16 @@ func (s *Server) handleCreateSubmission(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	// Optional account: username and pin travel together or not at all.
+	var acct *store.Account
+	if req.Username != "" || req.Pin != "" {
+		if !usernamePattern.MatchString(req.Username) || !pinPattern.MatchString(req.Pin) {
+			writeError(w, http.StatusBadRequest, "username and pin must be provided together")
+			return
+		}
+		acct = &store.Account{Username: req.Username, Pin: req.Pin}
+	}
+
 	// Optional deadline enforcement: only when a managed voting's code was
 	// sent and that voting exists with a deadline in the past. Absent or
 	// unknown codes behave exactly as before (old ?v= links keep working).
@@ -180,12 +215,46 @@ func (s *Server) handleCreateSubmission(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 
-	id, _, err := s.store.CreateSubmission(r.Context(), key, payload)
+	id, _, err := s.store.CreateSubmission(r.Context(), key, req.Code, acct, payload)
+	if errors.Is(err, store.ErrInvalidPin) {
+		writeError(w, http.StatusUnauthorized, "invalid pin")
+		return
+	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to store submission")
 		return
 	}
 	writeJSON(w, http.StatusCreated, createSubmissionResponse{ID: id, Received: len(payload.Ranked)})
+}
+
+// handleVoterHistory returns one voter's submissions for a voting key,
+// newest first (at most 50), with the total matching count.
+func (s *Server) handleVoterHistory(w http.ResponseWriter, r *http.Request) {
+	key := r.PathValue("votingKey")
+	if _, err := eurovision.ValidateVotingKey(key); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	voter := strings.TrimSpace(r.PathValue("voterName"))
+	subs, total, err := s.store.VoterSubmissions(r.Context(), key, voter, maxHistory)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to list submissions")
+		return
+	}
+	out := voterHistoryResponse{
+		Voter:       voter,
+		Count:       total,
+		Submissions: make([]historyEntry, 0, len(subs)),
+	}
+	for _, sub := range subs {
+		out.Submissions = append(out.Submissions, historyEntry{
+			ID:        sub.ID,
+			CreatedAt: sub.CreatedAt.Format(time.RFC3339),
+			Ranked:    sub.Payload.Ranked,
+			Unranked:  sub.Payload.Unranked,
+		})
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) handleListSubmissions(w http.ResponseWriter, r *http.Request) {
