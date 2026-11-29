@@ -21,6 +21,7 @@ func main() {
 	}
 	origins := api.ParseOrigins(os.Getenv("ALLOWED_ORIGINS"))
 	staticDir := os.Getenv("STATIC_DIR")
+	publicBaseURL := os.Getenv("PUBLIC_BASE_URL")
 	dashboardUser := os.Getenv("DASHBOARD_USER")
 	dashboardPass := os.Getenv("DASHBOARD_PASS")
 	if dashboardUser == "" || dashboardPass == "" {
@@ -42,6 +43,7 @@ func main() {
 		StaticDir:      staticDir,
 		DashboardUser:  dashboardUser,
 		DashboardPass:  dashboardPass,
+		PublicBaseURL:  publicBaseURL,
 	})
 	httpServer := &http.Server{
 		Addr:              addr,

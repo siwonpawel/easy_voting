@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -28,6 +29,9 @@ type memStore struct {
 	// timeFn, when set, overrides the createdAt assigned to the next
 	// submissions (used to test ListVotings ordering).
 	timeFn func(id int64) time.Time
+	// managed votings (code -> voting, plus insertion order)
+	votings     map[string]store.Voting
+	votingOrder []string
 }
 
 func (m *memStore) CreateSubmission(_ context.Context, votingKey string, payload eurovision.SubmissionPayload) (int64, time.Time, error) {
@@ -83,8 +87,77 @@ func (m *memStore) ListVotings(_ context.Context) ([]store.VotingSummary, error)
 	return out, nil
 }
 
+func (m *memStore) CreateVoting(_ context.Context, title, videoIDs string, deadline *time.Time) (store.Voting, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.failErr != nil {
+		return store.Voting{}, m.failErr
+	}
+	m.nextID++
+	createdAt := time.Date(2025, 5, 17, 22, 0, int(m.nextID), 0, time.UTC)
+	if m.timeFn != nil {
+		createdAt = m.timeFn(m.nextID)
+	}
+	var code string
+	for attempt := 0; ; attempt++ {
+		c, err := store.GenerateVotingCode()
+		if err != nil {
+			return store.Voting{}, err
+		}
+		if _, exists := m.votings[c]; !exists {
+			code = c
+			break
+		}
+		if attempt > 10 {
+			return store.Voting{}, errors.New("code generation exhausted")
+		}
+	}
+	v := store.Voting{Code: code, Title: title, VideoIDs: videoIDs, Deadline: deadline, CreatedAt: createdAt}
+	m.votings[code] = v
+	m.votingOrder = append(m.votingOrder, code)
+	return v, nil
+}
+
+func (m *memStore) GetVoting(_ context.Context, code string) (store.Voting, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	v, ok := m.votings[code]
+	if !ok {
+		return store.Voting{}, fmt.Errorf("voting %q: %w", code, store.ErrNotFound)
+	}
+	return v, nil
+}
+
+func (m *memStore) ListAllVotings(_ context.Context) ([]store.Voting, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]store.Voting, 0, len(m.votingOrder))
+	for _, code := range m.votingOrder {
+		out = append(out, m.votings[code])
+	}
+	return out, nil
+}
+
+func (m *memStore) DeleteVoting(_ context.Context, code string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.votings, code)
+	m.votingOrder = append([]string{}, filterString(m.votingOrder, code)...)
+	return nil
+}
+
+func filterString(in []string, drop string) []string {
+	out := make([]string, 0, len(in))
+	for _, s := range in {
+		if s != drop {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
 func newTestServer(cfg Config) (*httptest.Server, *memStore) {
-	st := &memStore{}
+	st := &memStore{votings: map[string]store.Voting{}}
 	srv := New(st, cfg)
 	ts := httptest.NewServer(srv.Handler())
 	return ts, st
@@ -117,7 +190,10 @@ func get(t *testing.T, ts *httptest.Server, url string) (int, string, http.Heade
 
 func doRequest(t *testing.T, ts *httptest.Server, req *http.Request) (int, string, http.Header) {
 	t.Helper()
-	resp, err := ts.Client().Do(req)
+	client := ts.Client()
+	// Do not follow redirects: the tests assert the 303 + Location itself.
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := client.Do(req)
 	if err != nil {
 		t.Fatalf("%s %s: %v", req.Method, req.URL, err)
 	}

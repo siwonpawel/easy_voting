@@ -34,6 +34,10 @@ type Config struct {
 	// off and /dashboard answers 404.
 	DashboardUser string
 	DashboardPass string
+	// PublicBaseURL, when set, is the base used for short links (/v/...)
+	// and the dashboard's link column, e.g. "https://vote.example.com".
+	// When empty, the request's scheme and Host header are used.
+	PublicBaseURL string
 }
 
 // Server wires the HTTP handlers to a Store.
@@ -46,6 +50,7 @@ type Server struct {
 	dashboardPass    string
 	dashboardUserSum [sha256.Size]byte
 	dashboardPassSum [sha256.Size]byte
+	publicBase       string
 }
 
 // New creates a Server serving the given store.
@@ -55,6 +60,7 @@ func New(st store.Store, cfg Config) *Server {
 		staticDir:     cfg.StaticDir,
 		dashboardUser: cfg.DashboardUser,
 		dashboardPass: cfg.DashboardPass,
+		publicBase:    strings.TrimRight(cfg.PublicBaseURL, "/"),
 	}
 	if len(cfg.AllowedOrigins) > 0 {
 		s.allowedOrigins = make(map[string]bool, len(cfg.AllowedOrigins))
@@ -78,6 +84,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/votings/{votingKey}/totals", s.handleTotals)
 	mux.HandleFunc("GET /healthz", s.handleHealth)
 	mux.HandleFunc("GET /dashboard", s.handleDashboard) // registered alongside the API routes, so it wins over static
+	mux.HandleFunc("POST /dashboard/votings", s.handleCreateVotingForm)
+	mux.HandleFunc("POST /dashboard/votings/{code}/delete", s.handleDeleteVotingForm)
+	mux.HandleFunc("GET /v/{code}", s.handleShortLink) // public short link, works regardless of STATIC_DIR
 	if s.staticDir != "" {
 		mux.Handle("/", http.FileServer(http.Dir(s.staticDir)))
 	}
@@ -100,6 +109,7 @@ type submissionRequest struct {
 	Voter    string      `json:"voter"`
 	Ranked   []songInput `json:"ranked"`
 	Unranked []songInput `json:"unranked"`
+	Code     string      `json:"code"` // optional: the managed voting's short code (?c=)
 }
 
 type createSubmissionResponse struct {
@@ -156,6 +166,18 @@ func (s *Server) handleCreateSubmission(w http.ResponseWriter, r *http.Request) 
 	if msg != "" {
 		writeError(w, http.StatusBadRequest, msg)
 		return
+	}
+
+	// Optional deadline enforcement: only when a managed voting's code was
+	// sent and that voting exists with a deadline in the past. Absent or
+	// unknown codes behave exactly as before (old ?v= links keep working).
+	if req.Code != "" {
+		if voting, err := s.store.GetVoting(r.Context(), req.Code); err == nil {
+			if voting.Deadline != nil && voting.Deadline.Before(time.Now()) {
+				writeError(w, http.StatusGone, "voting deadline passed")
+				return
+			}
+		}
 	}
 
 	id, _, err := s.store.CreateSubmission(r.Context(), key, payload)
