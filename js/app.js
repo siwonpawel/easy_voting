@@ -59,7 +59,6 @@ const state = {
   metadata: {},
   /** Auto-fetched metadata, in-memory only. */
   fetched: {},
-  editing: null,
   dragging: null,
 };
 
@@ -181,13 +180,12 @@ function rankingRowHtml(id, index, total) {
   const points = pointsForPosition(index + 1, total);
   const pointsLabel = `${points} pkt`;
   const pointsUnit = 'pkt';
-  const editing = state.editing?.id === id;
   const disabledUp = index === 0 ? ' disabled' : '';
   const disabledDown = index === state.ranked.length - 1 ? ' disabled' : '';
   const title = esc(meta.title);
 
   return `
-    <li class="rank-row${editing ? ' is-editing' : ''}" data-song-id="${id}" data-rank-index="${index}" tabindex="-1">
+    <li class="rank-row" data-song-id="${id}" data-rank-index="${index}" tabindex="-1">
       <div class="rank-pos"><span class="sr-only">Pozycja </span>${index + 1}</div>
       <div class="rank-body">
         <span class="drag-handle" draggable="true" title="Przeciągnij, aby zmienić kolejność" aria-hidden="true">⋮⋮</span>
@@ -201,10 +199,7 @@ function rankingRowHtml(id, index, total) {
           decoding="async"
         />
         <div class="song-copy">
-          ${
-            editing
-              ? editFormHtml(id)
-              : `${songTextHtml(meta)}
+          ${songTextHtml(meta)}
             <div class="song-actions">
               <button type="button" class="btn btn-small btn-ghost" data-action="up"${disabledUp} aria-label="Przenieś ${title} wyżej">
                 <span aria-hidden="true">↑</span><span class="btn-label">Wyżej</span>
@@ -212,11 +207,8 @@ function rankingRowHtml(id, index, total) {
               <button type="button" class="btn btn-small btn-ghost" data-action="down"${disabledDown} aria-label="Przenieś ${title} niżej">
                 <span aria-hidden="true">↓</span><span class="btn-label">Niżej</span>
               </button>
-              <button type="button" class="btn btn-small btn-ghost" data-action="edit" aria-label="Edytuj artystę i tytuł: ${title}">
-                Edytuj nazwy
-              </button>
               <button type="button" class="btn btn-small btn-ghost btn-danger" data-action="remove" aria-label="Usuń ${title} z rankingu">
-                Remove
+                Usuń
               </button>
               <a
                 class="yt-link"
@@ -225,8 +217,7 @@ function rankingRowHtml(id, index, total) {
                 rel="noopener noreferrer"
                 aria-label="Otwórz ${title} na YouTube (nowa karta)"
               >YouTube <span aria-hidden="true">↗</span></a>
-            </div>`
-          }
+            </div>
         </div>
       </div>
       <div class="rank-points${points === 0 ? ' is-zero' : ''}" aria-label="${pointsLabel}">
@@ -237,12 +228,11 @@ function rankingRowHtml(id, index, total) {
 
 function sandboxCardHtml(id, index = 0) {
   const meta = resolveMetadata(id, state.metadata[id], state.fetched[id]);
-  const editing = state.editing?.id === id;
   const title = esc(meta.title);
   const featured = index === 0;
 
   return `
-    <article class="song-card${editing ? ' is-editing' : ''}${featured ? ' is-featured' : ''}" data-song-id="${id}" tabindex="-1">
+    <article class="song-card${featured ? ' is-featured' : ''}" data-song-id="${id}" tabindex="-1">
       <span class="drag-handle" draggable="true" title="Przeciągnij, aby ocenić" aria-hidden="true">⋮⋮</span>
       <img
         class="thumb"
@@ -254,16 +244,10 @@ function sandboxCardHtml(id, index = 0) {
         decoding="async"
       />
       <div class="song-copy">
-        ${
-          editing
-            ? editFormHtml(id)
-            : `${songTextHtml(meta)}
+        ${songTextHtml(meta)}
           <div class="song-actions">
             <button type="button" class="btn btn-small btn-primary" data-action="add" aria-label="Dodaj ${title} do rankingu">
               Dodaj do rankingu
-            </button>
-            <button type="button" class="btn btn-small btn-ghost" data-action="edit" aria-label="Edytuj artystę i tytuł: ${title}">
-              Edytuj nazwy
             </button>
             <a
               class="yt-link"
@@ -272,8 +256,7 @@ function sandboxCardHtml(id, index = 0) {
               rel="noopener noreferrer"
               aria-label="Otwórz ${title} na YouTube (nowa karta)"
             >YouTube <span aria-hidden="true">↗</span></a>
-          </div>`
-        }
+          </div>
       </div>
       ${
         featured
@@ -309,27 +292,6 @@ function songTextHtml(meta) {
       <span class="song-artist" data-song-artist>${esc(meta.artist)}</span>
       <span class="song-title" data-song-title>${esc(meta.title)}</span>
     </div>`;
-}
-
-function editFormHtml() {
-  const editing = state.editing ?? { artist: '', title: '' };
-  return `
-    <form class="edit-form" data-edit-form novalidate>
-      <div class="edit-fields">
-        <label>
-          <span>Artysta</span>
-          <input type="text" data-edit-field="artist" value="${esc(editing.artist)}" autocomplete="off" spellcheck="false" />
-        </label>
-        <label>
-          <span>Tytuł piosenki</span>
-          <input type="text" data-edit-field="title" value="${esc(editing.title)}" autocomplete="off" spellcheck="false" />
-        </label>
-      </div>
-      <div class="edit-actions">
-        <button type="submit" class="btn btn-small btn-primary">Zapisz nazwy</button>
-        <button type="button" class="btn btn-small btn-ghost" data-action="cancel-edit">Anuluj</button>
-      </div>
-    </form>`;
 }
 
 function renderSandbox() {
@@ -375,11 +337,6 @@ function bindEvents() {
 
   els.rankingList.addEventListener('click', onRankingClick);
   els.sandboxList.addEventListener('click', onSandboxClick);
-  els.rankingList.addEventListener('submit', onEditSubmit);
-  els.sandboxList.addEventListener('submit', onEditSubmit);
-  els.rankingList.addEventListener('keydown', onListKeydown);
-  els.sandboxList.addEventListener('keydown', onListKeydown);
-  document.addEventListener('input', onEditInput);
 
   els.notice.addEventListener('click', (event) => {
     if (event.target.closest('.banner-close')) els.notice.hidden = true;
@@ -415,10 +372,9 @@ function addToRanking(id) {
 
   state.sandbox.splice(index, 1);
   state.ranked.push(id);
-  state.editing = null;
   saveDraft();
   render();
-  focusSongControl(id, ['up', 'down', 'edit']);
+  focusSongControl(id, ['up', 'down']);
 
   const meta = resolveMetadata(id, state.metadata[id], state.fetched[id]);
   announce(`„${meta.title}” dodano na pozycji ${state.ranked.length}.`);
@@ -430,7 +386,6 @@ function removeFromRanking(id) {
 
   state.ranked.splice(index, 1);
   if (!state.sandbox.includes(id)) state.sandbox.push(id);
-  state.editing = null;
   saveDraft();
   render();
   focusSandboxAdd(id);
@@ -444,10 +399,9 @@ function moveRanked(id, delta) {
 
   state.ranked.splice(index, 1);
   state.ranked.splice(target, 0, id);
-  state.editing = null;
   saveDraft();
   render();
-  focusSongControl(id, delta < 0 ? ['up', 'down', 'edit'] : ['down', 'up', 'edit']);
+  focusSongControl(id, delta < 0 ? ['up', 'down'] : ['down', 'up']);
   announce(`Przeniesiono na pozycję ${target + 1}.`);
 }
 
@@ -462,60 +416,10 @@ function moveToPosition(id, index) {
 
   const target = Math.max(0, Math.min(index, state.ranked.length));
   state.ranked.splice(target, 0, id);
-  state.editing = null;
   saveDraft();
   render();
-  focusSongControl(id, ['up', 'down', 'edit']);
+  focusSongControl(id, ['up', 'down']);
   announce(`Umieszczono na pozycję ${target + 1}.`);
-}
-
-function startEdit(id) {
-  const manual = state.metadata[id] ?? {};
-  const effective = resolveMetadata(id, manual, state.fetched[id]);
-  state.editing = {
-    id,
-    artist: manual.artist || effective.artist,
-    title: manual.title || effective.title,
-  };
-  render();
-
-  const input = document.querySelector(
-    `[data-song-id="${id}"] [data-edit-field="artist"]`,
-  );
-  if (input) {
-    input.focus();
-    input.select();
-  }
-}
-
-function cancelEdit(id) {
-  if (state.editing?.id !== id) return;
-  state.editing = null;
-  render();
-  focusSongControl(id, ['edit']);
-}
-
-function commitEdit(id) {
-  const editing = state.editing;
-  if (!editing || editing.id !== id) return;
-
-  const artist = editing.artist.trim();
-  const title = editing.title.trim();
-
-  if (artist || title) {
-    const entry = {};
-    if (artist) entry.artist = artist;
-    if (title) entry.title = title;
-    state.metadata[id] = entry;
-  } else {
-    delete state.metadata[id];
-  }
-
-  state.editing = null;
-  saveDraft();
-  render();
-  focusSongControl(id, ['edit']);
-  announce('Nazwy zapisane.');
 }
 
 function onRankingClick(event) {
@@ -536,12 +440,6 @@ function onRankingClick(event) {
     case 'remove':
       removeFromRanking(id);
       break;
-    case 'edit':
-      startEdit(id);
-      break;
-    case 'cancel-edit':
-      cancelEdit(id);
-      break;
     default:
       break;
   }
@@ -558,12 +456,6 @@ function onSandboxClick(event) {
   switch (button.dataset.action) {
     case 'add':
       addToRanking(id);
-      break;
-    case 'edit':
-      startEdit(id);
-      break;
-    case 'cancel-edit':
-      cancelEdit(id);
       break;
     case 'play':
       playEmbed(card, id);
@@ -588,30 +480,6 @@ function playEmbed(card, id) {
       allowfullscreen
       loading="lazy"
     ></iframe>`;
-}
-
-function onEditSubmit(event) {
-  const form = event.target.closest('[data-edit-form]');
-  if (!form) return;
-  event.preventDefault();
-  const host = form.closest('[data-song-id]');
-  if (host) commitEdit(host.dataset.songId);
-}
-
-function onEditInput(event) {
-  const field = event.target.closest('[data-edit-field]');
-  if (!field || !state.editing) return;
-  const key = field.dataset.editField;
-  if (key === 'artist' || key === 'title') state.editing[key] = field.value;
-}
-
-function onListKeydown(event) {
-  if (event.key !== 'Escape') return;
-  const form = event.target.closest('[data-edit-form]');
-  if (!form) return;
-  event.preventDefault();
-  const host = form.closest('[data-song-id]');
-  if (host) cancelEdit(host.dataset.songId);
 }
 
 /* --------------------------------------------------------------- Storage */
@@ -677,7 +545,6 @@ function resetVoting() {
   state.ranked = [];
   state.sandbox = [...state.allIds];
   state.metadata = {};
-  state.editing = null;
   render();
   announce('Głosowanie wyczyszczone. Wszystkie piosenki wróciły do piaskownicy.');
 }
@@ -1151,9 +1018,6 @@ function updateSongLabels(id) {
   const meta = resolveMetadata(id, state.metadata[id], state.fetched[id]);
 
   document.querySelectorAll(`[data-song-id="${id}"]`).forEach((card) => {
-    // Never overwrite an open inline editor.
-    if (card.querySelector('[data-edit-field]')) return;
-
     const artistEl = card.querySelector('[data-song-artist]');
     const titleEl = card.querySelector('[data-song-title]');
     if (artistEl) artistEl.textContent = meta.artist;
@@ -1169,8 +1033,6 @@ function updateSongLabels(id) {
         `Przenieś ${meta.title} ${direction === 'up' ? 'wyżej' : 'niżej'}`,
       );
     });
-    const edit = card.querySelector('[data-action="edit"]');
-    if (edit) edit.setAttribute('aria-label', `Edytuj artystę i tytuł: ${meta.title}`);
     const remove = card.querySelector('[data-action="remove"]');
     if (remove) remove.setAttribute('aria-label', `Usuń ${meta.title} z rankingu`);
     const link = card.querySelector('a.yt-link');
@@ -1192,11 +1054,6 @@ function focusSongControl(id, actions) {
     }
   }
 
-  const edit = card.querySelector('[data-action="edit"]:not(:disabled)');
-  if (edit) {
-    edit.focus();
-    return;
-  }
   card.focus();
 }
 
