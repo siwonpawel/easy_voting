@@ -1,0 +1,11 @@
+{
+  "name": "eurovision-easy-voting",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Single-user, fully frontend Eurovision song voting SPA",
+  "scripts": {
+    "test": "node --test",
+    "start": "python3 -m http.server 8000"
+  }
+}
