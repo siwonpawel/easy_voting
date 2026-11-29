@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      name="description"
+      content="Rank Eurovision songs and copy your votes. A single-user, fully frontend voting app — no accounts, no tracking."
+    />
+    <meta name="theme-color" content="#080814" />
+    <title>Eurovision Easy Voting</title>
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop stop-color='%23f472b6'/%3E%3Cstop offset='.55' stop-color='%23a78bfa'/%3E%3Cstop offset='1' stop-color='%2322d3ee'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='16' fill='url(%23g)'/%3E%3Cpath d='M32 12l5.6 12.2 13.4 1.6-9.9 9.1 2.6 13.2L32 41.6 20.3 48.1l2.6-13.2-9.9-9.1 13.4-1.6z' fill='%23120b24'/%3E%3C/svg%3E"
+    />
+    <link rel="stylesheet" href="css/styles.css" />
+    <script type="module" src="js/app.js"></script>
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to content</a>
+
+    <header class="site-header">
+      <div class="wrap header-inner">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">★</span>
+          <div>
+            <h1>Eurovision Easy Voting</h1>
+            <p class="tagline">Rank the songs. Copy your votes. Everything stays in your browser.</p>
+          </div>
+        </div>
+        <div class="header-actions">
+          <button
+            class="btn btn-ghost"
+            id="build-link-btn"
+            type="button"
+            aria-expanded="false"
+            aria-controls="builder-panel"
+          >
+            Build voting link
+          </button>
+          <button class="btn btn-primary" id="copy-results-btn" type="button">Copy results</button>
+          <button class="btn btn-ghost btn-danger" id="reset-btn" type="button">
+            Clear / Restart voting
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <div class="wrap">
+      <div id="notice" class="banner banner-warning" role="status" aria-live="polite" hidden></div>
+    </div>
+
+    <main id="main" class="wrap">
+      <section id="builder-panel" class="panel builder" aria-labelledby="builder-title" hidden>
+        <div class="builder-head">
+          <div>
+            <h2 id="builder-title">Build a voting link</h2>
+            <p class="panel-sub">
+              Paste YouTube links or 11-character video IDs — one per line or comma-separated.
+            </p>
+          </div>
+          <button class="btn btn-small btn-ghost" id="builder-close" type="button">Close</button>
+        </div>
+
+        <label class="sr-only" for="builder-input">YouTube links or video IDs</label>
+        <textarea
+          id="builder-input"
+          rows="5"
+          spellcheck="false"
+          placeholder="https://www.youtube.com/watch?v=dQw4w9WgXcQ&#10;https://youtu.be/abcdEFGH123&#10;kJQP7kiw5Fk"
+        ></textarea>
+
+        <div class="builder-status">
+          <p id="builder-count" class="muted">No songs yet</p>
+          <button class="btn btn-small btn-ghost" id="builder-clear" type="button">Clear</button>
+        </div>
+
+        <div id="builder-notes" class="builder-notes" role="status" aria-live="polite"></div>
+        <ul id="builder-chips" class="chips" aria-label="Songs in the voting link"></ul>
+
+        <div class="url-row">
+          <label class="sr-only" for="voting-url">Generated voting URL</label>
+          <input
+            id="voting-url"
+            class="url-output"
+            type="text"
+            readonly
+            placeholder="Add at least one valid YouTube link to generate a voting URL"
+          />
+          <div class="url-actions">
+            <button class="btn btn-primary" id="copy-link-btn" type="button" disabled>Copy link</button>
+            <button class="btn btn-ghost" id="open-voting-btn" type="button" disabled>Open voting</button>
+          </div>
+        </div>
+        <p class="hint">
+          The voting URL contains only the 11-character video IDs, so it stays short and works on
+          any static host.
+        </p>
+      </section>
+
+      <section id="empty-state" class="panel empty-state" hidden>
+        <div class="empty-illustration" aria-hidden="true">★</div>
+        <h2>No voting loaded</h2>
+        <p>
+          Open a voting link, or build one from YouTube links. A voting link looks like
+          <code>?v=dQw4w9WgXcQ,abcdEFGH123</code>.
+        </p>
+        <button class="btn btn-primary" type="button" data-open-builder>Build voting link</button>
+      </section>
+
+      <section id="voting" class="voting-layout" hidden>
+        <section class="panel ranking-panel" aria-labelledby="ranking-title">
+          <div class="panel-head">
+            <div>
+              <h2 id="ranking-title">Your ranking</h2>
+              <p class="panel-sub" id="ranking-summary">0 of 0 songs ranked</p>
+            </div>
+            <p class="points-note">Classic scale · 12 10 8 7 6 5 4 3 2 1 · 0 from 11th</p>
+          </div>
+          <ol id="ranking-list" class="ranking-list" aria-label="Ranked songs"></ol>
+        </section>
+
+        <aside class="panel sandbox-panel" id="sandbox-panel" aria-labelledby="sandbox-title">
+          <div class="panel-head">
+            <div>
+              <h2 id="sandbox-title">Sandbox</h2>
+              <p class="panel-sub" id="sandbox-summary">0 songs waiting</p>
+            </div>
+          </div>
+          <div id="sandbox-list" class="sandbox-list"></div>
+        </aside>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="wrap footer-inner">
+        <p>Single-user · fully frontend · drafts saved in this browser.</p>
+        <p>No accounts, no tracking. Only YouTube thumbnails and oEmbed are requested.</p>
+      </div>
+    </footer>
+
+    <dialog id="results-dialog" class="results-dialog" aria-labelledby="results-title">
+      <div class="dialog-head">
+        <h2 id="results-title">Your results</h2>
+        <button class="icon-btn" id="close-results-x" type="button" aria-label="Close results">×</button>
+      </div>
+      <p id="results-note" class="muted"></p>
+      <label class="sr-only" for="results-text">Voting results text</label>
+      <textarea id="results-text" readonly rows="14" spellcheck="false"></textarea>
+      <div class="dialog-actions">
+        <button class="btn btn-primary" id="copy-results-again" type="button">Copy again</button>
+        <button class="btn btn-ghost" id="close-results" type="button">Close</button>
+        <span id="copy-status" class="copy-status" role="status" aria-live="polite"></span>
+      </div>
+    </dialog>
+
+    <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+  </body>
+</html>

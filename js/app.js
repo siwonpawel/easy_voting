@@ -1,0 +1,1185 @@
+/**
+ * Eurovision Easy Voting — UI layer.
+ *
+ * All parsing, points, draft and result formatting lives in ./logic/*.js and is
+ * DOM-free. This file wires that logic to the page, localStorage, the YouTube
+ * oEmbed endpoint and the clipboard.
+ */
+
+import { extractVideoIds, parseVParamDetailed } from './logic/parse.js';
+import { pointsForPosition } from './logic/points.js';
+import {
+  createDraft,
+  deserializeDraft,
+  draftKey,
+  serializeDraft,
+} from './logic/draft.js';
+import { oembedUrl, parseOembed, resolveMetadata } from './logic/metadata.js';
+import { formatResults } from './logic/results.js';
+
+const $ = (selector, root = document) => root.querySelector(selector);
+
+const els = {
+  notice: $('#notice'),
+  builderPanel: $('#builder-panel'),
+  buildLinkBtn: $('#build-link-btn'),
+  builderClose: $('#builder-close'),
+  copyResultsBtn: $('#copy-results-btn'),
+  resetBtn: $('#reset-btn'),
+  emptyState: $('#empty-state'),
+  voting: $('#voting'),
+  rankingList: $('#ranking-list'),
+  rankingSummary: $('#ranking-summary'),
+  sandboxPanel: $('#sandbox-panel'),
+  sandboxList: $('#sandbox-list'),
+  sandboxSummary: $('#sandbox-summary'),
+  builderInput: $('#builder-input'),
+  builderCount: $('#builder-count'),
+  builderNotes: $('#builder-notes'),
+  builderChips: $('#builder-chips'),
+  builderClear: $('#builder-clear'),
+  votingUrl: $('#voting-url'),
+  copyLinkBtn: $('#copy-link-btn'),
+  openVotingBtn: $('#open-voting-btn'),
+  resultsDialog: $('#results-dialog'),
+  resultsText: $('#results-text'),
+  resultsNote: $('#results-note'),
+  copyResultsAgain: $('#copy-results-again'),
+  closeResults: $('#close-results'),
+  closeResultsX: $('#close-results-x'),
+  copyStatus: $('#copy-status'),
+  toast: $('#toast'),
+};
+
+const state = {
+  allIds: [],
+  ranked: [],
+  sandbox: [],
+  /** Manual artist/title overrides, persisted in the draft. */
+  metadata: {},
+  /** Auto-fetched metadata, in-memory only. */
+  fetched: {},
+  editing: null,
+  dragging: null,
+};
+
+const ui = {
+  builderOpen: false,
+  builderIds: [],
+  storageWarned: false,
+};
+
+const oembedCache = new Map();
+let toastTimer = 0;
+let touchDrag = null;
+let suppressClickUntil = 0;
+
+/* ------------------------------------------------------------------ Init */
+
+function init() {
+  const params = new URLSearchParams(window.location.search);
+  const hasV = params.has('v');
+  const rawV = params.getAll('v').join(',');
+  const parsed = parseVParamDetailed(rawV);
+  state.allIds = parsed.ids;
+
+  if (state.allIds.length > 0) {
+    const draft = readDraft(state.allIds) ?? createDraft(state.allIds);
+    state.ranked = draft.ranked;
+    state.sandbox = draft.sandbox;
+    state.metadata = draft.metadata;
+  }
+
+  ui.builderOpen = state.allIds.length === 0;
+
+  bindEvents();
+  render();
+  updateBuilder();
+
+  if (state.allIds.length > 0) {
+    if (parsed.invalid.length > 0) {
+      announce(
+        `Ignored ${parsed.invalid.length} invalid ${
+          parsed.invalid.length === 1 ? 'entry' : 'entries'
+        } in the voting link.`,
+      );
+    } else if (parsed.duplicates.length > 0) {
+      announce(
+        `Ignored ${parsed.duplicates.length} duplicate ${
+          parsed.duplicates.length === 1 ? 'ID' : 'IDs'
+        } in the voting link.`,
+      );
+    }
+    loadMetadata(state.allIds);
+  } else if (hasV) {
+    announce(
+      'That link did not contain any valid 11-character YouTube video IDs. Build a new voting link below.',
+    );
+  }
+}
+
+/* ---------------------------------------------------------------- Render */
+
+function render() {
+  const hasVoting = state.allIds.length > 0;
+
+  els.voting.hidden = !hasVoting;
+  els.emptyState.hidden = hasVoting;
+  els.copyResultsBtn.disabled = !hasVoting;
+  els.resetBtn.disabled = !hasVoting;
+
+  syncBuilderVisibility();
+
+  if (hasVoting) {
+    renderRanking();
+    renderSandbox();
+  }
+}
+
+function renderRanking() {
+  const total = state.allIds.length;
+  const count = state.ranked.length;
+  els.rankingSummary.textContent = `${count} of ${total} ${
+    total === 1 ? 'song' : 'songs'
+  } ranked`;
+
+  if (count === 0) {
+    els.rankingList.innerHTML = `
+      <li class="ranking-empty" data-drop-end>
+        <span class="empty-drop-icon" aria-hidden="true">↓</span>
+        <p><strong>Nothing ranked yet.</strong> Drag a song here, or press “Add to ranking” in the sandbox.</p>
+      </li>`;
+    return;
+  }
+
+  const rows = state.ranked
+    .map((id, index) => rankingRowHtml(id, index, total))
+    .join('');
+
+  els.rankingList.innerHTML = `${rows}
+    <li class="rank-drop-end" data-drop-end>${
+      count === total
+        ? 'Drop a song here to move it to the bottom'
+        : 'Drop a song here to add it to the bottom'
+    }</li>`;
+}
+
+function rankingRowHtml(id, index, total) {
+  const meta = resolveMetadata(id, state.metadata[id], state.fetched[id]);
+  const points = pointsForPosition(index + 1, total);
+  const pointsLabel = `${points} ${points === 1 ? 'point' : 'points'}`;
+  const pointsUnit = points === 1 ? 'pt' : 'pts';
+  const editing = state.editing?.id === id;
+  const disabledUp = index === 0 ? ' disabled' : '';
+  const disabledDown = index === state.ranked.length - 1 ? ' disabled' : '';
+  const title = esc(meta.title);
+
+  return `
+    <li class="rank-row${editing ? ' is-editing' : ''}" data-song-id="${id}" data-rank-index="${index}" tabindex="-1">
+      <div class="rank-pos"><span class="sr-only">Position </span>${index + 1}</div>
+      <div class="rank-body">
+        <span class="drag-handle" draggable="true" title="Drag to reorder" aria-hidden="true">⋮⋮</span>
+        <img
+          class="thumb"
+          src="https://i.ytimg.com/vi/${id}/hqdefault.jpg"
+          alt="${esc(`Thumbnail for ${meta.artist} – ${meta.title}`)}"
+          width="96"
+          height="54"
+          loading="lazy"
+          decoding="async"
+        />
+        <div class="song-copy">
+          ${
+            editing
+              ? editFormHtml(id)
+              : `${songTextHtml(meta)}
+            <div class="song-actions">
+              <button type="button" class="btn btn-small btn-ghost" data-action="up"${disabledUp} aria-label="Move ${title} up">
+                <span aria-hidden="true">↑</span><span class="btn-label">Up</span>
+              </button>
+              <button type="button" class="btn btn-small btn-ghost" data-action="down"${disabledDown} aria-label="Move ${title} down">
+                <span aria-hidden="true">↓</span><span class="btn-label">Down</span>
+              </button>
+              <button type="button" class="btn btn-small btn-ghost" data-action="edit" aria-label="Edit artist and title for ${title}">
+                Edit names
+              </button>
+              <button type="button" class="btn btn-small btn-ghost btn-danger" data-action="remove" aria-label="Remove ${title} from the ranking">
+                Remove
+              </button>
+              <a
+                class="yt-link"
+                href="https://www.youtube.com/watch?v=${id}"
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label="Open ${title} on YouTube (new tab)"
+              >YouTube <span aria-hidden="true">↗</span></a>
+            </div>`
+          }
+        </div>
+      </div>
+      <div class="rank-points${points === 0 ? ' is-zero' : ''}" aria-label="${pointsLabel}">
+        <strong aria-hidden="true">${points}</strong><span aria-hidden="true">${pointsUnit}</span>
+      </div>
+    </li>`;
+}
+
+function sandboxCardHtml(id) {
+  const meta = resolveMetadata(id, state.metadata[id], state.fetched[id]);
+  const editing = state.editing?.id === id;
+  const title = esc(meta.title);
+
+  return `
+    <article class="song-card${editing ? ' is-editing' : ''}" data-song-id="${id}" tabindex="-1">
+      <span class="drag-handle" draggable="true" title="Drag to rank" aria-hidden="true">⋮⋮</span>
+      <img
+        class="thumb"
+        src="https://i.ytimg.com/vi/${id}/hqdefault.jpg"
+        alt="${esc(`Thumbnail for ${meta.artist} – ${meta.title}`)}"
+        width="80"
+        height="45"
+        loading="lazy"
+        decoding="async"
+      />
+      <div class="song-copy">
+        ${
+          editing
+            ? editFormHtml(id)
+            : `${songTextHtml(meta)}
+          <div class="song-actions">
+            <button type="button" class="btn btn-small btn-primary" data-action="add" aria-label="Add ${title} to the ranking">
+              Add to ranking
+            </button>
+            <button type="button" class="btn btn-small btn-ghost" data-action="edit" aria-label="Edit artist and title for ${title}">
+              Edit names
+            </button>
+            <a
+              class="yt-link"
+              href="https://www.youtube.com/watch?v=${id}"
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label="Open ${title} on YouTube (new tab)"
+            >YouTube <span aria-hidden="true">↗</span></a>
+          </div>`
+        }
+      </div>
+    </article>`;
+}
+
+function songTextHtml(meta) {
+  return `
+    <div class="song-text">
+      <span class="song-artist" data-song-artist>${esc(meta.artist)}</span>
+      <span class="song-title" data-song-title>${esc(meta.title)}</span>
+    </div>`;
+}
+
+function editFormHtml() {
+  const editing = state.editing ?? { artist: '', title: '' };
+  return `
+    <form class="edit-form" data-edit-form novalidate>
+      <div class="edit-fields">
+        <label>
+          <span>Artist</span>
+          <input type="text" data-edit-field="artist" value="${esc(editing.artist)}" autocomplete="off" spellcheck="false" />
+        </label>
+        <label>
+          <span>Song title</span>
+          <input type="text" data-edit-field="title" value="${esc(editing.title)}" autocomplete="off" spellcheck="false" />
+        </label>
+      </div>
+      <div class="edit-actions">
+        <button type="submit" class="btn btn-small btn-primary">Save names</button>
+        <button type="button" class="btn btn-small btn-ghost" data-action="cancel-edit">Cancel</button>
+      </div>
+    </form>`;
+}
+
+function renderSandbox() {
+  const count = state.sandbox.length;
+  els.sandboxSummary.textContent = `${count} ${
+    count === 1 ? 'song' : 'songs'
+  } waiting`;
+
+  if (count === 0) {
+    els.sandboxList.innerHTML =
+      '<p class="sandbox-empty">All songs are in your ranking. Drop one back here to unrank it.</p>';
+    return;
+  }
+
+  els.sandboxList.innerHTML = state.sandbox.map((id) => sandboxCardHtml(id)).join('');
+}
+
+/* ---------------------------------------------------------------- Events */
+
+function bindEvents() {
+  els.buildLinkBtn.addEventListener('click', () => {
+    if (ui.builderOpen) closeBuilder();
+    else openBuilder();
+  });
+  els.builderClose.addEventListener('click', closeBuilder);
+  els.emptyState.addEventListener('click', (event) => {
+    if (event.target.closest('[data-open-builder]')) openBuilder();
+  });
+  els.copyResultsBtn.addEventListener('click', openResults);
+  els.resetBtn.addEventListener('click', resetVoting);
+
+  els.builderInput.addEventListener('input', updateBuilder);
+  els.builderClear.addEventListener('click', () => {
+    els.builderInput.value = '';
+    updateBuilder();
+    els.builderInput.focus();
+  });
+  els.builderChips.addEventListener('click', onChipClick);
+  els.copyLinkBtn.addEventListener('click', copyLink);
+  els.openVotingBtn.addEventListener('click', openVoting);
+
+  els.rankingList.addEventListener('click', onRankingClick);
+  els.sandboxList.addEventListener('click', onSandboxClick);
+  els.rankingList.addEventListener('submit', onEditSubmit);
+  els.sandboxList.addEventListener('submit', onEditSubmit);
+  els.rankingList.addEventListener('keydown', onListKeydown);
+  els.sandboxList.addEventListener('keydown', onListKeydown);
+  document.addEventListener('input', onEditInput);
+
+  els.notice.addEventListener('click', (event) => {
+    if (event.target.closest('.banner-close')) els.notice.hidden = true;
+  });
+
+  els.copyResultsAgain.addEventListener('click', onCopyAgain);
+  els.closeResults.addEventListener('click', closeDialog);
+  els.closeResultsX.addEventListener('click', closeDialog);
+  els.resultsDialog.addEventListener('click', (event) => {
+    if (event.target === els.resultsDialog) closeDialog();
+  });
+
+  document.addEventListener('dragstart', onDragStart);
+  document.addEventListener('dragend', onDragEnd);
+  els.rankingList.addEventListener('dragover', onRankingDragOver);
+  els.rankingList.addEventListener('dragleave', onRankingDragLeave);
+  els.rankingList.addEventListener('drop', onRankingDrop);
+  els.sandboxPanel.addEventListener('dragover', onSandboxDragOver);
+  els.sandboxPanel.addEventListener('dragleave', onSandboxDragLeave);
+  els.sandboxPanel.addEventListener('drop', onSandboxDrop);
+
+  document.addEventListener('pointerdown', onPointerDown);
+  document.addEventListener('pointermove', onPointerMove);
+  document.addEventListener('pointerup', onPointerUp);
+  document.addEventListener('pointercancel', onPointerCancel);
+}
+
+/* --------------------------------------------------------------- Actions */
+
+function addToRanking(id) {
+  const index = state.sandbox.indexOf(id);
+  if (index === -1) return;
+
+  state.sandbox.splice(index, 1);
+  state.ranked.push(id);
+  state.editing = null;
+  saveDraft();
+  render();
+  focusSongControl(id, ['up', 'down', 'edit']);
+
+  const meta = resolveMetadata(id, state.metadata[id], state.fetched[id]);
+  announce(`“${meta.title}” added at position ${state.ranked.length}.`);
+}
+
+function removeFromRanking(id) {
+  const index = state.ranked.indexOf(id);
+  if (index === -1) return;
+
+  state.ranked.splice(index, 1);
+  if (!state.sandbox.includes(id)) state.sandbox.push(id);
+  state.editing = null;
+  saveDraft();
+  render();
+  focusSandboxAdd(id);
+  announce('Removed from the ranking.');
+}
+
+function moveRanked(id, delta) {
+  const index = state.ranked.indexOf(id);
+  const target = index + delta;
+  if (index === -1 || target < 0 || target >= state.ranked.length) return;
+
+  state.ranked.splice(index, 1);
+  state.ranked.splice(target, 0, id);
+  state.editing = null;
+  saveDraft();
+  render();
+  focusSongControl(id, delta < 0 ? ['up', 'down', 'edit'] : ['down', 'up', 'edit']);
+  announce(`Moved to position ${target + 1}.`);
+}
+
+function moveToPosition(id, index) {
+  const fromRanked = state.ranked.indexOf(id);
+  const fromSandbox = state.sandbox.indexOf(id);
+  if (fromRanked === -1 && fromSandbox === -1) return;
+  if (fromRanked === index) return;
+
+  if (fromRanked !== -1) state.ranked.splice(fromRanked, 1);
+  if (fromSandbox !== -1) state.sandbox.splice(fromSandbox, 1);
+
+  const target = Math.max(0, Math.min(index, state.ranked.length));
+  state.ranked.splice(target, 0, id);
+  state.editing = null;
+  saveDraft();
+  render();
+  focusSongControl(id, ['up', 'down', 'edit']);
+  announce(`Placed at position ${target + 1}.`);
+}
+
+function startEdit(id) {
+  const manual = state.metadata[id] ?? {};
+  const effective = resolveMetadata(id, manual, state.fetched[id]);
+  state.editing = {
+    id,
+    artist: manual.artist || effective.artist,
+    title: manual.title || effective.title,
+  };
+  render();
+
+  const input = document.querySelector(
+    `[data-song-id="${id}"] [data-edit-field="artist"]`,
+  );
+  if (input) {
+    input.focus();
+    input.select();
+  }
+}
+
+function cancelEdit(id) {
+  if (state.editing?.id !== id) return;
+  state.editing = null;
+  render();
+  focusSongControl(id, ['edit']);
+}
+
+function commitEdit(id) {
+  const editing = state.editing;
+  if (!editing || editing.id !== id) return;
+
+  const artist = editing.artist.trim();
+  const title = editing.title.trim();
+
+  if (artist || title) {
+    const entry = {};
+    if (artist) entry.artist = artist;
+    if (title) entry.title = title;
+    state.metadata[id] = entry;
+  } else {
+    delete state.metadata[id];
+  }
+
+  state.editing = null;
+  saveDraft();
+  render();
+  focusSongControl(id, ['edit']);
+  announce('Names saved.');
+}
+
+function onRankingClick(event) {
+  if (Date.now() < suppressClickUntil) return;
+  const button = event.target.closest('button[data-action]');
+  if (!button) return;
+  const row = button.closest('[data-song-id]');
+  const id = row?.dataset.songId;
+  if (!id) return;
+
+  switch (button.dataset.action) {
+    case 'up':
+      moveRanked(id, -1);
+      break;
+    case 'down':
+      moveRanked(id, 1);
+      break;
+    case 'remove':
+      removeFromRanking(id);
+      break;
+    case 'edit':
+      startEdit(id);
+      break;
+    case 'cancel-edit':
+      cancelEdit(id);
+      break;
+    default:
+      break;
+  }
+}
+
+function onSandboxClick(event) {
+  if (Date.now() < suppressClickUntil) return;
+  const button = event.target.closest('button[data-action]');
+  if (!button) return;
+  const card = button.closest('[data-song-id]');
+  const id = card?.dataset.songId;
+  if (!id) return;
+
+  switch (button.dataset.action) {
+    case 'add':
+      addToRanking(id);
+      break;
+    case 'edit':
+      startEdit(id);
+      break;
+    case 'cancel-edit':
+      cancelEdit(id);
+      break;
+    default:
+      break;
+  }
+}
+
+function onEditSubmit(event) {
+  const form = event.target.closest('[data-edit-form]');
+  if (!form) return;
+  event.preventDefault();
+  const host = form.closest('[data-song-id]');
+  if (host) commitEdit(host.dataset.songId);
+}
+
+function onEditInput(event) {
+  const field = event.target.closest('[data-edit-field]');
+  if (!field || !state.editing) return;
+  const key = field.dataset.editField;
+  if (key === 'artist' || key === 'title') state.editing[key] = field.value;
+}
+
+function onListKeydown(event) {
+  if (event.key !== 'Escape') return;
+  const form = event.target.closest('[data-edit-form]');
+  if (!form) return;
+  event.preventDefault();
+  const host = form.closest('[data-song-id]');
+  if (host) cancelEdit(host.dataset.songId);
+}
+
+/* --------------------------------------------------------------- Storage */
+
+function readDraft(ids) {
+  try {
+    const key = draftKey(ids);
+    const raw = localStorage.getItem(key);
+    if (!raw) return null;
+
+    const draft = deserializeDraft(raw, ids);
+    if (!draft) {
+      try {
+        localStorage.removeItem(key);
+      } catch {
+        /* ignore */
+      }
+      return null;
+    }
+    return draft;
+  } catch {
+    showStorageWarning();
+    return null;
+  }
+}
+
+function saveDraft() {
+  if (state.allIds.length === 0) return;
+  try {
+    localStorage.setItem(draftKey(state.allIds), serializeDraft(state));
+  } catch {
+    showStorageWarning();
+  }
+}
+
+function deleteDraft() {
+  if (state.allIds.length === 0) return;
+  try {
+    localStorage.removeItem(draftKey(state.allIds));
+  } catch {
+    showStorageWarning();
+  }
+}
+
+function showStorageWarning() {
+  if (ui.storageWarned) return;
+  ui.storageWarned = true;
+  els.notice.hidden = false;
+  els.notice.innerHTML = `
+    <p><strong>Draft saving is unavailable.</strong> This browser blocked local storage or it is full. You can keep voting, but reloading will not restore this draft.</p>
+    <button type="button" class="banner-close" aria-label="Dismiss warning">×</button>`;
+}
+
+function resetVoting() {
+  if (state.allIds.length === 0) return;
+
+  const confirmed = window.confirm(
+    'Clear this voting? Your ranking, edited names and saved draft will be deleted.',
+  );
+  if (!confirmed) return;
+
+  deleteDraft();
+  state.ranked = [];
+  state.sandbox = [...state.allIds];
+  state.metadata = {};
+  state.editing = null;
+  render();
+  announce('Voting cleared. All songs are back in the sandbox.');
+}
+
+/* --------------------------------------------------------------- Builder */
+
+function syncBuilderVisibility() {
+  els.builderPanel.hidden = !ui.builderOpen;
+  els.buildLinkBtn.setAttribute('aria-expanded', String(ui.builderOpen));
+}
+
+function openBuilder() {
+  ui.builderOpen = true;
+  if (!els.builderInput.value.trim() && state.allIds.length > 0) {
+    els.builderInput.value = state.allIds.join('\n');
+    updateBuilder();
+  }
+  syncBuilderVisibility();
+  els.builderInput.focus();
+}
+
+function closeBuilder() {
+  ui.builderOpen = false;
+  syncBuilderVisibility();
+  els.buildLinkBtn.focus();
+}
+
+function updateBuilder() {
+  const result = extractVideoIds(els.builderInput.value);
+  ui.builderIds = result.ids;
+
+  const count = result.ids.length;
+  els.builderCount.textContent = count
+    ? `${count} ${count === 1 ? 'song' : 'songs'} ready`
+    : 'No songs yet';
+
+  const notes = [];
+  if (result.duplicates.length > 0) {
+    notes.push(
+      `Duplicate${result.duplicates.length === 1 ? '' : 's'} skipped: ${result.duplicates.join(
+        ', ',
+      )}`,
+    );
+  }
+  if (result.invalid.length > 0) {
+    const shown = result.invalid.slice(0, 5).join(', ');
+    const more =
+      result.invalid.length > 5 ? ` …and ${result.invalid.length - 5} more` : '';
+    notes.push(`Not recognised: ${shown}${more}`);
+  }
+  els.builderNotes.innerHTML = notes.map((note) => `<p>${esc(note)}</p>`).join('');
+
+  renderChips();
+  updateBuilderUrl();
+}
+
+function renderChips() {
+  els.builderChips.innerHTML = ui.builderIds
+    .map(
+      (id, index) => `
+      <li class="chip">
+        <span class="chip-index">${index + 1}</span>
+        <span class="chip-id">${id}</span>
+        <button type="button" class="chip-remove" data-remove-chip="${id}" aria-label="Remove ${id} from the voting link">×</button>
+      </li>`,
+    )
+    .join('');
+}
+
+function updateBuilderUrl() {
+  const url = ui.builderIds.length > 0 ? buildVotingUrl(ui.builderIds) : '';
+  els.votingUrl.value = url;
+  els.copyLinkBtn.disabled = !url;
+  els.openVotingBtn.disabled = !url;
+}
+
+function buildVotingUrl(ids) {
+  const base = window.location.href.split(/[?#]/)[0];
+  return `${base}?v=${ids.join(',')}`;
+}
+
+function onChipClick(event) {
+  const button = event.target.closest('[data-remove-chip]');
+  if (!button) return;
+
+  const id = button.dataset.removeChip;
+  ui.builderIds = ui.builderIds.filter((value) => value !== id);
+  els.builderInput.value = ui.builderIds.join('\n');
+  updateBuilder();
+  els.builderInput.focus();
+}
+
+async function copyLink() {
+  const url = els.votingUrl.value;
+  if (!url) return;
+
+  const ok = await copyText(url);
+  announce(
+    ok
+      ? 'Voting link copied to clipboard.'
+      : 'Could not copy automatically — select the URL and copy it manually.',
+  );
+  if (ok) flashButton(els.copyLinkBtn, 'Copied!');
+}
+
+function openVoting() {
+  const url = els.votingUrl.value;
+  if (url) window.location.assign(url);
+}
+
+/* --------------------------------------------------------------- Results */
+
+function buildResultsText() {
+  const total = state.allIds.length;
+  const ranked = state.ranked.map((id, index) => {
+    const meta = resolveMetadata(id, state.metadata[id], state.fetched[id]);
+    return {
+      id,
+      artist: meta.artist,
+      title: meta.title,
+      points: pointsForPosition(index + 1, total),
+    };
+  });
+  const unranked = state.sandbox.map((id) => {
+    const meta = resolveMetadata(id, state.metadata[id], state.fetched[id]);
+    return { id, artist: meta.artist, title: meta.title };
+  });
+  return formatResults(ranked, unranked);
+}
+
+function openResults() {
+  if (state.allIds.length === 0) return;
+
+  const text = buildResultsText();
+  els.resultsText.value = text;
+
+  const unranked = state.sandbox.length;
+  els.resultsNote.textContent = unranked
+    ? `${unranked} ${
+        unranked === 1 ? 'song is' : 'songs are'
+      } still unranked — included at the end with 0 pts.`
+    : 'All songs are ranked.';
+  els.copyStatus.textContent = '';
+
+  openDialog();
+  els.resultsText.focus();
+  els.resultsText.select();
+
+  copyText(text).then((ok) => {
+    els.copyStatus.textContent = ok
+      ? 'Copied to clipboard.'
+      : 'Automatic copy failed — press Ctrl/Cmd+C to copy the selected text.';
+    if (!ok) {
+      els.resultsText.focus();
+      els.resultsText.select();
+    }
+  });
+}
+
+function onCopyAgain() {
+  const text = els.resultsText.value;
+  if (!text) return;
+
+  copyText(text).then((ok) => {
+    els.copyStatus.textContent = ok
+      ? 'Copied to clipboard.'
+      : 'Automatic copy failed — press Ctrl/Cmd+C to copy the selected text.';
+    if (!ok) {
+      els.resultsText.focus();
+      els.resultsText.select();
+    }
+  });
+}
+
+function openDialog() {
+  if (typeof els.resultsDialog.showModal === 'function') {
+    els.resultsDialog.showModal();
+  } else {
+    els.resultsDialog.setAttribute('open', '');
+  }
+}
+
+function closeDialog() {
+  if (typeof els.resultsDialog.close === 'function') {
+    els.resultsDialog.close();
+  } else {
+    els.resultsDialog.removeAttribute('open');
+  }
+}
+
+/* ------------------------------------------------------------- Clipboard */
+
+async function copyText(text) {
+  if (navigator.clipboard?.writeText && window.isSecureContext) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      /* fall through to the manual fallback */
+    }
+  }
+  return legacyCopy(text);
+}
+
+function legacyCopy(text) {
+  const textarea = document.createElement('textarea');
+  textarea.value = text;
+  textarea.setAttribute('readonly', '');
+  textarea.style.position = 'fixed';
+  textarea.style.top = '-1000px';
+  textarea.style.opacity = '0';
+  document.body.appendChild(textarea);
+  textarea.select();
+  textarea.setSelectionRange(0, text.length);
+
+  let ok = false;
+  try {
+    ok = document.execCommand('copy');
+  } catch {
+    ok = false;
+  }
+  textarea.remove();
+  return ok;
+}
+
+/* ------------------------------------------------------------ Metadata */
+
+function loadMetadata(ids) {
+  const queue = [...new Set(ids)].filter((id) => !oembedCache.has(id));
+  if (queue.length === 0) {
+    applyCachedMetadata(ids);
+    return;
+  }
+
+  let cursor = 0;
+  const worker = async () => {
+    while (cursor < queue.length) {
+      const id = queue[cursor];
+      cursor += 1;
+      await fetchMetadata(id);
+    }
+  };
+
+  const workers = Array.from({ length: Math.min(4, queue.length) }, () => worker());
+  Promise.allSettled(workers);
+}
+
+async function fetchMetadata(id) {
+  try {
+    const response = await fetch(oembedUrl(id), {
+      mode: 'cors',
+      credentials: 'omit',
+      referrerPolicy: 'no-referrer',
+    });
+    if (!response.ok) throw new Error('oEmbed request failed');
+
+    const meta = parseOembed(await response.json());
+    oembedCache.set(id, meta);
+    if (meta) {
+      state.fetched[id] = meta;
+      updateSongLabels(id);
+    }
+  } catch {
+    // Offline, CORS or a removed video: keep the video ID placeholder and let
+    // the user edit the names manually. Interaction is never blocked.
+    oembedCache.set(id, null);
+  }
+}
+
+function applyCachedMetadata(ids) {
+  for (const id of new Set(ids)) {
+    const meta = oembedCache.get(id);
+    if (meta) {
+      state.fetched[id] = meta;
+      updateSongLabels(id);
+    }
+  }
+}
+
+function updateSongLabels(id) {
+  const meta = resolveMetadata(id, state.metadata[id], state.fetched[id]);
+
+  document.querySelectorAll(`[data-song-id="${id}"]`).forEach((card) => {
+    // Never overwrite an open inline editor.
+    if (card.querySelector('[data-edit-field]')) return;
+
+    const artistEl = card.querySelector('[data-song-artist]');
+    const titleEl = card.querySelector('[data-song-title]');
+    if (artistEl) artistEl.textContent = meta.artist;
+    if (titleEl) titleEl.textContent = meta.title;
+
+    const image = card.querySelector('img.thumb');
+    if (image) image.alt = `Thumbnail for ${meta.artist} – ${meta.title}`;
+
+    card.querySelectorAll('[data-action="up"], [data-action="down"]').forEach((button) => {
+      const direction = button.dataset.action === 'up' ? 'up' : 'down';
+      button.setAttribute('aria-label', `Move ${meta.title} ${direction}`);
+    });
+    const edit = card.querySelector('[data-action="edit"]');
+    if (edit) edit.setAttribute('aria-label', `Edit artist and title for ${meta.title}`);
+    const remove = card.querySelector('[data-action="remove"]');
+    if (remove) remove.setAttribute('aria-label', `Remove ${meta.title} from the ranking`);
+    const link = card.querySelector('a.yt-link');
+    if (link) link.setAttribute('aria-label', `Open ${meta.title} on YouTube (new tab)`);
+  });
+}
+
+/* --------------------------------------------------------------- Focus */
+
+function focusSongControl(id, actions) {
+  const card = document.querySelector(`[data-song-id="${id}"]`);
+  if (!card) return;
+
+  for (const action of actions) {
+    const button = card.querySelector(`[data-action="${action}"]:not(:disabled)`);
+    if (button) {
+      button.focus();
+      return;
+    }
+  }
+
+  const edit = card.querySelector('[data-action="edit"]:not(:disabled)');
+  if (edit) {
+    edit.focus();
+    return;
+  }
+  card.focus();
+}
+
+function focusSandboxAdd(id) {
+  const card = document.querySelector(`#sandbox-list [data-song-id="${id}"]`);
+  const button = card?.querySelector('[data-action="add"]');
+  if (button) button.focus();
+}
+
+/* ---------------------------------------------------- Drag and drop (mouse) */
+
+function onDragStart(event) {
+  const handle = event.target.closest('.drag-handle');
+  if (!handle) return;
+  const host = handle.closest('[data-song-id]');
+  if (!host) return;
+
+  state.dragging = host.dataset.songId;
+  host.classList.add('is-dragging');
+
+  if (event.dataTransfer) {
+    event.dataTransfer.effectAllowed = 'move';
+    event.dataTransfer.setData('text/plain', state.dragging);
+  }
+}
+
+function onDragEnd() {
+  cleanupDrag();
+}
+
+function onRankingDragOver(event) {
+  if (!state.dragging) return;
+  event.preventDefault();
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+
+  clearDropTargets();
+  const target = event.target.closest('[data-rank-index], [data-drop-end]');
+  if (target) target.classList.add('is-drop-target');
+}
+
+function onRankingDragLeave(event) {
+  if (!els.rankingList.contains(event.relatedTarget)) clearDropTargets();
+}
+
+function onRankingDrop(event) {
+  const id = state.dragging || event.dataTransfer?.getData('text/plain');
+  if (!id) return;
+  event.preventDefault();
+
+  const row = event.target.closest('[data-rank-index]');
+  if (row) {
+    moveToPosition(id, Number(row.dataset.rankIndex));
+  } else if (event.target.closest('[data-drop-end]')) {
+    moveToPosition(id, state.ranked.length);
+  }
+
+  cleanupDrag();
+}
+
+function onSandboxDragOver(event) {
+  if (!state.dragging) return;
+  event.preventDefault();
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+  clearDropTargets();
+  els.sandboxPanel.classList.add('is-drop-target');
+}
+
+function onSandboxDragLeave(event) {
+  if (!els.sandboxPanel.contains(event.relatedTarget)) {
+    els.sandboxPanel.classList.remove('is-drop-target');
+  }
+}
+
+function onSandboxDrop(event) {
+  const id = state.dragging || event.dataTransfer?.getData('text/plain');
+  if (!id) return;
+  event.preventDefault();
+
+  if (state.ranked.includes(id)) removeFromRanking(id);
+  cleanupDrag();
+}
+
+function clearDropTargets() {
+  document.querySelectorAll('.is-drop-target').forEach((element) => {
+    element.classList.remove('is-drop-target');
+  });
+}
+
+function cleanupDrag() {
+  state.dragging = null;
+  document.querySelectorAll('.is-dragging').forEach((element) => {
+    element.classList.remove('is-dragging');
+  });
+  clearDropTargets();
+  document.body.classList.remove('touch-dragging');
+}
+
+/* ----------------------------------------------------- Touch drag support */
+
+function onPointerDown(event) {
+  if (event.pointerType === 'mouse' || event.button !== 0) return;
+  const handle = event.target.closest('.drag-handle');
+  if (!handle) return;
+  const host = handle.closest('[data-song-id]');
+  if (!host) return;
+
+  touchDrag = {
+    id: host.dataset.songId,
+    source: host,
+    startX: event.clientX,
+    startY: event.clientY,
+    active: false,
+    ghost: null,
+  };
+  event.preventDefault();
+}
+
+function onPointerMove(event) {
+  if (!touchDrag) return;
+
+  const dx = event.clientX - touchDrag.startX;
+  const dy = event.clientY - touchDrag.startY;
+
+  if (!touchDrag.active) {
+    if (Math.hypot(dx, dy) < 8) return;
+    touchDrag.active = true;
+    state.dragging = touchDrag.id;
+    touchDrag.source.classList.add('is-dragging');
+    document.body.classList.add('touch-dragging');
+
+    const ghost = touchDrag.source.cloneNode(true);
+    ghost.classList.add('touch-ghost');
+    ghost.classList.remove('is-dragging');
+    ghost.removeAttribute('data-song-id');
+    ghost.removeAttribute('data-rank-index');
+    ghost.setAttribute('aria-hidden', 'true');
+    ghost.querySelectorAll('[id]').forEach((element) => element.removeAttribute('id'));
+    ghost.querySelectorAll('[tabindex]').forEach((element) => element.removeAttribute('tabindex'));
+    ghost.style.width = `${touchDrag.source.getBoundingClientRect().width}px`;
+    document.body.appendChild(ghost);
+    touchDrag.ghost = ghost;
+  }
+
+  event.preventDefault();
+  if (touchDrag.ghost) {
+    touchDrag.ghost.style.transform = `translate(${event.clientX}px, ${event.clientY}px) translate(-50%, -50%)`;
+  }
+  highlightTouchTarget(event.clientX, event.clientY);
+}
+
+function highlightTouchTarget(x, y) {
+  clearDropTargets();
+  const target = document
+    .elementFromPoint(x, y)
+    ?.closest('[data-rank-index], [data-drop-end], #sandbox-panel');
+  if (target) target.classList.add('is-drop-target');
+}
+
+function onPointerUp(event) {
+  if (!touchDrag) return;
+
+  const drag = touchDrag;
+  touchDrag = null;
+  if (!drag.active) return;
+
+  const target = document
+    .elementFromPoint(event.clientX, event.clientY)
+    ?.closest('[data-rank-index], [data-drop-end], #sandbox-panel');
+
+  suppressClickUntil = Date.now() + 400;
+  cleanupTouchDrag(drag);
+
+  if (!target) return;
+
+  if (target.id === 'sandbox-panel') {
+    if (state.ranked.includes(drag.id)) removeFromRanking(drag.id);
+    return;
+  }
+
+  const row = target.closest('[data-rank-index]');
+  if (row) {
+    moveToPosition(drag.id, Number(row.dataset.rankIndex));
+  } else {
+    moveToPosition(drag.id, state.ranked.length);
+  }
+}
+
+function onPointerCancel() {
+  if (!touchDrag) return;
+  const drag = touchDrag;
+  touchDrag = null;
+  cleanupTouchDrag(drag);
+}
+
+function cleanupTouchDrag(drag) {
+  drag.ghost?.remove();
+  drag.source.classList.remove('is-dragging');
+  document.body.classList.remove('touch-dragging');
+  clearDropTargets();
+  state.dragging = null;
+}
+
+/* --------------------------------------------------------------- Helpers */
+
+function announce(message) {
+  els.toast.textContent = message;
+  els.toast.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => {
+    els.toast.hidden = true;
+  }, 4200);
+}
+
+function flashButton(button, text) {
+  const original = button.textContent;
+  button.textContent = text;
+  window.setTimeout(() => {
+    button.textContent = original;
+  }, 1600);
+}
+
+function esc(value) {
+  return String(value).replace(/[&<>"']/g, (character) => {
+    switch (character) {
+      case '&':
+        return '&amp;';
+      case '<':
+        return '&lt;';
+      case '>':
+        return '&gt;';
+      case '"':
+        return '&quot;';
+      default:
+        return '&#39;';
+    }
+  });
+}
+
+init();
