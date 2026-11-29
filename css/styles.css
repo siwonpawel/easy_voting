@@ -843,6 +843,78 @@ h2 {
   gap: 6px;
 }
 
+.song-card.is-featured {
+  flex-wrap: wrap;
+}
+
+.embed-wrap {
+  flex: 1 1 100%;
+  min-width: 0;
+  margin-top: 2px;
+}
+
+.embed-toggle {
+  position: relative;
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 10px;
+  overflow: hidden;
+  background: #000;
+  cursor: pointer;
+}
+
+.embed-poster {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  opacity: 0.78;
+  transition: opacity 0.15s ease;
+}
+
+.embed-toggle:hover .embed-poster,
+.embed-toggle:focus-visible .embed-poster {
+  opacity: 1;
+}
+
+.embed-play {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  translate: -50% -50%;
+  display: grid;
+  place-items: center;
+  width: 56px;
+  height: 40px;
+  border-radius: 10px;
+  background: rgba(0, 0, 0, 0.65);
+  color: #fff;
+  font-size: 1.05rem;
+  pointer-events: none;
+}
+
+.embed-hint {
+  position: absolute;
+  bottom: 8px;
+  left: 8px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.6);
+  color: #fff;
+  font-size: 0.72rem;
+  pointer-events: none;
+}
+
+.embed-frame {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border: 0;
+  border-radius: 10px;
+}
+
 .sandbox-empty {
   margin: 0;
   padding: 18px 4px;

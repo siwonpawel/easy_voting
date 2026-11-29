@@ -223,13 +223,14 @@ function rankingRowHtml(id, index, total) {
     </li>`;
 }
 
-function sandboxCardHtml(id) {
+function sandboxCardHtml(id, index = 0) {
   const meta = resolveMetadata(id, state.metadata[id], state.fetched[id]);
   const editing = state.editing?.id === id;
   const title = esc(meta.title);
+  const featured = index === 0;
 
   return `
-    <article class="song-card${editing ? ' is-editing' : ''}" data-song-id="${id}" tabindex="-1">
+    <article class="song-card${editing ? ' is-editing' : ''}${featured ? ' is-featured' : ''}" data-song-id="${id}" tabindex="-1">
       <span class="drag-handle" draggable="true" title="Drag to rank" aria-hidden="true">⋮⋮</span>
       <img
         class="thumb"
@@ -262,6 +263,31 @@ function sandboxCardHtml(id) {
           </div>`
         }
       </div>
+      ${
+        featured
+          ? `
+      <div class="embed-wrap" data-embed>
+        <button
+          type="button"
+          class="embed-toggle"
+          data-action="play"
+          aria-label="Play ${title} preview in the embedded player"
+        >
+          <img
+            class="embed-poster"
+            src="https://i.ytimg.com/vi/${id}/hqdefault.jpg"
+            alt=""
+            width="480"
+            height="270"
+            loading="lazy"
+            decoding="async"
+          />
+          <span class="embed-play" aria-hidden="true">▶</span>
+          <span class="embed-hint">Play preview</span>
+        </button>
+      </div>`
+          : ''
+      }
     </article>`;
 }
 
@@ -306,7 +332,7 @@ function renderSandbox() {
     return;
   }
 
-  els.sandboxList.innerHTML = state.sandbox.map((id) => sandboxCardHtml(id)).join('');
+  els.sandboxList.innerHTML = state.sandbox.map((id, index) => sandboxCardHtml(id, index)).join('');
 }
 
 /* ---------------------------------------------------------------- Events */
@@ -525,9 +551,29 @@ function onSandboxClick(event) {
     case 'cancel-edit':
       cancelEdit(id);
       break;
+    case 'play':
+      playEmbed(card, id);
+      break;
     default:
       break;
   }
+}
+
+function playEmbed(card, id) {
+  const wrap = card.querySelector('[data-embed]');
+  if (!wrap || wrap.dataset.loaded === '1') return;
+  wrap.dataset.loaded = '1';
+  const meta = resolveMetadata(id, state.metadata[id], state.fetched[id]);
+  const title = esc(`Preview of ${meta.artist} – ${meta.title}`);
+  wrap.innerHTML = `
+    <iframe
+      class="embed-frame"
+      src="https://www.youtube-nocookie.com/embed/${id}?autoplay=1&rel=0"
+      title="${title}"
+      allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+      allowfullscreen
+      loading="lazy"
+    ></iframe>`;
 }
 
 function onEditSubmit(event) {
