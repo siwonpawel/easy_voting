@@ -1,0 +1,134 @@
+# Eurovision Easy Voting — backend
+
+A small, dependency-light Go HTTP service that stores voting submissions in
+PostgreSQL. Designed to be self-hosted on a home server with podman. Stdlib
+`net/http` plus `github.com/jackc/pgx/v5` (via its `database/sql` driver) are
+the only dependencies.
+
+## Layout
+
+```
+backend/
+├── cmd/server/main.go        # env config, startup, DB connect with retries
+├── internal/api/             # HTTP handlers, CORS, static file serving
+├── internal/eurovision/      # points scale + voting key logic (mirrors js/logic)
+├── internal/store/           # Store interface + PostgreSQL implementation
+├── Containerfile             # multi-stage podman build
+└── compose.yaml              # app + postgres:17-alpine stack
+```
+
+## Configuration (env vars)
+
+| Variable         | Required | Default | Meaning                                                       |
+|------------------|----------|---------|---------------------------------------------------------------|
+| `ADDR`           | no       | `:8080` | Listen address                                                |
+| `DATABASE_URL`   | **yes**  | —       | `postgres://user:pass@host:5432/dbname?sslmode=disable`        |
+| `ALLOWED_ORIGINS`| no       | unset   | Comma-separated full origins or `*`; unset = no CORS headers   |
+| `STATIC_DIR`     | no       | unset   | Serve this directory at `/` (API routes always win)            |
+
+On startup the server applies its schema with `CREATE TABLE IF NOT EXISTS`
+(one `submissions` table + an index on `(voting_key, created_at)`) and retries
+the connection for ~30 s, so the app can start before PostgreSQL is up.
+
+## API summary
+
+- `POST /api/votings/{votingKey}/submissions` — store a submission;
+  `votingKey` is the voting's YouTube IDs, **unique, sorted lexicographically,
+  comma-joined** (e.g. `abcdEFGH123,zyxwVUTS987`). Server computes Eurovision
+  points (12,10,8,7,6,5,4,3,2,1; 0 from position 11 in votings with more than
+  10 songs). `201 {"id":1,"received":3}`; validation errors are
+  `400 {"error":"..."}`.
+- `GET /api/votings/{votingKey}/submissions` — all submissions, oldest first.
+- `GET /api/votings/{votingKey}/totals` — aggregated points per song, points
+  desc then id asc; artist/title from the latest submission containing it.
+- `GET /healthz` — `200 ok`.
+
+## Running locally (Go only)
+
+```sh
+# against any reachable PostgreSQL:
+cd backend
+DATABASE_URL="postgres://user:pass@localhost:5432/eurovision?sslmode=disable" \
+ALLOWED_ORIGINS="*" \
+go run ./cmd/server
+```
+
+## Running with podman (single container against your own PostgreSQL)
+
+```sh
+cd backend
+podman build -t eurovision-backend .
+
+podman run -d --name eurovision-backend -p 8080:8080 \
+  -e DATABASE_URL="postgres://user:pass@10.0.0.5:5432/eurovision?sslmode=disable" \
+  -e ALLOWED_ORIGINS="*" \
+  eurovision-backend
+```
+
+To point `DATABASE_URL` at an existing PostgreSQL on the *host machine*, use
+`host.containers.internal` instead of `localhost` (the container's localhost
+is not your host):
+
+```sh
+-e DATABASE_URL="postgres://user:pass@host.containers.internal:5432/eurovision?sslmode=disable"
+```
+
+## Running with podman-compose (app + fresh PostgreSQL)
+
+```sh
+cd backend
+podman-compose up -d --build   # or: podman compose up -d --build
+
+# app on http://localhost:8080, postgres not published to the host
+podman logs -f eurovision-app
+```
+
+`compose.yaml` runs `postgres:17-alpine` with a named volume
+(`eurovision-pgdata`) for persistence, and the app with
+`DATABASE_URL=postgres://eurovision:eurovision@postgres:5432/eurovision?sslmode=disable`.
+The app waits for the `pg_isready` healthcheck. Postgres data survives
+`podman-compose down` and is removed only with `podman-compose down -v`.
+
+To serve the SPA from the same binary, mount the repo (or built site) read-only
+and set `STATIC_DIR`, e.g. in compose.yaml:
+
+```yaml
+    environment:
+      STATIC_DIR: "/srv/static"
+    volumes:
+      - ..:/srv/static:ro
+```
+
+## Curl examples
+
+```sh
+KEY="aaaaaaaaaaa,bbbbbbbbbbb,ccccccccccc"
+
+# Submit a ranking (all songs of the voting, ranked + unranked):
+curl -i -X POST "http://localhost:8080/api/votings/$KEY/submissions" \
+  -H "Content-Type: application/json" \
+  -d '{
+        "voter": "Alice",
+        "ranked":   [{"id":"ccccccccccc","artist":"C Artist","title":"C Song"},
+                     {"id":"aaaaaaaaaaa","artist":"A Artist","title":"A Song"}],
+        "unranked": [{"id":"bbbbbbbbbbb","artist":"B Artist","title":"B Song"}]
+      }'
+# -> 201 {"id":1,"received":2}
+
+# List submissions (oldest first):
+curl "http://localhost:8080/api/votings/$KEY/submissions"
+
+# Aggregated totals (points desc, then id asc):
+curl "http://localhost:8080/api/votings/$KEY/totals"
+
+# Health:
+curl "http://localhost:8080/healthz"   # -> ok
+```
+
+## Tests
+
+No database needed — handlers are tested against an in-memory store:
+
+```sh
+cd backend && go test ./...
+```
