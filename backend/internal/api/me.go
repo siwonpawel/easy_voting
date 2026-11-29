@@ -49,7 +49,7 @@ var meTemplate = template.Must(template.New("me").Parse(`<!DOCTYPE html>
   <h2>{{if .VotingTitle}}{{.VotingTitle}}{{else}}Głosowanie: <code>{{.VotingKey}}</code>{{end}}</h2>
   <p class="sub-head">Data: {{.CreatedAt}} — Głosujący: {{if .Voter}}{{.Voter}}{{else}}—{{end}}</p>
   <ol>
-    {{range .Ranked}}<li><span class="pts">{{.Points}} pkt</span> — {{.Artist}} – {{.Title}}</li>{{end}}
+    {{range .Ranked}}<li><span class="pts">{{.Points}} pkt</span> — {{.Label}}</li>{{end}}
   </ol>
   <p class="count">Poza rankingiem: {{.UnrankedCount}}</p>
 </section>
@@ -63,8 +63,7 @@ var meTemplate = template.Must(template.New("me").Parse(`<!DOCTYPE html>
 
 type meRankedRow struct {
 	Points int
-	Artist string
-	Title  string
+	Label  string
 }
 
 type meSubmission struct {
@@ -110,8 +109,20 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to list submissions", http.StatusInternalServerError)
 		return
 	}
+	// Catalog records per voting key, so ranked lines render the
+	// normalized labels (country/year from the structured lines).
+	catalogs := map[string]catalogIndex{}
+	loadCatalog := func(votingKey string) catalogIndex {
+		if c, ok := catalogs[votingKey]; ok {
+			return c
+		}
+		c := s.songCatalog(r, votingKey)
+		catalogs[votingKey] = c
+		return c
+	}
 	data := meData{Username: auth.Username, DisplayName: auth.DisplayName, Submissions: []meSubmission{}}
 	for _, sub := range subs {
+		catalog := loadCatalog(sub.VotingKey)
 		entry := meSubmission{
 			VotingTitle:   sub.VotingTitle,
 			VotingKey:     sub.VotingKey,
@@ -121,7 +132,10 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 			UnrankedCount: len(sub.Payload.Unranked),
 		}
 		for _, rs := range sub.Payload.Ranked {
-			entry.Ranked = append(entry.Ranked, meRankedRow{Points: rs.Points, Artist: rs.Artist, Title: rs.Title})
+			entry.Ranked = append(entry.Ranked, meRankedRow{
+				Points: rs.Points,
+				Label:  labelFor(catalog, rs.ID, rs.Artist, rs.Title),
+			})
 		}
 		data.Submissions = append(data.Submissions, entry)
 	}
@@ -130,6 +144,16 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 	if err := meTemplate.Execute(w, data); err != nil {
 		return
 	}
+}
+
+// labelFor renders the canonical label of a song seen in a payload: from
+// the normalized catalog record when there is one, filling empty
+// artist/title from the payload; else from the payload alone.
+func labelFor(catalog catalogIndex, videoID, payloadArtist, payloadTitle string) string {
+	if song, ok := catalog[videoID]; ok {
+		return songLabel(song, payloadArtist, payloadTitle)
+	}
+	return payloadLabel(videoID, payloadArtist, payloadTitle)
 }
 
 func writeMeUnauthorized(w http.ResponseWriter) {

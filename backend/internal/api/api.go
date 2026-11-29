@@ -2,7 +2,6 @@
 package api
 
 import (
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -37,11 +36,6 @@ type Config struct {
 	AllowedOrigins []string
 	// StaticDir, when non-empty, is served at / (API routes always win).
 	StaticDir string
-	// DashboardUser and DashboardPass enable the basic-auth statistics
-	// dashboard at /dashboard. When either is empty, the dashboard is
-	// off and /dashboard answers 404.
-	DashboardUser string
-	DashboardPass string
 	// PublicBaseURL, when set, is the base used for short links (/v/...)
 	// and the dashboard's link column, e.g. "https://vote.example.com".
 	// When empty, the request's scheme and Host header are used.
@@ -50,25 +44,19 @@ type Config struct {
 
 // Server wires the HTTP handlers to a Store.
 type Server struct {
-	store            store.Store
-	allowedOrigins   map[string]bool
-	allowAnyOrigin   bool
-	staticDir        string
-	dashboardUser    string
-	dashboardPass    string
-	dashboardUserSum [sha256.Size]byte
-	dashboardPassSum [sha256.Size]byte
-	publicBase       string
+	store          store.Store
+	allowedOrigins map[string]bool
+	allowAnyOrigin bool
+	staticDir      string
+	publicBase     string
 }
 
 // New creates a Server serving the given store.
 func New(st store.Store, cfg Config) *Server {
 	s := &Server{
-		store:         st,
-		staticDir:     cfg.StaticDir,
-		dashboardUser: cfg.DashboardUser,
-		dashboardPass: cfg.DashboardPass,
-		publicBase:    strings.TrimRight(cfg.PublicBaseURL, "/"),
+		store:      st,
+		staticDir:  cfg.StaticDir,
+		publicBase: strings.TrimRight(cfg.PublicBaseURL, "/"),
 	}
 	if len(cfg.AllowedOrigins) > 0 {
 		s.allowedOrigins = make(map[string]bool, len(cfg.AllowedOrigins))
@@ -79,8 +67,6 @@ func New(st store.Store, cfg Config) *Server {
 			s.allowedOrigins[o] = true
 		}
 	}
-	s.dashboardUserSum = sha256.Sum256([]byte(cfg.DashboardUser))
-	s.dashboardPassSum = sha256.Sum256([]byte(cfg.DashboardPass))
 	return s
 }
 
@@ -92,9 +78,15 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/votings/{votingKey}/totals", s.handleTotals)
 	mux.HandleFunc("GET /api/votings/{votingKey}/voters/{voterName}", s.handleVoterHistory)
 	mux.HandleFunc("GET /healthz", s.handleHealth)
-	mux.HandleFunc("GET /dashboard", s.handleDashboard) // registered alongside the API routes, so it wins over static
-	mux.HandleFunc("POST /dashboard/votings", s.handleCreateVotingForm)
-	mux.HandleFunc("POST /dashboard/votings/{code}/delete", s.handleDeleteVotingForm)
+	// Organizer side: public creation wizard and per-voting stats panels,
+	// registered alongside the API routes so they win over static files.
+	mux.HandleFunc("GET /create", s.handleCreatePage)
+	mux.HandleFunc("POST /create", s.handleCreateBack)
+	mux.HandleFunc("POST /create/preview", s.handleCreatePreview)
+	mux.HandleFunc("POST /create/persist", s.handleCreatePersist)
+	mux.HandleFunc("GET /stats/{code}", s.handleStatsPanel)
+	mux.HandleFunc("POST /stats/{code}/delete", s.handleStatsDeleteConfirmAsk)
+	mux.HandleFunc("POST /stats/{code}/delete/confirm", s.handleStatsDelete)
 	mux.HandleFunc("GET /v/{code}", s.handleShortLink) // public short link, works regardless of STATIC_DIR
 	mux.HandleFunc("GET /me", s.handleMe)              // personal dashboard, always on
 	if s.staticDir != "" {
@@ -142,11 +134,37 @@ type listSubmissionsResponse struct {
 	Submissions []submissionResponse `json:"submissions"`
 }
 
+type totalEntry struct {
+	ID      string `json:"id"`
+	Artist  string `json:"artist"`
+	Title   string `json:"title"`
+	Country string `json:"country"`
+	Year    *int   `json:"year"`
+	Points  int    `json:"points"`
+}
+
+type historyRankedSong struct {
+	ID      string `json:"id"`
+	Artist  string `json:"artist"`
+	Title   string `json:"title"`
+	Country string `json:"country"`
+	Year    *int   `json:"year"`
+	Points  int    `json:"points"`
+}
+
+type historyUnrankedSong struct {
+	ID      string `json:"id"`
+	Artist  string `json:"artist"`
+	Title   string `json:"title"`
+	Country string `json:"country"`
+	Year    *int   `json:"year"`
+}
+
 type historyEntry struct {
-	ID        int64                   `json:"id"`
-	CreatedAt string                  `json:"createdAt"`
-	Ranked    []eurovision.RankedSong `json:"ranked"`
-	Unranked  []eurovision.Song       `json:"unranked"`
+	ID        int64                 `json:"id"`
+	CreatedAt string                `json:"createdAt"`
+	Ranked    []historyRankedSong   `json:"ranked"`
+	Unranked  []historyUnrankedSong `json:"unranked"`
 }
 
 type voterHistoryResponse struct {
@@ -155,15 +173,47 @@ type voterHistoryResponse struct {
 	Submissions []historyEntry `json:"submissions"`
 }
 
-type totalEntry struct {
-	ID     string `json:"id"`
-	Artist string `json:"artist"`
-	Title  string `json:"title"`
-	Points int    `json:"points"`
-}
-
 type totalsResponse struct {
 	Totals []totalEntry `json:"totals"`
+}
+
+// catalogIndex maps video ids to their catalog records.
+type catalogIndex map[string]store.VotingSong
+
+// songCatalog loads the catalog records of the managed voting with the
+// given key (empty when there is none).
+func (s *Server) songCatalog(r *http.Request, votingKey string) catalogIndex {
+	songs, err := s.store.SongCatalogByKey(r.Context(), votingKey)
+	if err != nil {
+		return catalogIndex{}
+	}
+	idx := make(catalogIndex, len(songs))
+	for _, song := range songs {
+		idx[song.VideoID] = song
+	}
+	return idx
+}
+
+// songLabel renders the canonical label of a song: from the normalized
+// catalog record, filling empty artist/title from the payload data.
+func songLabel(song store.VotingSong, payloadArtist, payloadTitle string) string {
+	artist, title := song.Artist, song.Title
+	if artist == "" {
+		artist = payloadArtist
+	}
+	if title == "" {
+		title = payloadTitle
+	}
+	year := 0
+	if song.Year != nil {
+		year = *song.Year
+	}
+	return eurovision.FormatSongLabel(song.Country, year, artist, title, song.VideoID)
+}
+
+// payloadLabel renders the label when no catalog record exists.
+func payloadLabel(videoID, artist, title string) string {
+	return eurovision.FormatSongLabel("", 0, artist, title, videoID)
 }
 
 // --- handlers ---------------------------------------------------------------
@@ -241,20 +291,45 @@ func (s *Server) handleVoterHistory(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to list submissions")
 		return
 	}
+	catalog := s.songCatalog(r, key)
 	out := voterHistoryResponse{
 		Voter:       voter,
 		Count:       total,
 		Submissions: make([]historyEntry, 0, len(subs)),
 	}
 	for _, sub := range subs {
-		out.Submissions = append(out.Submissions, historyEntry{
+		entry := historyEntry{
 			ID:        sub.ID,
 			CreatedAt: sub.CreatedAt.Format(time.RFC3339),
-			Ranked:    sub.Payload.Ranked,
-			Unranked:  sub.Payload.Unranked,
-		})
+			Ranked:    make([]historyRankedSong, 0, len(sub.Payload.Ranked)),
+			Unranked:  make([]historyUnrankedSong, 0, len(sub.Payload.Unranked)),
+		}
+		for _, rs := range sub.Payload.Ranked {
+			country, year := catalogRow(catalog, rs.ID)
+			entry.Ranked = append(entry.Ranked, historyRankedSong{
+				ID: rs.ID, Artist: rs.Artist, Title: rs.Title,
+				Country: country, Year: year, Points: rs.Points,
+			})
+		}
+		for _, us := range sub.Payload.Unranked {
+			country, year := catalogRow(catalog, us.ID)
+			entry.Unranked = append(entry.Unranked, historyUnrankedSong{
+				ID: us.ID, Artist: us.Artist, Title: us.Title,
+				Country: country, Year: year,
+			})
+		}
+		out.Submissions = append(out.Submissions, entry)
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// catalogRow returns the country/year of a catalog record (empty string /
+// nil when unknown).
+func catalogRow(catalog catalogIndex, videoID string) (string, *int) {
+	if song, ok := catalog[videoID]; ok {
+		return song.Country, song.Year
+	}
+	return "", nil
 }
 
 func (s *Server) handleListSubmissions(w http.ResponseWriter, r *http.Request) {
@@ -292,7 +367,17 @@ func (s *Server) handleTotals(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to list submissions")
 		return
 	}
-	writeJSON(w, http.StatusOK, totalsResponse{Totals: aggregateTotals(subs)})
+	totals := aggregateTotals(subs)
+	// Additive: country/year from the managed voting's catalog, when the
+	// voting has one.
+	catalog := s.songCatalog(r, key)
+	for i := range totals {
+		if song, ok := catalog[totals[i].ID]; ok {
+			totals[i].Country = song.Country
+			totals[i].Year = song.Year
+		}
+	}
+	writeJSON(w, http.StatusOK, totalsResponse{Totals: totals})
 }
 
 // aggregateTotals sums points across all submissions (oldest first) and takes

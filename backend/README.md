@@ -25,51 +25,71 @@ backend/
 | `DATABASE_URL`   | **yes**  | —       | `postgres://user:pass@host:5432/dbname?sslmode=disable`        |
 | `ALLOWED_ORIGINS`| no       | unset   | Comma-separated full origins or `*`; unset = no CORS headers   |
 | `STATIC_DIR`     | no       | unset   | Serve this directory at `/` (API routes always win)            |
-| `DASHBOARD_USER` | no       | unset   | Basic-auth user for the statistics dashboard at `/dashboard`    |
-| `DASHBOARD_PASS` | no       | unset   | Basic-auth password for the statistics dashboard               |
-| `PUBLIC_BASE_URL` | no     | unset   | Base URL for short links (`/v/…`) and dashboard links, e.g. `https://vote.example.com`; unset = request scheme+host |
+| `PUBLIC_BASE_URL` | no     | unset   | Base URL for generated links (`/v/…`, `/stats/…`), e.g. `https://vote.example.com`; unset = request scheme+host |
 
-The **dashboard is off until both** `DASHBOARD_USER` **and** `DASHBOARD_PASS`
-are set: while either is empty, `GET /dashboard` returns a plain 404. With both
-set, the page requires HTTP Basic Auth (wrong or missing credentials → 401):
+## Organizer side (wizard + per-voting panels)
 
-```sh
-curl -u admin:secret http://localhost:8080/dashboard
+There is **no administrator login** — the `DASHBOARD_USER`/`DASHBOARD_PASS`
+env vars are gone and `/dashboard` returns 404. The organizer side is:
+
+- **`GET /create`** — a public, guided creation wizard (no client-side
+  JavaScript):
+  1. Tytuł, Filmy (bulk paste, one song per line with optional metadata —
+     see the line format below), optional Deadline and a required **PIN**
+     (4–8 digits, entered twice).
+  2. `POST /create/preview` — every line is parsed; the review step shows a
+     table of **editable** rows (YouTube id, kraj, rok, artysta, tytuł), the
+     per-line warnings, and clearly lists dropped lines (no link /
+     duplicates). "Wróć do edycji" returns to step 1 with the original
+     textarea; "Zapisz głosowanie" proceeds. The PIN fields are carried
+     between the same-origin steps in hidden inputs (serve the app over
+     HTTPS or keep it on a trusted home network).
+  3. `POST /create/persist` — the voting is stored (songs + normalized
+     records + bcrypt PIN hash in one transaction) and a success page shows
+     the code, the voting link `/v/{code}` and the stats link `/stats/{code}`.
+
+- **`GET /stats/{code}`** — a voting's **own statistics panel** behind its
+  PIN: browser-native Basic auth where the username is ignored (enter
+  anything) and the password is the voting's PIN. No PIN, wrong PIN → 401
+  with `WWW-Authenticate: Basic realm="eurovision-stats"`. Unknown code → 404.
+  Votings created before the PIN existed (empty `pin_hash`) → 404 until a
+  PIN is set. The panel shows the vote count, Top 3 podium, "Statystyki
+  utworów", the "Rozkład punktów" histogram and every submission (with the
+  linked `(user: …)`), plus "Usuń głosowanie" behind a no-JS confirmation
+  page (`POST /stats/{code}/delete` → "Czy na pewno…" → `/delete/confirm`;
+  deleting removes the voting and its short link, but never the votes —
+  they stay, anonymously).
+
+- **`/create` is public by design.** On anything other than a trusted home
+  network, put it behind a reverse proxy / network restriction — anyone who
+  can reach it can create votings.
+
+### Line format (Filmy textarea)
+
+```
+1. Armenia 2014 - Aram MP3 "Not Alone" https://www.youtube.com/watch?v=ChkJpnOgIwQ
+Polska 2025 - Justyna Steczkowska - GAJA eg5RtEX1zJ0
+https://youtu.be/c0kP074Mw0k?t=42
 ```
 
-## Voting management (dashboard)
+Recognized descriptor shapes: `<country> <year> - <artist> - <title>`,
+`<country> <year> - <artist> "<title>"` (quoted titles survive dashes),
+`<artist> - <title>` and a bare `"<title>"`. A leading list numbering
+(`12.` / `12)`) is stripped; country may contain spaces ("Wielka Brytania
+2004"); years outside 1950–2100 are ignored; on the review step everything
+is editable anyway. A link-only line keeps the old behaviour: artist/title
+are filled later from voter submissions (oEmbed), never overwriting
+non-empty catalog values.
 
-The dashboard is a small voting manager (no client-side JavaScript — plain
-HTML forms with POST + 303 redirects):
+### Normalized display
 
-- **Utwórz głosowanie**: Tytuł (required, ≤200 chars), Filmy (one or more per
-  line: full YouTube URLs or bare 11-char IDs — the same extraction rules as
-  the frontend), optional Deadline (`datetime-local`, parsed in the server's
-  local timezone, or RFC3339).
-- Every voting gets a **short code** (8 base62 chars) and a public short link
-  `GET /v/{code}` that 303-redirects to the app with
-  `?v=<videoIds>&api=<base>&c=<code>`. `PUBLIC_BASE_URL` overrides the base;
-  otherwise the request's scheme+host is used.
-- The votings table shows Tytuł, Kod, Link, Deadline and Liczba głosów, plus an
-  **Usuń** button (`POST /dashboard/votings/{code}/delete` — removes only the
-  voting row, never its submissions).
-- After a voting's **deadline** passes, new submissions POSTed with its `code`
-  are rejected with `410 {"error":"voting deadline passed"}`. Old plain `?v=`
-  links have no code, so they keep working forever.
-
-Example — create a voting from the command line:
-
-```sh
-curl -u admin:secret -X POST http://localhost:8080/dashboard/votings \
-  --data-urlencode "title=Ćwierćfinał 1" \
-  --data-urlencode "videos=https://www.youtube.com/watch?v=abcdEFGH123
-https://youtu.be/zyxwVUTS987" \
-  --data-urlencode "deadline=2026-12-31T23:59"
-```
-
-On startup the server applies its schema with `CREATE TABLE IF NOT EXISTS`
-(one `submissions` table + an index on `(voting_key, created_at)`) and retries
-the connection for ~30 s, so the app can start before PostgreSQL is up.
+Everywhere votes are viewed — a voting's stats panel (podium, tables,
+submissions), the /me personal dashboard, and the additive `country`/`year`
+JSON fields on `GET .../totals` and `GET .../voters/{name}` — songs render
+through the canonical label built from the normalized record:
+`<country> <year> — <artist> – <title>` when the full record is known,
+`<artist> – <title>` when only those are known, otherwise the video id
+(kept visible and linked to YouTube).
 
 ## API summary
 
@@ -91,13 +111,10 @@ the connection for ~30 s, so the app can start before PostgreSQL is up.
 - `GET /api/votings/{votingKey}/totals` — aggregated points per song, points
   desc then id asc; artist/title from the latest submission containing it.
 - `GET /healthz` — `200 ok`.
-- `GET /dashboard` — server-rendered voting manager + statistics page for the
-  organizer, protected by HTTP Basic Auth; see the env vars above (off → 404).
-  - `POST /dashboard/votings` — create a voting (form-encoded `title`,
-    `videos`, `deadline`) → 303 `/dashboard`; invalid input re-renders with a
-    Polish error and the entered values.
-  - `POST /dashboard/votings/{code}/delete` — delete a voting row → 303
-    (submissions are kept).
+- `GET /create` (+ `POST /create/preview`, `POST /create/persist`) — the
+  public creation wizard; see "Organizer side" above.
+- `GET /stats/{code}` (+ `POST /stats/{code}/delete[/confirm]`) — a voting's
+  statistics panel behind its PIN (username ignored); see above.
 - `GET /v/{code}` — public short link → 303 to
   `/?v=<videoIds>&api=<base>&c=<code>`; unknown code → 404. `<base>` is
   `PUBLIC_BASE_URL` when set, else the request's scheme+host.
@@ -208,8 +225,8 @@ run against a database with existing data.
 | Table          | Purpose |
 |----------------|---------|
 | `submissions`  | One row per submitted ranking: `voting_key`, `voter`, the full `payload` JSONB (kept for audit), `voting_code` (NULL for legacy/codeless submissions, `ON DELETE SET NULL`), `user_id` (NULL = anonymous, `ON DELETE SET NULL`). |
-| `votings`      | Managed votings created from the dashboard: short `code`, `title`, ordered `video_ids`, canonical `voting_key` (unique), optional `deadline`. |
-| `voting_songs` | A voting's song catalog: one row per `(voting_code, video_id)` with creation `position` (1..N) and `artist`/`title`, filled opportunistically from the first payload that carries them (`ON DELETE CASCADE`). |
+| `votings`      | Managed votings created through the wizard: short `code`, `title`, ordered `video_ids`, canonical `voting_key` (unique), the stats-panel `pin_hash` (bcrypt; `''` = panel disabled for that voting), optional `deadline`. |
+| `voting_songs` | A voting's song catalog: one row per `(voting_code, video_id)` with creation `position` (1..N), the normalized record (`country`, `year`, `artist`, `title` — the latter two filled opportunistically from the first payload that carries them), `ON DELETE CASCADE`. |
 | `song_votes`   | Normalized votes: one row per `(submission_id, video_id)` — `position` (NULL = unranked) and `points` (`ON DELETE CASCADE`). |
 | `users`        | Personal accounts: `username` (3–64 chars, `[A-Za-z0-9._-]`, case-sensitive, PK), `pin_hash` (bcrypt, cost 10 — the 4–8 digit PIN is never stored in plaintext), `display_name`, `created_at`. Created automatically on a voter's first submission with `"username"`+`"pin"`. |
 
@@ -220,8 +237,8 @@ the `votings` row plus its `voting_songs` catalog.
 
 ### Statistics data sources
 
-The per-voting dashboard statistics (`Store.VotingStats`, used by the
-dashboard's "Top 3", "Statystyki utworów" and "Rozkład punktów" tables) are
+The per-voting statistics (`Store.VotingStats`, used by the stats panel's
+"Top 3", "Statystyki utworów" and "Rozkład punktów" tables) are
 computed entirely in SQL over `song_votes` JOIN `submissions` (by the voting's
 key, so legacy codeless submissions count too), LEFT JOINed onto
 `voting_songs` — never-voted songs appear with zeros. Per song: total points,

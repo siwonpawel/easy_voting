@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"net/http"
 	"net/http/httptest"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -26,7 +25,7 @@ var statsKey = strings.Join([]string{idA, idB, idC, idD}, ",")
 // four-song key above. Song D is intentionally left out of the submissions.
 func newStatsServer(t *testing.T) (*httptest.Server, *memStore, string) {
 	t.Helper()
-	ts, st := newTestServer(dashCredsCfg)
+	ts, st := newTestServer(Config{})
 	t.Cleanup(ts.Close)
 	created, err := st.CreateVoting(context.Background(), "Test", statsKey, nil)
 	if err != nil {
@@ -198,66 +197,5 @@ func TestVotingStatsTop3Ordering(t *testing.T) {
 		if stats[i].VideoID != w {
 			t.Errorf("stats[%d] = %s, want %s", i, stats[i].VideoID, w)
 		}
-	}
-}
-
-func TestDashboardStatsSections(t *testing.T) {
-	ctx := context.Background()
-	ts, st, code := newStatsServer(t)
-
-	// No votes yet: the voting's section shows the friendly empty state.
-	_, body, _ := getWithAuth(t, ts, "/dashboard", "admin", "secret")
-	if !strings.Contains(body, "Brak głosów") {
-		t.Errorf("empty voting section missing 'Brak głosów'")
-	}
-
-	submit(t, ts, statsKey, code,
-		`{"voter":"Ala","code":"`+code+`","ranked":[`+
-			`{"id":"`+idA+`","artist":"AA","title":"TA"},{"id":"`+idB+`","artist":"AB","title":"TB"}],`+
-			`"unranked":[{"id":"`+idC+`","artist":"AC","title":"TC"}]}`)
-
-	status, body, _ := getWithAuth(t, ts, "/dashboard", "admin", "secret")
-	if status != http.StatusOK {
-		t.Fatalf("status = %d", status)
-	}
-	for _, want := range []string{
-		"Top 3",
-		"1. miejsce",
-		"Statystyki utworów",
-		"Rozkład punktów",
-		"https://youtu.be/" + idA,
-		"AA – TA",
-		"<th class=\"num\">12</th>", // distribution column header
-		"width: 100%",               // histogram bar at column max
-		`class="top3"`,              // top-3 row highlight
-		idD,                         // never-voted song still listed with zeros
-	} {
-		if !strings.Contains(body, want) {
-			t.Errorf("dashboard missing %q", want)
-		}
-	}
-	// The top total is rendered as the podium points.
-	stats, _ := st.VotingStats(ctx, code)
-	if len(stats) == 0 || !strings.Contains(body, strconv.Itoa(stats[0].TotalPoints)+" pkt") {
-		t.Errorf("top total %d not rendered on the podium", stats[0].TotalPoints)
-	}
-}
-
-func TestLegacySectionsSkipManagedKeys(t *testing.T) {
-	// A managed voting with a submission plus a codeless submission on
-	// another key: only the codeless key keeps a legacy per-key section.
-	ts, _, code := newStatsServer(t)
-
-	submit(t, ts, statsKey, code,
-		`{"ranked":[{"id":"`+idA+`","artist":"","title":""}],"unranked":[],"code":"`+code+`"}`)
-	postJSON(t, ts, "/api/votings/aaaaaaaaaaa,bbbbbbbbbbb/submissions",
-		`{"voter":"Carol","ranked":[{"id":"aaaaaaaaaaa","artist":"X","title":"Y"}],"unranked":[{"id":"bbbbbbbbbbb","artist":"","title":""}]}`)
-
-	_, body, _ := getWithAuth(t, ts, "/dashboard", "admin", "secret")
-	if !strings.Contains(body, "Głosowanie: <code>aaaaaaaaaaa,bbbbbbbbbbb") {
-		t.Errorf("legacy section for the codeless key missing")
-	}
-	if strings.Contains(body, "Głosowanie: <code>"+statsKey) {
-		t.Errorf("managed key duplicated in the legacy sections")
 	}
 }

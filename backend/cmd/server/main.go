@@ -22,13 +22,6 @@ func main() {
 	origins := api.ParseOrigins(os.Getenv("ALLOWED_ORIGINS"))
 	staticDir := os.Getenv("STATIC_DIR")
 	publicBaseURL := os.Getenv("PUBLIC_BASE_URL")
-	dashboardUser := os.Getenv("DASHBOARD_USER")
-	dashboardPass := os.Getenv("DASHBOARD_PASS")
-	if dashboardUser == "" || dashboardPass == "" {
-		log.Printf("dashboard disabled (set DASHBOARD_USER and DASHBOARD_PASS to enable /dashboard)")
-	} else {
-		log.Printf("dashboard enabled at /dashboard (basic auth)")
-	}
 
 	ctx := context.Background()
 	// The DB may still be booting on a home server: retry for a while.
@@ -41,8 +34,6 @@ func main() {
 	srv := api.New(st, api.Config{
 		AllowedOrigins: origins,
 		StaticDir:      staticDir,
-		DashboardUser:  dashboardUser,
-		DashboardPass:  dashboardPass,
 		PublicBaseURL:  publicBaseURL,
 	})
 	httpServer := &http.Server{

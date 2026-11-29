@@ -16,13 +16,27 @@ import (
 // maxCodeAttempts bounds short-code generation retries on collision.
 const maxCodeAttempts = 8
 
-// CreateVoting implements Store. The short code is generated here and retried
-// on a primary-key collision (8 random base62 chars make collisions
-// astronomically unlikely, but the loop keeps the invariant). The voting's
-// canonical voting_key and its song catalog are written in the same
-// transaction.
+// CreateVoting implements Store (convenience for catalogs without metadata).
 func (s *PostgresStore) CreateVoting(ctx context.Context, title, videoIDs string, deadline *time.Time) (Voting, error) {
 	ids := strings.Split(videoIDs, ",")
+	songs := make([]NewSong, 0, len(ids))
+	for _, id := range ids {
+		songs = append(songs, NewSong{VideoID: id})
+	}
+	return s.CreateVotingWithSongs(ctx, title, songs, "", deadline)
+}
+
+// CreateVotingWithSongs implements Store. The short code is generated here
+// and retried on a primary-key collision (8 random base62 chars make
+// collisions astronomically unlikely, but the loop keeps the invariant).
+// The voting's canonical voting_key and its song catalog, including the
+// normalized records, are written in the same transaction.
+func (s *PostgresStore) CreateVotingWithSongs(ctx context.Context, title string, songs []NewSong, pinHash string, deadline *time.Time) (Voting, error) {
+	ids := make([]string, 0, len(songs))
+	for _, song := range songs {
+		ids = append(ids, song.VideoID)
+	}
+	videoIDs := strings.Join(ids, ",")
 	votingKey := eurovision.VotingKeyFromIDs(ids)
 
 	var lastErr error
@@ -40,11 +54,11 @@ func (s *PostgresStore) CreateVoting(ctx context.Context, title, videoIDs string
 
 		var v Voting
 		err = tx.QueryRowContext(ctx,
-			`INSERT INTO votings (code, title, video_ids, voting_key, deadline)
-			 VALUES ($1, $2, $3, $4, $5)
-			 RETURNING code, title, video_ids, voting_key, deadline, created_at`,
-			code, title, videoIDs, votingKey, deadline,
-		).Scan(&v.Code, &v.Title, &v.VideoIDs, &v.VotingKey, &v.Deadline, &v.CreatedAt)
+			`INSERT INTO votings (code, title, video_ids, voting_key, pin_hash, deadline)
+			 VALUES ($1, $2, $3, $4, $5, $6)
+			 RETURNING code, title, video_ids, voting_key, pin_hash, deadline, created_at`,
+			code, title, videoIDs, votingKey, pinHash, deadline,
+		).Scan(&v.Code, &v.Title, &v.VideoIDs, &v.VotingKey, &v.PinHash, &v.Deadline, &v.CreatedAt)
 		if err != nil {
 			var pgErr *pgconn.PgError
 			if errors.As(err, &pgErr) && pgErr.Code == "23505" { // unique_violation
@@ -55,18 +69,31 @@ func (s *PostgresStore) CreateVoting(ctx context.Context, title, videoIDs string
 			return Voting{}, fmt.Errorf("insert voting: %w", err)
 		}
 
-		// Song catalog: position is the creation order, 1..N.
+		// Song catalog: position is the creation order, 1..N, with the
+		// normalized records from the parsed lines.
 		var b strings.Builder
-		args := make([]any, 0, len(ids)*3)
-		for i, id := range ids {
+		args := make([]any, 0, len(songs)*7)
+		for i, song := range songs {
 			if i > 0 {
 				b.WriteString(",")
 			}
-			b.WriteString(fmt.Sprintf("($%d,$%d,$%d)", len(args)+1, len(args)+2, len(args)+3))
-			args = append(args, code, id, i+1)
+			base := len(args)
+			b.WriteString("(")
+			for col := 0; col < 7; col++ {
+				fmt.Fprintf(&b, "$%d", base+col+1)
+				if col < 6 {
+					b.WriteString(",")
+				}
+			}
+			b.WriteString(")")
+			var year any
+			if song.Year != 0 {
+				year = song.Year
+			}
+			args = append(args, code, song.VideoID, i+1, song.Country, year, song.Artist, song.Title)
 		}
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO voting_songs (voting_code, video_id, position)
+			`INSERT INTO voting_songs (voting_code, video_id, position, country, year, artist, title)
 			 VALUES `+b.String(), args...); err != nil {
 			return Voting{}, fmt.Errorf("insert song catalog: %w", err)
 		}
@@ -83,11 +110,11 @@ func (s *PostgresStore) CreateVoting(ctx context.Context, title, videoIDs string
 func (s *PostgresStore) GetVoting(ctx context.Context, code string) (Voting, error) {
 	var v Voting
 	err := s.db.QueryRowContext(ctx,
-		`SELECT code, title, video_ids, voting_key, deadline, created_at
+		`SELECT code, title, video_ids, voting_key, pin_hash, deadline, created_at
 		 FROM votings
 		 WHERE code = $1`,
 		code,
-	).Scan(&v.Code, &v.Title, &v.VideoIDs, &v.VotingKey, &v.Deadline, &v.CreatedAt)
+	).Scan(&v.Code, &v.Title, &v.VideoIDs, &v.VotingKey, &v.PinHash, &v.Deadline, &v.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Voting{}, fmt.Errorf("voting %q: %w", code, ErrNotFound)
 	}
@@ -100,7 +127,7 @@ func (s *PostgresStore) GetVoting(ctx context.Context, code string) (Voting, err
 // ListAllVotings implements Store.
 func (s *PostgresStore) ListAllVotings(ctx context.Context) ([]Voting, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT code, title, video_ids, voting_key, deadline, created_at
+		`SELECT code, title, video_ids, voting_key, pin_hash, deadline, created_at
 		 FROM votings
 		 ORDER BY created_at, code`,
 	)
@@ -112,7 +139,7 @@ func (s *PostgresStore) ListAllVotings(ctx context.Context) ([]Voting, error) {
 	votings := []Voting{}
 	for rows.Next() {
 		var v Voting
-		if err := rows.Scan(&v.Code, &v.Title, &v.VideoIDs, &v.VotingKey, &v.Deadline, &v.CreatedAt); err != nil {
+		if err := rows.Scan(&v.Code, &v.Title, &v.VideoIDs, &v.VotingKey, &v.PinHash, &v.Deadline, &v.CreatedAt); err != nil {
 			return nil, fmt.Errorf("scan voting: %w", err)
 		}
 		votings = append(votings, v)
@@ -126,7 +153,7 @@ func (s *PostgresStore) ListAllVotings(ctx context.Context) ([]Voting, error) {
 // ListSongs implements Store.
 func (s *PostgresStore) ListSongs(ctx context.Context, code string) ([]VotingSong, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT video_id, position, artist, title
+		`SELECT video_id, position, COALESCE(country, ''), year, artist, title
 		 FROM voting_songs
 		 WHERE voting_code = $1
 		 ORDER BY position, video_id`,
@@ -140,7 +167,36 @@ func (s *PostgresStore) ListSongs(ctx context.Context, code string) ([]VotingSon
 	songs := []VotingSong{}
 	for rows.Next() {
 		var vs VotingSong
-		if err := rows.Scan(&vs.VideoID, &vs.Position, &vs.Artist, &vs.Title); err != nil {
+		if err := rows.Scan(&vs.VideoID, &vs.Position, &vs.Country, &vs.Year, &vs.Artist, &vs.Title); err != nil {
+			return nil, fmt.Errorf("scan song: %w", err)
+		}
+		songs = append(songs, vs)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate songs: %w", err)
+	}
+	return songs, nil
+}
+
+// SongCatalogByKey implements Store.
+func (s *PostgresStore) SongCatalogByKey(ctx context.Context, votingKey string) ([]VotingSong, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT vs.video_id, vs.position, COALESCE(vs.country, ''), vs.year, vs.artist, vs.title
+		 FROM voting_songs vs
+		 JOIN votings v ON v.code = vs.voting_code
+		 WHERE v.voting_key = $1
+		 ORDER BY vs.position, vs.video_id`,
+		votingKey,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("query song catalog: %w", err)
+	}
+	defer rows.Close()
+
+	songs := []VotingSong{}
+	for rows.Next() {
+		var vs VotingSong
+		if err := rows.Scan(&vs.VideoID, &vs.Position, &vs.Country, &vs.Year, &vs.Artist, &vs.Title); err != nil {
 			return nil, fmt.Errorf("scan song: %w", err)
 		}
 		songs = append(songs, vs)
@@ -167,6 +223,8 @@ func (s *PostgresStore) VotingStats(ctx context.Context, code string) ([]SongSta
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT
 			vs.video_id,
+			COALESCE(vs.country, ''),
+			vs.year,
 			COALESCE(vs.artist, ''),
 			COALESCE(vs.title, ''),
 			COALESCE(ag.total_points, 0),
@@ -229,7 +287,7 @@ func (s *PostgresStore) VotingStats(ctx context.Context, code string) ([]SongSta
 	for rows.Next() {
 		var st SongStats
 		if err := rows.Scan(
-			&st.VideoID, &st.Artist, &st.Title,
+			&st.VideoID, &st.Country, &st.Year, &st.Artist, &st.Title,
 			&st.TotalPoints, &st.TimesRanked, &st.TimesUnranked, &st.VotesTotal,
 			&st.AvgPointsAll, &st.AvgPointsRanked,
 			&st.MaxPoints, &st.MinPoints, &st.AvgPosition, &st.BestPosition, &st.WorstPosition,
