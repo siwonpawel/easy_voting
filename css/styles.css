@@ -696,52 +696,6 @@ h2 {
   background: rgba(34, 211, 238, 0.1);
 }
 
-/* Inline edit ------------------------------------------------------- */
-
-.edit-form {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.edit-fields {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr);
-  gap: 8px;
-}
-
-.edit-fields label {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  min-width: 0;
-  color: var(--muted);
-  font-size: 0.7rem;
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-}
-
-.edit-fields input {
-  width: 100%;
-  min-height: 38px;
-  padding: 7px 9px;
-  border: 1px solid var(--border-strong);
-  border-radius: 8px;
-  background: #0b0b1c;
-  color: var(--text);
-  font: inherit;
-  font-size: 0.9rem;
-  letter-spacing: normal;
-  text-transform: none;
-}
-
-.edit-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
 /* Empty / drop targets ---------------------------------------------- */
 
 .ranking-empty {
@@ -1189,10 +1143,6 @@ body.touch-dragging * {
     grid-area: actions;
   }
 
-  .rank-body .edit-form {
-    grid-column: 1 / -1;
-  }
-
   .rank-row .btn-label {
     display: none;
   }
@@ -1225,10 +1175,6 @@ body.touch-dragging * {
 
   .builder {
     padding: 16px;
-  }
-
-  .edit-fields {
-    grid-template-columns: 1fr;
   }
 
   .sandbox-list {
