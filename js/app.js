@@ -99,21 +99,25 @@ function init() {
   if (state.allIds.length > 0) {
     if (parsed.invalid.length > 0) {
       announce(
-        `Ignored ${parsed.invalid.length} invalid ${
-          parsed.invalid.length === 1 ? 'entry' : 'entries'
-        } in the voting link.`,
+        `Pominięto ${parsed.invalid.length} ${polishPlural(parsed.invalid.length, [
+          'nieprawidłową pozycję',
+          'nieprawidłowe pozycje',
+          'nieprawidłowych pozycji',
+        ])} w linku do głosowania.`,
       );
     } else if (parsed.duplicates.length > 0) {
       announce(
-        `Ignored ${parsed.duplicates.length} duplicate ${
-          parsed.duplicates.length === 1 ? 'ID' : 'IDs'
-        } in the voting link.`,
+        `Pominięto ${parsed.duplicates.length} ${polishPlural(parsed.duplicates.length, [
+          'duplikat',
+          'duplikaty',
+          'duplikatów',
+        ])} w linku do głosowania.`,
       );
     }
     loadMetadata(state.allIds);
   } else if (hasV) {
     announce(
-      'That link did not contain any valid 11-character YouTube video IDs. Build a new voting link below.',
+      'Ten link nie zawiera żadnych poprawnych 11-znakowych identyfikatorów YouTube. Zbuduj nowy link poniżej.',
     );
   }
 }
@@ -139,15 +143,13 @@ function render() {
 function renderRanking() {
   const total = state.allIds.length;
   const count = state.ranked.length;
-  els.rankingSummary.textContent = `${count} of ${total} ${
-    total === 1 ? 'song' : 'songs'
-  } ranked`;
+  els.rankingSummary.textContent = `Oceniono ${count} z ${total}`;
 
   if (count === 0) {
     els.rankingList.innerHTML = `
       <li class="ranking-empty" data-drop-end>
         <span class="empty-drop-icon" aria-hidden="true">↓</span>
-        <p><strong>Nothing ranked yet.</strong> Drag a song here, or press “Add to ranking” in the sandbox.</p>
+        <p><strong>Ranking jest pusty.</strong> Przeciągnij piosenkę tutaj albo kliknij „Dodaj do rankingu” w piaskownicy.</p>
       </li>`;
     return;
   }
@@ -159,16 +161,16 @@ function renderRanking() {
   els.rankingList.innerHTML = `${rows}
     <li class="rank-drop-end" data-drop-end>${
       count === total
-        ? 'Drop a song here to move it to the bottom'
-        : 'Drop a song here to add it to the bottom'
+        ? 'Upuść piosenkę tutaj, aby przenieść ją na koniec'
+        : 'Upuść piosenkę tutaj, aby dodać ją na koniec'
     }</li>`;
 }
 
 function rankingRowHtml(id, index, total) {
   const meta = resolveMetadata(id, state.metadata[id], state.fetched[id]);
   const points = pointsForPosition(index + 1, total);
-  const pointsLabel = `${points} ${points === 1 ? 'point' : 'points'}`;
-  const pointsUnit = points === 1 ? 'pt' : 'pts';
+  const pointsLabel = `${points} pkt`;
+  const pointsUnit = 'pkt';
   const editing = state.editing?.id === id;
   const disabledUp = index === 0 ? ' disabled' : '';
   const disabledDown = index === state.ranked.length - 1 ? ' disabled' : '';
@@ -176,13 +178,13 @@ function rankingRowHtml(id, index, total) {
 
   return `
     <li class="rank-row${editing ? ' is-editing' : ''}" data-song-id="${id}" data-rank-index="${index}" tabindex="-1">
-      <div class="rank-pos"><span class="sr-only">Position </span>${index + 1}</div>
+      <div class="rank-pos"><span class="sr-only">Pozycja </span>${index + 1}</div>
       <div class="rank-body">
-        <span class="drag-handle" draggable="true" title="Drag to reorder" aria-hidden="true">⋮⋮</span>
+        <span class="drag-handle" draggable="true" title="Przeciągnij, aby zmienić kolejność" aria-hidden="true">⋮⋮</span>
         <img
           class="thumb"
           src="https://i.ytimg.com/vi/${id}/hqdefault.jpg"
-          alt="${esc(`Thumbnail for ${meta.artist} – ${meta.title}`)}"
+          alt="${esc(`Miniatura: ${meta.artist} – ${meta.title}`)}"
           width="96"
           height="54"
           loading="lazy"
@@ -194,16 +196,16 @@ function rankingRowHtml(id, index, total) {
               ? editFormHtml(id)
               : `${songTextHtml(meta)}
             <div class="song-actions">
-              <button type="button" class="btn btn-small btn-ghost" data-action="up"${disabledUp} aria-label="Move ${title} up">
-                <span aria-hidden="true">↑</span><span class="btn-label">Up</span>
+              <button type="button" class="btn btn-small btn-ghost" data-action="up"${disabledUp} aria-label="Przenieś ${title} wyżej">
+                <span aria-hidden="true">↑</span><span class="btn-label">Wyżej</span>
               </button>
-              <button type="button" class="btn btn-small btn-ghost" data-action="down"${disabledDown} aria-label="Move ${title} down">
-                <span aria-hidden="true">↓</span><span class="btn-label">Down</span>
+              <button type="button" class="btn btn-small btn-ghost" data-action="down"${disabledDown} aria-label="Przenieś ${title} niżej">
+                <span aria-hidden="true">↓</span><span class="btn-label">Niżej</span>
               </button>
-              <button type="button" class="btn btn-small btn-ghost" data-action="edit" aria-label="Edit artist and title for ${title}">
-                Edit names
+              <button type="button" class="btn btn-small btn-ghost" data-action="edit" aria-label="Edytuj artystę i tytuł: ${title}">
+                Edytuj nazwy
               </button>
-              <button type="button" class="btn btn-small btn-ghost btn-danger" data-action="remove" aria-label="Remove ${title} from the ranking">
+              <button type="button" class="btn btn-small btn-ghost btn-danger" data-action="remove" aria-label="Usuń ${title} z rankingu">
                 Remove
               </button>
               <a
@@ -211,7 +213,7 @@ function rankingRowHtml(id, index, total) {
                 href="https://www.youtube.com/watch?v=${id}"
                 target="_blank"
                 rel="noopener noreferrer"
-                aria-label="Open ${title} on YouTube (new tab)"
+                aria-label="Otwórz ${title} na YouTube (nowa karta)"
               >YouTube <span aria-hidden="true">↗</span></a>
             </div>`
           }
@@ -231,11 +233,11 @@ function sandboxCardHtml(id, index = 0) {
 
   return `
     <article class="song-card${editing ? ' is-editing' : ''}${featured ? ' is-featured' : ''}" data-song-id="${id}" tabindex="-1">
-      <span class="drag-handle" draggable="true" title="Drag to rank" aria-hidden="true">⋮⋮</span>
+      <span class="drag-handle" draggable="true" title="Przeciągnij, aby ocenić" aria-hidden="true">⋮⋮</span>
       <img
         class="thumb"
         src="https://i.ytimg.com/vi/${id}/hqdefault.jpg"
-        alt="${esc(`Thumbnail for ${meta.artist} – ${meta.title}`)}"
+        alt="${esc(`Miniatura: ${meta.artist} – ${meta.title}`)}"
         width="80"
         height="45"
         loading="lazy"
@@ -247,18 +249,18 @@ function sandboxCardHtml(id, index = 0) {
             ? editFormHtml(id)
             : `${songTextHtml(meta)}
           <div class="song-actions">
-            <button type="button" class="btn btn-small btn-primary" data-action="add" aria-label="Add ${title} to the ranking">
-              Add to ranking
+            <button type="button" class="btn btn-small btn-primary" data-action="add" aria-label="Dodaj ${title} do rankingu">
+              Dodaj do rankingu
             </button>
-            <button type="button" class="btn btn-small btn-ghost" data-action="edit" aria-label="Edit artist and title for ${title}">
-              Edit names
+            <button type="button" class="btn btn-small btn-ghost" data-action="edit" aria-label="Edytuj artystę i tytuł: ${title}">
+              Edytuj nazwy
             </button>
             <a
               class="yt-link"
               href="https://www.youtube.com/watch?v=${id}"
               target="_blank"
               rel="noopener noreferrer"
-              aria-label="Open ${title} on YouTube (new tab)"
+              aria-label="Otwórz ${title} na YouTube (nowa karta)"
             >YouTube <span aria-hidden="true">↗</span></a>
           </div>`
         }
@@ -271,7 +273,7 @@ function sandboxCardHtml(id, index = 0) {
           type="button"
           class="embed-toggle"
           data-action="play"
-          aria-label="Play ${title} preview in the embedded player"
+          aria-label="Odtwórz podgląd: ${title}"
         >
           <img
             class="embed-poster"
@@ -283,7 +285,7 @@ function sandboxCardHtml(id, index = 0) {
             decoding="async"
           />
           <span class="embed-play" aria-hidden="true">▶</span>
-          <span class="embed-hint">Play preview</span>
+          <span class="embed-hint">Odtwórz podgląd</span>
         </button>
       </div>`
           : ''
@@ -305,30 +307,32 @@ function editFormHtml() {
     <form class="edit-form" data-edit-form novalidate>
       <div class="edit-fields">
         <label>
-          <span>Artist</span>
+          <span>Artysta</span>
           <input type="text" data-edit-field="artist" value="${esc(editing.artist)}" autocomplete="off" spellcheck="false" />
         </label>
         <label>
-          <span>Song title</span>
+          <span>Tytuł piosenki</span>
           <input type="text" data-edit-field="title" value="${esc(editing.title)}" autocomplete="off" spellcheck="false" />
         </label>
       </div>
       <div class="edit-actions">
-        <button type="submit" class="btn btn-small btn-primary">Save names</button>
-        <button type="button" class="btn btn-small btn-ghost" data-action="cancel-edit">Cancel</button>
+        <button type="submit" class="btn btn-small btn-primary">Zapisz nazwy</button>
+        <button type="button" class="btn btn-small btn-ghost" data-action="cancel-edit">Anuluj</button>
       </div>
     </form>`;
 }
 
 function renderSandbox() {
   const count = state.sandbox.length;
-  els.sandboxSummary.textContent = `${count} ${
-    count === 1 ? 'song' : 'songs'
-  } waiting`;
+  els.sandboxSummary.textContent = `${count} ${polishPlural(count, [
+    'piosenka',
+    'piosenki',
+    'piosnek',
+  ])} w kolejce`;
 
   if (count === 0) {
     els.sandboxList.innerHTML =
-      '<p class="sandbox-empty">All songs are in your ranking. Drop one back here to unrank it.</p>';
+      '<p class="sandbox-empty">Wszystkie piosenki są w Twoim rankingu. Upuść którąś tutaj, aby ją wycofać.</p>';
     return;
   }
 
@@ -407,7 +411,7 @@ function addToRanking(id) {
   focusSongControl(id, ['up', 'down', 'edit']);
 
   const meta = resolveMetadata(id, state.metadata[id], state.fetched[id]);
-  announce(`“${meta.title}” added at position ${state.ranked.length}.`);
+  announce(`„${meta.title}” dodano na pozycji ${state.ranked.length}.`);
 }
 
 function removeFromRanking(id) {
@@ -420,7 +424,7 @@ function removeFromRanking(id) {
   saveDraft();
   render();
   focusSandboxAdd(id);
-  announce('Removed from the ranking.');
+  announce('Usunięto z rankingu.');
 }
 
 function moveRanked(id, delta) {
@@ -434,7 +438,7 @@ function moveRanked(id, delta) {
   saveDraft();
   render();
   focusSongControl(id, delta < 0 ? ['up', 'down', 'edit'] : ['down', 'up', 'edit']);
-  announce(`Moved to position ${target + 1}.`);
+  announce(`Przeniesiono na pozycję ${target + 1}.`);
 }
 
 function moveToPosition(id, index) {
@@ -452,7 +456,7 @@ function moveToPosition(id, index) {
   saveDraft();
   render();
   focusSongControl(id, ['up', 'down', 'edit']);
-  announce(`Placed at position ${target + 1}.`);
+  announce(`Umieszczono na pozycję ${target + 1}.`);
 }
 
 function startEdit(id) {
@@ -501,7 +505,7 @@ function commitEdit(id) {
   saveDraft();
   render();
   focusSongControl(id, ['edit']);
-  announce('Names saved.');
+  announce('Nazwy zapisane.');
 }
 
 function onRankingClick(event) {
@@ -564,7 +568,7 @@ function playEmbed(card, id) {
   if (!wrap || wrap.dataset.loaded === '1') return;
   wrap.dataset.loaded = '1';
   const meta = resolveMetadata(id, state.metadata[id], state.fetched[id]);
-  const title = esc(`Preview of ${meta.artist} – ${meta.title}`);
+  const title = esc(`Podgląd: ${meta.artist} – ${meta.title}`);
   wrap.innerHTML = `
     <iframe
       class="embed-frame"
@@ -647,15 +651,15 @@ function showStorageWarning() {
   ui.storageWarned = true;
   els.notice.hidden = false;
   els.notice.innerHTML = `
-    <p><strong>Draft saving is unavailable.</strong> This browser blocked local storage or it is full. You can keep voting, but reloading will not restore this draft.</p>
-    <button type="button" class="banner-close" aria-label="Dismiss warning">×</button>`;
+    <p><strong>Zapisywanie wersji roboczej jest niedostępne.</strong> Ta przeglądarka zablokowała pamięć lokalną lub jest pełna. Możesz dalej głosować, ale odświeżenie strony nie przywróci tej wersji roboczej.</p>
+    <button type="button" class="banner-close" aria-label="Zamknij ostrzeżenie">×</button>`;
 }
 
 function resetVoting() {
   if (state.allIds.length === 0) return;
 
   const confirmed = window.confirm(
-    'Clear this voting? Your ranking, edited names and saved draft will be deleted.',
+    'Wyczyścić to głosowanie? Twój ranking, edytowane nazwy i zapisana wersja robocza zostaną usunięte.',
   );
   if (!confirmed) return;
 
@@ -665,7 +669,7 @@ function resetVoting() {
   state.metadata = {};
   state.editing = null;
   render();
-  announce('Voting cleared. All songs are back in the sandbox.');
+  announce('Głosowanie wyczyszczone. Wszystkie piosenki wróciły do piaskownicy.');
 }
 
 /* --------------------------------------------------------------- Builder */
@@ -697,22 +701,20 @@ function updateBuilder() {
 
   const count = result.ids.length;
   els.builderCount.textContent = count
-    ? `${count} ${count === 1 ? 'song' : 'songs'} ready`
-    : 'No songs yet';
+    ? `Gotowe piosenki: ${count}`
+    : 'Brak piosenek';
 
   const notes = [];
   if (result.duplicates.length > 0) {
     notes.push(
-      `Duplicate${result.duplicates.length === 1 ? '' : 's'} skipped: ${result.duplicates.join(
-        ', ',
-      )}`,
+      `Pominięte duplikaty: ${result.duplicates.join(', ')}`,
     );
   }
   if (result.invalid.length > 0) {
     const shown = result.invalid.slice(0, 5).join(', ');
     const more =
-      result.invalid.length > 5 ? ` …and ${result.invalid.length - 5} more` : '';
-    notes.push(`Not recognised: ${shown}${more}`);
+      result.invalid.length > 5 ? ` …oraz ${result.invalid.length - 5} kolejnych` : '';
+    notes.push(`Nierozpoznane: ${shown}${more}`);
   }
   els.builderNotes.innerHTML = notes.map((note) => `<p>${esc(note)}</p>`).join('');
 
@@ -727,7 +729,7 @@ function renderChips() {
       <li class="chip">
         <span class="chip-index">${index + 1}</span>
         <span class="chip-id">${id}</span>
-        <button type="button" class="chip-remove" data-remove-chip="${id}" aria-label="Remove ${id} from the voting link">×</button>
+        <button type="button" class="chip-remove" data-remove-chip="${id}" aria-label="Usuń ${id} z linku do głosowania">×</button>
       </li>`,
     )
     .join('');
@@ -763,10 +765,10 @@ async function copyLink() {
   const ok = await copyText(url);
   announce(
     ok
-      ? 'Voting link copied to clipboard.'
-      : 'Could not copy automatically — select the URL and copy it manually.',
+      ? 'Link do głosowania skopiowany do schowka.'
+      : 'Nie udało się skopiować automatycznie — zaznacz link i skopiuj go ręcznie.',
   );
-  if (ok) flashButton(els.copyLinkBtn, 'Copied!');
+  if (ok) flashButton(els.copyLinkBtn, 'Skopiowano!');
 }
 
 function openVoting() {
@@ -802,10 +804,10 @@ function openResults() {
 
   const unranked = state.sandbox.length;
   els.resultsNote.textContent = unranked
-    ? `${unranked} ${
-        unranked === 1 ? 'song is' : 'songs are'
-      } still unranked — included at the end with 0 pts.`
-    : 'All songs are ranked.';
+    ? `Nie oceniono ${unranked} ${
+        unranked === 1 ? 'piosenki' : 'piosenek'
+      } — dołączono je na końcu z 0 pkt.`
+    : 'Wszystkie piosenki są w rankingu.';
   els.copyStatus.textContent = '';
 
   openDialog();
@@ -814,8 +816,8 @@ function openResults() {
 
   copyText(text).then((ok) => {
     els.copyStatus.textContent = ok
-      ? 'Copied to clipboard.'
-      : 'Automatic copy failed — press Ctrl/Cmd+C to copy the selected text.';
+      ? 'Skopiowano do schowka.'
+      : 'Automatyczna kopia nie powiodła się — naciśnij Ctrl/Cmd+C, aby skopiować zaznaczony tekst.';
     if (!ok) {
       els.resultsText.focus();
       els.resultsText.select();
@@ -829,8 +831,8 @@ function onCopyAgain() {
 
   copyText(text).then((ok) => {
     els.copyStatus.textContent = ok
-      ? 'Copied to clipboard.'
-      : 'Automatic copy failed — press Ctrl/Cmd+C to copy the selected text.';
+      ? 'Skopiowano do schowka.'
+      : 'Automatyczna kopia nie powiodła się — naciśnij Ctrl/Cmd+C, aby skopiować zaznaczony tekst.';
     if (!ok) {
       els.resultsText.focus();
       els.resultsText.select();
@@ -956,18 +958,21 @@ function updateSongLabels(id) {
     if (titleEl) titleEl.textContent = meta.title;
 
     const image = card.querySelector('img.thumb');
-    if (image) image.alt = `Thumbnail for ${meta.artist} – ${meta.title}`;
+    if (image) image.alt = `Miniatura: ${meta.artist} – ${meta.title}`;
 
     card.querySelectorAll('[data-action="up"], [data-action="down"]').forEach((button) => {
       const direction = button.dataset.action === 'up' ? 'up' : 'down';
-      button.setAttribute('aria-label', `Move ${meta.title} ${direction}`);
+      button.setAttribute(
+        'aria-label',
+        `Przenieś ${meta.title} ${direction === 'up' ? 'wyżej' : 'niżej'}`,
+      );
     });
     const edit = card.querySelector('[data-action="edit"]');
-    if (edit) edit.setAttribute('aria-label', `Edit artist and title for ${meta.title}`);
+    if (edit) edit.setAttribute('aria-label', `Edytuj artystę i tytuł: ${meta.title}`);
     const remove = card.querySelector('[data-action="remove"]');
-    if (remove) remove.setAttribute('aria-label', `Remove ${meta.title} from the ranking`);
+    if (remove) remove.setAttribute('aria-label', `Usuń ${meta.title} z rankingu`);
     const link = card.querySelector('a.yt-link');
-    if (link) link.setAttribute('aria-label', `Open ${meta.title} on YouTube (new tab)`);
+    if (link) link.setAttribute('aria-label', `Otwórz ${meta.title} na YouTube (nowa karta)`);
   });
 }
 
@@ -1193,6 +1198,14 @@ function cleanupTouchDrag(drag) {
 }
 
 /* --------------------------------------------------------------- Helpers */
+
+function polishPlural(count, forms) {
+  if (count === 1) return forms[0];
+  const units = count % 10;
+  const tens = count % 100;
+  if (units >= 2 && units <= 4 && (tens < 12 || tens > 14)) return forms[1];
+  return forms[2];
+}
 
 function announce(message) {
   els.toast.textContent = message;

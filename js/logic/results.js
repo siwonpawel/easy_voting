@@ -19,17 +19,17 @@
  * @returns {string}
  */
 export function formatResults(ranked, unranked = []) {
-  const lines = ['My Eurovision voting results'];
+  const lines = ['Moje wyniki głosowania na Eurowizję'];
 
   ranked.forEach((song, index) => {
     const points = Number.isFinite(song.points) ? song.points : 0;
-    lines.push(`${index + 1}. ${points} pts — ${song.artist} – ${song.title} (https://youtu.be/${song.id})`);
+    lines.push(`${index + 1}. ${points} pkt — ${song.artist} – ${song.title} (https://youtu.be/${song.id})`);
   });
 
   if (unranked.length > 0) {
-    lines.push('', 'Unranked');
+    lines.push('', 'Nierankingowane');
     for (const song of unranked) {
-      lines.push(`- 0 pts — ${song.artist} – ${song.title} (https://youtu.be/${song.id})`);
+      lines.push(`- 0 pkt — ${song.artist} – ${song.title} (https://youtu.be/${song.id})`);
     }
   }
 
