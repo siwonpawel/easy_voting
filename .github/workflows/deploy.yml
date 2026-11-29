@@ -25,6 +25,12 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Remove backend sources from the Pages artifact
+        run: |
+          rm -rf backend
+          find . -name '*.go' -delete
+          rm -f go.mod go.sum
+
       - name: Configure Pages
         uses: actions/configure-pages@v5
 

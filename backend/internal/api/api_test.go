@@ -1,0 +1,440 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"eurovision-voting/backend/internal/eurovision"
+	"eurovision-voting/backend/internal/store"
+)
+
+// memStore is an in-memory fake of store.Store for handler tests.
+type memStore struct {
+	mu      sync.Mutex
+	items   []store.Submission
+	nextID  int64
+	failErr error
+}
+
+func (m *memStore) CreateSubmission(_ context.Context, votingKey string, payload eurovision.SubmissionPayload) (int64, time.Time, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.failErr != nil {
+		return 0, time.Time{}, m.failErr
+	}
+	m.nextID++
+	id := m.nextID
+	createdAt := time.Date(2025, 5, 17, 20, 0, int(id), 0, time.UTC)
+	m.items = append(m.items, store.Submission{ID: id, VotingKey: votingKey, CreatedAt: createdAt, Payload: payload})
+	return id, createdAt, nil
+}
+
+func (m *memStore) ListSubmissions(_ context.Context, votingKey string) ([]store.Submission, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := []store.Submission{}
+	for _, it := range m.items {
+		if it.VotingKey == votingKey {
+			out = append(out, it)
+		}
+	}
+	return out, nil
+}
+
+func newTestServer(cfg Config) (*httptest.Server, *memStore) {
+	st := &memStore{}
+	srv := New(st, cfg)
+	ts := httptest.NewServer(srv.Handler())
+	return ts, st
+}
+
+// key for a 3-song voting (sorted, unique, valid 11-char ids).
+const testKey = "aaaaaaaaaaa,bbbbbbbbbbb,ccccccccccc"
+
+const vKeyURL = "/api/votings/" + testKey + "/submissions"
+
+func postJSON(t *testing.T, ts *httptest.Server, url, body string) (int, string, http.Header) {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodPost, ts.URL+url, strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Origin", "https://example.com") // browsers send this on cross-origin requests
+	return doRequest(t, ts, req)
+}
+
+func get(t *testing.T, ts *httptest.Server, url string) (int, string, http.Header) {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodGet, ts.URL+url, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return doRequest(t, ts, req)
+}
+
+func doRequest(t *testing.T, ts *httptest.Server, req *http.Request) (int, string, http.Header) {
+	t.Helper()
+	resp, err := ts.Client().Do(req)
+	if err != nil {
+		t.Fatalf("%s %s: %v", req.Method, req.URL, err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(b), resp.Header
+}
+
+func TestCreateSubmissionHappyPath(t *testing.T) {
+	ts, st := newTestServer(Config{})
+	defer ts.Close()
+
+	body := `{
+		"voter": "Alice",
+		"ranked": [
+			{"id": "ccccccccccc", "artist": "C Artist", "title": "C Song"},
+			{"id": "aaaaaaaaaaa", "artist": "A Artist", "title": "A Song"}
+		],
+		"unranked": [{"id": "bbbbbbbbbbb", "artist": "B Artist", "title": "B Song"}]
+	}`
+	code, respBody, hdr := postJSON(t, ts, vKeyURL, body)
+	if code != http.StatusCreated {
+		t.Fatalf("status = %d, body = %s", code, respBody)
+	}
+	if got := hdr.Get("Content-Type"); !strings.Contains(got, "application/json") {
+		t.Errorf("Content-Type = %q", got)
+	}
+	var created struct {
+		ID       int64 `json:"id"`
+		Received int   `json:"received"`
+	}
+	if err := json.Unmarshal([]byte(respBody), &created); err != nil {
+		t.Fatalf("bad JSON: %v (%s)", err, respBody)
+	}
+	if created.ID != 1 || created.Received != 2 {
+		t.Errorf("id=%d received=%d, want id=1 received=2", created.ID, created.Received)
+	}
+
+	// Verify the stored payload: 3 songs total, so positions 1..2 get 12 and 10.
+	subs, _ := st.ListSubmissions(context.Background(), testKey)
+	if len(subs) != 1 {
+		t.Fatalf("stored %d submissions, want 1", len(subs))
+	}
+	p := subs[0].Payload
+	if p.Voter != "Alice" || p.Total != 3 {
+		t.Errorf("payload voter=%q total=%d, want Alice/3", p.Voter, p.Total)
+	}
+	if len(p.Ranked) != 2 || p.Ranked[0].Points != 12 || p.Ranked[1].Points != 10 {
+		t.Errorf("ranked points wrong: %+v", p.Ranked)
+	}
+	if p.Ranked[0].ID != "ccccccccccc" || p.Ranked[0].Artist != "C Artist" || p.Ranked[0].Title != "C Song" {
+		t.Errorf("ranked[0] mismatch: %+v", p.Ranked[0])
+	}
+	if len(p.Unranked) != 1 || p.Unranked[0].ID != "bbbbbbbbbbb" {
+		t.Errorf("unranked mismatch: %+v", p.Unranked)
+	}
+}
+
+func TestCreateSubmissionPointsOverTenSongs(t *testing.T) {
+	// Build a 12-song voting key and rank all 12 songs.
+	var ids []string
+	for i := 0; i < 12; i++ {
+		ids = append(ids, strings.Repeat(string(rune('a'+i)), 11))
+	}
+	key := strings.Join(ids, ",")
+	body := `{"voter":"","ranked":[`
+	for i, id := range ids {
+		if i > 0 {
+			body += ","
+		}
+		body += fmt.Sprintf(`{"id":%q,"artist":"A%d","title":"T%d"}`, id, i, i)
+	}
+	body += `],"unranked":[]}`
+
+	ts, _ := newTestServer(Config{})
+	defer ts.Close()
+
+	code, respBody, _ := postJSON(t, ts, "/api/votings/"+key+"/submissions", body)
+	if code != http.StatusCreated {
+		t.Fatalf("status = %d, body = %s", code, respBody)
+	}
+
+	_, listBody, _ := get(t, ts, "/api/votings/"+key+"/submissions")
+	var list struct {
+		Submissions []struct {
+			Ranked []eurovision.RankedSong `json:"ranked"`
+		} `json:"submissions"`
+	}
+	if err := json.Unmarshal([]byte(listBody), &list); err != nil {
+		t.Fatalf("bad JSON: %v", err)
+	}
+	want := []int{12, 10, 8, 7, 6, 5, 4, 3, 2, 1, 0, 0}
+	if len(list.Submissions) != 1 || len(list.Submissions[0].Ranked) != 12 {
+		t.Fatalf("unexpected submissions: %s", listBody)
+	}
+	for i, rs := range list.Submissions[0].Ranked {
+		if rs.Points != want[i] {
+			t.Errorf("position %d: points = %d, want %d", i+1, rs.Points, want[i])
+		}
+	}
+}
+
+func TestCreateSubmissionErrors(t *testing.T) {
+	tests := []struct {
+		name string
+		key  string
+		body string
+	}{
+		{"malformed JSON", testKey, `{"ranked":`},
+		{"ranked missing", testKey, `{"unranked":[{"id":"aaaaaaaaaaa","artist":"","title":""}]}`},
+		{"ranked empty", testKey, `{"ranked":[],"unranked":[]}`},
+		{"unknown id", testKey, `{"ranked":[{"id":"ddddddddddd","artist":"","title":""}]}`},
+		{"duplicate within ranked", testKey, `{"ranked":[{"id":"aaaaaaaaaaa","artist":"","title":""},{"id":"aaaaaaaaaaa","artist":"","title":""}]}`},
+		{"duplicate across ranked and unranked", testKey, `{"ranked":[{"id":"aaaaaaaaaaa","artist":"","title":""}],"unranked":[{"id":"aaaaaaaaaaa","artist":"","title":""}]}`},
+		{"bad id shape", testKey, `{"ranked":[{"id":"short","artist":"","title":""}]}`},
+		{"voter too long", testKey, `{"voter":"` + strings.Repeat("x", 201) + `","ranked":[{"id":"aaaaaaaaaaa","artist":"","title":""}]}`},
+		{"artist too long", testKey, `{"ranked":[{"id":"aaaaaaaaaaa","artist":"` + strings.Repeat("x", 301) + `","title":""}]}`},
+		{"title too long", testKey, `{"ranked":[{"id":"aaaaaaaaaaa","artist":"","title":"` + strings.Repeat("x", 301) + `"}]}`},
+		{"invalid voting key", "not,a,validkey", `{"ranked":[{"id":"aaaaaaaaaaa","artist":"","title":""}]}`},
+		{"unsorted voting key", "bbbbbbbbbbb,aaaaaaaaaaa", `{"ranked":[{"id":"aaaaaaaaaaa","artist":"","title":""}]}`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ts, st := newTestServer(Config{})
+			defer ts.Close()
+			code, respBody, _ := postJSON(t, ts, "/api/votings/"+tt.key+"/submissions", tt.body)
+			if code != http.StatusBadRequest {
+				t.Fatalf("status = %d, body = %s", code, respBody)
+			}
+			var e struct {
+				Error string `json:"error"`
+			}
+			if err := json.Unmarshal([]byte(respBody), &e); err != nil || e.Error == "" {
+				t.Errorf("expected {\"error\": ...} body, got %q", respBody)
+			}
+			if n, _ := st.ListSubmissions(context.Background(), testKey); len(n) != 0 {
+				t.Errorf("invalid submission was stored")
+			}
+		})
+	}
+}
+
+func TestListSubmissionsShape(t *testing.T) {
+	ts, _ := newTestServer(Config{})
+	defer ts.Close()
+
+	postJSON(t, ts, vKeyURL,
+		`{"voter":"Alice","ranked":[{"id":"aaaaaaaaaaa","artist":"A","title":"T"}],"unranked":[{"id":"bbbbbbbbbbb","artist":"B","title":"U"}]}`)
+	postJSON(t, ts, vKeyURL,
+		`{"voter":"","ranked":[{"id":"bbbbbbbbbbb","artist":"B2","title":"U2"}],"unranked":[]}`)
+
+	code, body, _ := get(t, ts, vKeyURL)
+	if code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", code, body)
+	}
+	var raw map[string]any
+	if err := json.Unmarshal([]byte(body), &raw); err != nil {
+		t.Fatalf("bad JSON: %v", err)
+	}
+	if raw["votingKey"] != testKey {
+		t.Errorf("votingKey = %v", raw["votingKey"])
+	}
+	subs, ok := raw["submissions"].([]any)
+	if !ok || len(subs) != 2 {
+		t.Fatalf("submissions = %v", raw["submissions"])
+	}
+	first := subs[0].(map[string]any)
+	if first["id"].(float64) != 1 || first["voter"] != "Alice" {
+		t.Errorf("first submission wrong: %v", first)
+	}
+	if _, err := time.Parse(time.RFC3339, first["createdAt"].(string)); err != nil {
+		t.Errorf("createdAt not RFC3339: %v", first["createdAt"])
+	}
+	ranked := first["ranked"].([]any)
+	if len(ranked) != 1 {
+		t.Fatalf("ranked = %v", ranked)
+	}
+	rs := ranked[0].(map[string]any)
+	if rs["id"] != "aaaaaaaaaaa" || rs["artist"] != "A" || rs["title"] != "T" || rs["points"].(float64) != 12 {
+		t.Errorf("ranked entry wrong: %v", rs)
+	}
+	unranked := first["unranked"].([]any)
+	if len(unranked) != 1 {
+		t.Fatalf("unranked = %v", unranked)
+	}
+	if _, has := unranked[0].(map[string]any)["points"]; has {
+		t.Errorf("unranked entry must not have points: %v", unranked[0])
+	}
+}
+
+func TestTotalsAggregationAndOrder(t *testing.T) {
+	ts, _ := newTestServer(Config{})
+	defer ts.Close()
+
+	// Alice: a > b (12 + 10), c unranked.
+	postJSON(t, ts, vKeyURL,
+		`{"voter":"Alice","ranked":[{"id":"aaaaaaaaaaa","artist":"A-old","title":"Ta-old"},{"id":"bbbbbbbbbbb","artist":"B","title":"Tb"}],"unranked":[{"id":"ccccccccccc","artist":"C","title":"Tc"}]}`)
+	// Bob: b > c (12 + 10), a unranked — later submission wins artist/title.
+	postJSON(t, ts, vKeyURL,
+		`{"voter":"Bob","ranked":[{"id":"bbbbbbbbbbb","artist":"B-new","title":"Tb-new"},{"id":"ccccccccccc","artist":"C","title":"Tc"}],"unranked":[{"id":"aaaaaaaaaaa","artist":"A-new","title":"Ta-new"}]}`)
+
+	code, body, _ := get(t, ts, "/api/votings/"+testKey+"/totals")
+	if code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", code, body)
+	}
+	var totals struct {
+		Totals []struct {
+			ID     string `json:"id"`
+			Artist string `json:"artist"`
+			Title  string `json:"title"`
+			Points int    `json:"points"`
+		} `json:"totals"`
+	}
+	if err := json.Unmarshal([]byte(body), &totals); err != nil {
+		t.Fatalf("bad JSON: %v", err)
+	}
+	want := []struct {
+		id     string
+		artist string
+		title  string
+		points int
+	}{
+		{"bbbbbbbbbbb", "B-new", "Tb-new", 22},
+		{"aaaaaaaaaaa", "A-new", "Ta-new", 12},
+		{"ccccccccccc", "C", "Tc", 10},
+	}
+	if len(totals.Totals) != len(want) {
+		t.Fatalf("totals = %+v", totals.Totals)
+	}
+	for i, w := range want {
+		got := totals.Totals[i]
+		if got.ID != w.id || got.Artist != w.artist || got.Title != w.title || got.Points != w.points {
+			t.Errorf("totals[%d] = %+v, want %+v", i, got, w)
+		}
+	}
+}
+
+func TestTotalsTieSortedByID(t *testing.T) {
+	ts, _ := newTestServer(Config{})
+	defer ts.Close()
+	// One submission where both ranked songs have distinct points; then a
+	// second voting with two songs earning equal totals.
+	postJSON(t, ts, vKeyURL,
+		`{"ranked":[{"id":"aaaaaaaaaaa","artist":"","title":""},{"id":"bbbbbbbbbbb","artist":"","title":""}],"unranked":[]}`)
+	postJSON(t, ts, vKeyURL,
+		`{"ranked":[{"id":"bbbbbbbbbbb","artist":"","title":""},{"id":"aaaaaaaaaaa","artist":"","title":""}],"unranked":[]}`)
+
+	// Both songs end with 12+10=22: order must fall back to id ascending.
+	_, body, _ := get(t, ts, "/api/votings/"+testKey+"/totals")
+	var totals struct {
+		Totals []struct {
+			ID     string `json:"id"`
+			Points int    `json:"points"`
+		} `json:"totals"`
+	}
+	if err := json.Unmarshal([]byte(body), &totals); err != nil {
+		t.Fatalf("bad JSON: %v", err)
+	}
+	if len(totals.Totals) != 2 {
+		t.Fatalf("totals = %+v", totals.Totals)
+	}
+	if totals.Totals[0].ID != "aaaaaaaaaaa" || totals.Totals[1].ID != "bbbbbbbbbbb" {
+		t.Errorf("tie order wrong: %+v", totals.Totals)
+	}
+	if totals.Totals[0].Points != 22 || totals.Totals[1].Points != 22 {
+		t.Errorf("tie points wrong: %+v", totals.Totals)
+	}
+}
+
+func TestHealthz(t *testing.T) {
+	ts, _ := newTestServer(Config{})
+	defer ts.Close()
+	code, body, _ := get(t, ts, "/healthz")
+	if code != http.StatusOK || body != "ok" {
+		t.Errorf("healthz: code=%d body=%q", code, body)
+	}
+}
+
+func TestCORS(t *testing.T) {
+	// Disabled (no ALLOWED_ORIGINS): no CORS headers, OPTIONS falls through.
+	ts, _ := newTestServer(Config{})
+	defer ts.Close()
+	req, _ := http.NewRequest(http.MethodOptions, ts.URL+vKeyURL, nil)
+	req.Header.Set("Origin", "https://example.com")
+	req.Header.Set("Access-Control-Request-Method", "POST")
+	resp, err := ts.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if got := resp.Header.Get("Access-Control-Allow-Origin"); got != "" {
+		t.Errorf("CORS header present while disabled: %q", got)
+	}
+
+	// Enabled with a specific origin.
+	ts2, _ := newTestServer(Config{AllowedOrigins: []string{"https://example.com", "http://localhost:3000"}})
+	defer ts2.Close()
+	req, _ = http.NewRequest(http.MethodOptions, ts2.URL+vKeyURL, nil)
+	req.Header.Set("Origin", "https://example.com")
+	req.Header.Set("Access-Control-Request-Method", "POST")
+	resp, err = ts2.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		t.Errorf("preflight status = %d", resp.StatusCode)
+	}
+	if got := resp.Header.Get("Access-Control-Allow-Origin"); got != "https://example.com" {
+		t.Errorf("Access-Control-Allow-Origin = %q", got)
+	}
+	if got := resp.Header.Get("Access-Control-Allow-Methods"); got != "POST, GET, OPTIONS" {
+		t.Errorf("Access-Control-Allow-Methods = %q", got)
+	}
+	if got := resp.Header.Get("Access-Control-Allow-Headers"); got != "Content-Type" {
+		t.Errorf("Access-Control-Allow-Headers = %q", got)
+	}
+
+	// A normal POST also carries the header.
+	code, _, hdr := postJSON(t, ts2, vKeyURL,
+		`{"ranked":[{"id":"aaaaaaaaaaa","artist":"","title":""}],"unranked":[]}`)
+	if code != http.StatusCreated {
+		t.Fatalf("status = %d", code)
+	}
+	if got := hdr.Get("Access-Control-Allow-Origin"); got != "https://example.com" {
+		t.Errorf("POST Access-Control-Allow-Origin = %q", got)
+	}
+
+	// Wildcard origin.
+	ts3, _ := newTestServer(Config{AllowedOrigins: []string{"*"}})
+	defer ts3.Close()
+	code, _, hdr = postJSON(t, ts3, vKeyURL,
+		`{"ranked":[{"id":"aaaaaaaaaaa","artist":"","title":""}],"unranked":[]}`)
+	if code != http.StatusCreated {
+		t.Fatalf("status = %d", code)
+	}
+	if got := hdr.Get("Access-Control-Allow-Origin"); got != "*" {
+		t.Errorf("wildcard Access-Control-Allow-Origin = %q", got)
+	}
+}
+
+func TestParseOrigins(t *testing.T) {
+	if got := ParseOrigins(""); got != nil {
+		t.Errorf("empty value: %v", got)
+	}
+	if got := ParseOrigins("   "); got != nil {
+		t.Errorf("blank value: %v", got)
+	}
+	got := ParseOrigins(" https://a.example , http://localhost:3000 ,")
+	want := []string{"https://a.example", "http://localhost:3000"}
+	if len(got) != 2 || got[0] != want[0] || got[1] != want[1] {
+		t.Errorf("got %v, want %v", got, want)
+	}
+}

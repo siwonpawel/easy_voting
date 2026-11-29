@@ -1,0 +1,348 @@
+// Package api implements the HTTP API of the Eurovision Easy Voting backend.
+package api
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"sort"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"eurovision-voting/backend/internal/eurovision"
+	"eurovision-voting/backend/internal/store"
+)
+
+const (
+	maxVoterLength = 200
+	maxSongLength  = 300 // artist and title
+	maxBodyBytes   = 1 << 20
+)
+
+// Config holds the server's optional behaviour toggles.
+type Config struct {
+	// AllowedOrigins enables CORS when non-empty. A single "*" makes the
+	// server answer any origin; otherwise entries are full origins.
+	AllowedOrigins []string
+	// StaticDir, when non-empty, is served at / (API routes always win).
+	StaticDir string
+}
+
+// Server wires the HTTP handlers to a Store.
+type Server struct {
+	store          store.Store
+	allowedOrigins map[string]bool
+	allowAnyOrigin bool
+	staticDir      string
+}
+
+// New creates a Server serving the given store.
+func New(st store.Store, cfg Config) *Server {
+	s := &Server{store: st, staticDir: cfg.StaticDir}
+	if len(cfg.AllowedOrigins) > 0 {
+		s.allowedOrigins = make(map[string]bool, len(cfg.AllowedOrigins))
+		for _, o := range cfg.AllowedOrigins {
+			if o == "*" {
+				s.allowAnyOrigin = true
+			}
+			s.allowedOrigins[o] = true
+		}
+	}
+	return s
+}
+
+// Handler returns the fully wired http.Handler (routing, CORS, static files).
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/votings/{votingKey}/submissions", s.handleCreateSubmission)
+	mux.HandleFunc("GET /api/votings/{votingKey}/submissions", s.handleListSubmissions)
+	mux.HandleFunc("GET /api/votings/{votingKey}/totals", s.handleTotals)
+	mux.HandleFunc("GET /healthz", s.handleHealth)
+	if s.staticDir != "" {
+		mux.Handle("/", http.FileServer(http.Dir(s.staticDir)))
+	}
+	if len(s.allowedOrigins) > 0 {
+		return s.withCORS(mux)
+	}
+	return mux
+}
+
+// --- request / response shapes -------------------------------------------
+
+// songInput is one song entry of a POST body.
+type songInput struct {
+	ID     string `json:"id"`
+	Artist string `json:"artist"`
+	Title  string `json:"title"`
+}
+
+type submissionRequest struct {
+	Voter    string      `json:"voter"`
+	Ranked   []songInput `json:"ranked"`
+	Unranked []songInput `json:"unranked"`
+}
+
+type createSubmissionResponse struct {
+	ID       int64 `json:"id"`
+	Received int   `json:"received"`
+}
+
+type submissionResponse struct {
+	ID        int64                   `json:"id"`
+	Voter     string                  `json:"voter"`
+	CreatedAt string                  `json:"createdAt"`
+	Ranked    []eurovision.RankedSong `json:"ranked"`
+	Unranked  []eurovision.Song       `json:"unranked"`
+}
+
+type listSubmissionsResponse struct {
+	VotingKey   string               `json:"votingKey"`
+	Submissions []submissionResponse `json:"submissions"`
+}
+
+type totalEntry struct {
+	ID     string `json:"id"`
+	Artist string `json:"artist"`
+	Title  string `json:"title"`
+	Points int    `json:"points"`
+}
+
+type totalsResponse struct {
+	Totals []totalEntry `json:"totals"`
+}
+
+// --- handlers ---------------------------------------------------------------
+
+func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	io.WriteString(w, "ok")
+}
+
+func (s *Server) handleCreateSubmission(w http.ResponseWriter, r *http.Request) {
+	key := r.PathValue("votingKey")
+	ids, err := eurovision.ValidateVotingKey(key)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	var req submissionRequest
+	body := http.MaxBytesReader(w, r.Body, maxBodyBytes)
+	if err := json.NewDecoder(body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+
+	payload, msg := buildPayload(ids, req)
+	if msg != "" {
+		writeError(w, http.StatusBadRequest, msg)
+		return
+	}
+
+	id, _, err := s.store.CreateSubmission(r.Context(), key, payload)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to store submission")
+		return
+	}
+	writeJSON(w, http.StatusCreated, createSubmissionResponse{ID: id, Received: len(payload.Ranked)})
+}
+
+func (s *Server) handleListSubmissions(w http.ResponseWriter, r *http.Request) {
+	key := r.PathValue("votingKey")
+	if _, err := eurovision.ValidateVotingKey(key); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	subs, err := s.store.ListSubmissions(r.Context(), key)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to list submissions")
+		return
+	}
+	out := listSubmissionsResponse{VotingKey: key, Submissions: make([]submissionResponse, 0, len(subs))}
+	for _, sub := range subs {
+		out.Submissions = append(out.Submissions, submissionResponse{
+			ID:        sub.ID,
+			Voter:     sub.Payload.Voter,
+			CreatedAt: sub.CreatedAt.Format(time.RFC3339),
+			Ranked:    sub.Payload.Ranked,
+			Unranked:  sub.Payload.Unranked,
+		})
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleTotals(w http.ResponseWriter, r *http.Request) {
+	key := r.PathValue("votingKey")
+	if _, err := eurovision.ValidateVotingKey(key); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	subs, err := s.store.ListSubmissions(r.Context(), key)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to list submissions")
+		return
+	}
+	writeJSON(w, http.StatusOK, totalsResponse{Totals: aggregateTotals(subs)})
+}
+
+// aggregateTotals sums points across all submissions (oldest first) and takes
+// artist/title from the latest submission containing the song.
+func aggregateTotals(subs []store.Submission) []totalEntry {
+	entries := make(map[string]*totalEntry)
+	var order []string
+	get := func(id string) *totalEntry {
+		e, ok := entries[id]
+		if !ok {
+			e = &totalEntry{ID: id}
+			entries[id] = e
+			order = append(order, id)
+		}
+		return e
+	}
+	for _, sub := range subs { // oldest first, so later writes win
+		for _, rs := range sub.Payload.Ranked {
+			e := get(rs.ID)
+			e.Points += rs.Points
+			e.Artist = rs.Artist
+			e.Title = rs.Title
+		}
+		for _, us := range sub.Payload.Unranked {
+			e := get(us.ID)
+			e.Artist = us.Artist
+			e.Title = us.Title
+		}
+	}
+	totals := make([]totalEntry, 0, len(order))
+	for _, id := range order {
+		totals = append(totals, *entries[id])
+	}
+	sort.Slice(totals, func(i, j int) bool {
+		if totals[i].Points != totals[j].Points {
+			return totals[i].Points > totals[j].Points
+		}
+		return totals[i].ID < totals[j].ID
+	})
+	return totals
+}
+
+// buildPayload validates the request and computes the stored payload.
+// It returns an empty message on success, or an English error message.
+func buildPayload(ids []string, req submissionRequest) (eurovision.SubmissionPayload, string) {
+	if utf8.RuneCountInString(req.Voter) > maxVoterLength {
+		return eurovision.SubmissionPayload{}, "voter must be at most 200 characters"
+	}
+	if len(req.Ranked) == 0 {
+		return eurovision.SubmissionPayload{}, "ranked must not be empty"
+	}
+	idSet := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		idSet[id] = true
+	}
+	seen := make(map[string]bool, len(req.Ranked)+len(req.Unranked))
+	check := func(list []songInput, where string) (string, bool) {
+		for i, song := range list {
+			if !eurovision.ValidSongID(song.ID) {
+				return fmt.Sprintf("%s[%d]: invalid song id", where, i), false
+			}
+			if !idSet[song.ID] {
+				return fmt.Sprintf("%s[%d]: unknown song id %q", where, i, song.ID), false
+			}
+			if seen[song.ID] {
+				return fmt.Sprintf("duplicate song id %q", song.ID), false
+			}
+			if utf8.RuneCountInString(song.Artist) > maxSongLength {
+				return fmt.Sprintf("%s[%d]: artist must be at most 300 characters", where, i), false
+			}
+			if utf8.RuneCountInString(song.Title) > maxSongLength {
+				return fmt.Sprintf("%s[%d]: title must be at most 300 characters", where, i), false
+			}
+			seen[song.ID] = true
+		}
+		return "", true
+	}
+	if msg, ok := check(req.Ranked, "ranked"); !ok {
+		return eurovision.SubmissionPayload{}, msg
+	}
+	if msg, ok := check(req.Unranked, "unranked"); !ok {
+		return eurovision.SubmissionPayload{}, msg
+	}
+
+	total := len(req.Ranked) + len(req.Unranked)
+	payload := eurovision.SubmissionPayload{
+		Voter:    req.Voter,
+		Total:    total,
+		Ranked:   make([]eurovision.RankedSong, 0, len(req.Ranked)),
+		Unranked: make([]eurovision.Song, 0, len(req.Unranked)),
+	}
+	for i, song := range req.Ranked {
+		payload.Ranked = append(payload.Ranked, eurovision.RankedSong{
+			Song:   eurovision.Song{ID: song.ID, Artist: song.Artist, Title: song.Title},
+			Points: eurovision.PointsForPosition(i+1, total),
+		})
+	}
+	for _, song := range req.Unranked {
+		payload.Unranked = append(payload.Unranked, eurovision.Song{ID: song.ID, Artist: song.Artist, Title: song.Title})
+	}
+	return payload, ""
+}
+
+// --- helpers ---------------------------------------------------------------
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	json.NewEncoder(w).Encode(v)
+}
+
+func writeError(w http.ResponseWriter, status int, msg string) {
+	writeJSON(w, status, map[string]string{"error": msg})
+}
+
+// --- CORS ------------------------------------------------------------------
+
+// withCORS emits Access-Control-Allow-Origin on responses and answers OPTIONS
+// preflights with 204 (allowed methods POST/GET, allowed header Content-Type).
+func (s *Server) withCORS(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		origin := r.Header.Get("Origin")
+		allow := s.allowOrigin(origin)
+		if allow != "" {
+			w.Header().Set("Access-Control-Allow-Origin", allow)
+			w.Header().Add("Vary", "Origin")
+		}
+		if r.Method == http.MethodOptions {
+			w.Header().Set("Access-Control-Allow-Methods", "POST, GET, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) allowOrigin(origin string) string {
+	if s.allowAnyOrigin {
+		return "*"
+	}
+	if origin != "" && s.allowedOrigins[origin] {
+		return origin
+	}
+	return ""
+}
+
+// ParseOrigins splits a comma-separated ALLOWED_ORIGINS value, trimming spaces
+// and dropping empty entries.
+func ParseOrigins(value string) []string {
+	if strings.TrimSpace(value) == "" {
+		return nil
+	}
+	parts := strings.Split(value, ",")
+	origins := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if o := strings.TrimSpace(p); o != "" {
+			origins = append(origins, o)
+		}
+	}
+	return origins
+}

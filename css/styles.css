@@ -969,12 +969,14 @@ h2 {
   border-bottom: 1px solid var(--border);
 }
 
-#results-note {
+#results-note,
+#send-note {
   margin: 14px 20px 0;
   font-size: 0.85rem;
 }
 
-#results-text {
+#results-text,
+#send-text {
   display: block;
   width: calc(100% - 40px);
   min-height: 280px;
@@ -988,6 +990,35 @@ h2 {
   font-size: 0.86rem;
   line-height: 1.55;
   resize: vertical;
+}
+
+.send-field {
+  display: block;
+  margin: 14px 20px 0;
+  font-size: 0.85rem;
+}
+
+.send-field span {
+  display: block;
+  margin-bottom: 6px;
+}
+
+.send-field input {
+  display: block;
+  width: 100%;
+  padding: 10px 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  background: #0a0a18;
+  color: var(--text);
+  font: inherit;
+  font-size: 0.9rem;
+}
+
+.send-validation {
+  margin: 10px 20px 0;
+  font-size: 0.82rem;
+  color: #fecdd3;
 }
 
 .dialog-actions {

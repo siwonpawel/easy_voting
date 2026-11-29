@@ -67,12 +67,16 @@ const ui = {
   builderOpen: false,
   builderIds: [],
   storageWarned: false,
+  /** Base URL of the optional results API (`?api=…`); null when absent or unparseable. */
+  apiBase: null,
 };
 
 const oembedCache = new Map();
 let toastTimer = 0;
 let touchDrag = null;
 let suppressClickUntil = 0;
+/** Elements of the optional "Wyślij wyniki" feature; built only when ?api= is valid. */
+let sendEls = null;
 
 /* ------------------------------------------------------------------ Init */
 
@@ -91,6 +95,8 @@ function init() {
   }
 
   ui.builderOpen = state.allIds.length === 0;
+  ui.apiBase = parseApiParam(params.get('api'));
+  if (ui.apiBase) setupSendFeature();
 
   bindEvents();
   render();
@@ -131,6 +137,7 @@ function render() {
   els.emptyState.hidden = hasVoting;
   els.copyResultsBtn.disabled = !hasVoting;
   els.resetBtn.disabled = !hasVoting;
+  if (sendEls) sendEls.button.disabled = !hasVoting;
 
   syncBuilderVisibility();
 
@@ -376,10 +383,10 @@ function bindEvents() {
   });
 
   els.copyResultsAgain.addEventListener('click', onCopyAgain);
-  els.closeResults.addEventListener('click', closeDialog);
-  els.closeResultsX.addEventListener('click', closeDialog);
+  els.closeResults.addEventListener('click', () => closeModal(els.resultsDialog));
+  els.closeResultsX.addEventListener('click', () => closeModal(els.resultsDialog));
   els.resultsDialog.addEventListener('click', (event) => {
-    if (event.target === els.resultsDialog) closeDialog();
+    if (event.target === els.resultsDialog) closeModal(els.resultsDialog);
   });
 
   document.addEventListener('dragstart', onDragStart);
@@ -810,7 +817,7 @@ function openResults() {
     : 'Wszystkie piosenki są w rankingu.';
   els.copyStatus.textContent = '';
 
-  openDialog();
+  openModal(els.resultsDialog);
   els.resultsText.focus();
   els.resultsText.select();
 
@@ -840,19 +847,189 @@ function onCopyAgain() {
   });
 }
 
-function openDialog() {
-  if (typeof els.resultsDialog.showModal === 'function') {
-    els.resultsDialog.showModal();
+function openModal(dialog) {
+  if (typeof dialog.showModal === 'function') {
+    dialog.showModal();
   } else {
-    els.resultsDialog.setAttribute('open', '');
+    dialog.setAttribute('open', '');
   }
 }
 
-function closeDialog() {
-  if (typeof els.resultsDialog.close === 'function') {
-    els.resultsDialog.close();
+function closeModal(dialog) {
+  if (typeof dialog.close === 'function') {
+    dialog.close();
   } else {
-    els.resultsDialog.removeAttribute('open');
+    dialog.removeAttribute('open');
+  }
+}
+
+/* ---------------------------------------------------------- Send results */
+
+/**
+ * Parse the optional `api` query parameter into a base URL for the results
+ * API. Anything that is not a parseable http(s) URL yields null, and the app
+ * behaves exactly as before.
+ *
+ * @param {string | null} value
+ * @returns {string | null}
+ */
+function parseApiParam(value) {
+  if (!value) return null;
+  try {
+    const url = new URL(value);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
+    return `${url.origin}${url.pathname}`.replace(/\/+$/, '');
+  } catch {
+    return null;
+  }
+}
+
+/** Voting key: unique ids, sorted lexicographically, joined by commas. */
+function votingKey() {
+  return [...new Set(state.allIds)].sort().join(',');
+}
+
+/** Build the header button and the send dialog; both exist only with ?api=. */
+function setupSendFeature() {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'btn btn-ghost';
+  button.id = 'send-results-btn';
+  button.textContent = 'Wyślij wyniki';
+  els.copyResultsBtn.after(button);
+  button.addEventListener('click', openSendDialog);
+
+  const dialog = document.createElement('dialog');
+  dialog.id = 'send-dialog';
+  dialog.className = 'results-dialog';
+  dialog.setAttribute('aria-labelledby', 'send-title');
+  dialog.innerHTML = `
+    <div class="dialog-head">
+      <h2 id="send-title">Wyślij wyniki</h2>
+      <button class="icon-btn" id="close-send-x" type="button" aria-label="Zamknij wysyłanie wyników">×</button>
+    </div>
+    <p id="send-note" class="muted"></p>
+    <label class="sr-only" for="send-text">Podgląd wyników do wysłania</label>
+    <textarea id="send-text" readonly rows="10" spellcheck="false"></textarea>
+    <label class="send-field" for="voter-name">
+      <span>Imię/pseudonim</span>
+      <input id="voter-name" type="text" placeholder="Twoje imię" autocomplete="off" spellcheck="false" minlength="4" />
+    </label>
+    <p id="send-validation" class="send-validation" role="status" aria-live="polite" hidden></p>
+    <div class="dialog-actions">
+      <button class="btn btn-primary" id="send-submit-btn" type="button" disabled>Wyślij</button>
+      <button class="btn btn-ghost" id="close-send" type="button">Zamknij</button>
+      <span id="send-status" class="copy-status" role="status" aria-live="polite"></span>
+    </div>`;
+  document.body.appendChild(dialog);
+
+  sendEls = {
+    button,
+    dialog,
+    text: $('#send-text'),
+    note: $('#send-note'),
+    name: $('#voter-name'),
+    validation: $('#send-validation'),
+    submit: $('#send-submit-btn'),
+    status: $('#send-status'),
+    inFlight: false,
+  };
+
+  $('#close-send').addEventListener('click', closeSendDialog);
+  $('#close-send-x').addEventListener('click', closeSendDialog);
+  dialog.addEventListener('click', (event) => {
+    if (event.target === dialog) closeSendDialog();
+  });
+  sendEls.name.addEventListener('input', syncSendValidity);
+  sendEls.submit.addEventListener('click', submitResults);
+}
+
+function openSendDialog() {
+  if (!ui.apiBase || state.allIds.length === 0) return;
+
+  sendEls.text.value = buildResultsText();
+  sendEls.note.textContent = `Ocenione: ${state.ranked.length} z ${
+    state.allIds.length
+  } · Nieocenione: ${state.sandbox.length}`;
+  sendEls.status.textContent = '';
+  syncSendValidity();
+
+  openModal(sendEls.dialog);
+  sendEls.name.focus();
+}
+
+function closeSendDialog() {
+  closeModal(sendEls.dialog);
+  sendEls.button.focus();
+}
+
+/**
+ * Keep the submit button in sync with the voter name (min. 4 characters after
+ * trimming) and show the inline Polish validation note whenever it is invalid.
+ *
+ * @returns {boolean}
+ */
+function syncSendValidity() {
+  const valid = sendEls.name.value.trim().length >= 4;
+  sendEls.submit.disabled = !valid || sendEls.inFlight;
+  sendEls.validation.hidden = valid;
+  sendEls.validation.textContent = valid
+    ? ''
+    : 'Podaj imię/pseudonim (min. 4 znaki).';
+  return valid;
+}
+
+/** The JSON submission body in the current order; manual metadata edits win. */
+function buildSubmission() {
+  const song = (id) => {
+    const meta = resolveMetadata(id, state.metadata[id], state.fetched[id]);
+    return { id, artist: meta.artist, title: meta.title };
+  };
+  return {
+    voter: sendEls.name.value.trim(),
+    ranked: state.ranked.map(song),
+    unranked: state.sandbox.map(song),
+  };
+}
+
+async function submitResults() {
+  if (!ui.apiBase || state.allIds.length === 0 || sendEls.inFlight) return;
+  if (!syncSendValidity()) return;
+
+  sendEls.inFlight = true;
+  sendEls.submit.disabled = true;
+  sendEls.status.textContent = '';
+
+  const key = encodeURIComponent(votingKey());
+  try {
+    const response = await fetch(
+      `${ui.apiBase}/api/votings/${key}/submissions`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(buildSubmission()),
+      },
+    );
+    if (!response.ok) throw new Error('Submission rejected');
+
+    let id = null;
+    try {
+      const data = await response.json();
+      if (data && typeof data === 'object' && data.id != null) {
+        id = String(data.id);
+      }
+    } catch {
+      /* The response body is optional. */
+    }
+    sendEls.status.textContent = id
+      ? `Wyniki wysłane. Dziękujemy za głos! (id: ${id})`
+      : 'Wyniki wysłane. Dziękujemy za głos!';
+  } catch {
+    sendEls.status.textContent =
+      'Nie udało się wysłać wyników — sprawdź adres serwera i spróbuj ponownie.';
+  } finally {
+    sendEls.inFlight = false;
+    syncSendValidity();
   }
 }
 
