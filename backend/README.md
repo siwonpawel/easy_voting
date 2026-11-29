@@ -79,7 +79,14 @@ the connection for ~30 s, so the app can start before PostgreSQL is up.
   points (12,10,8,7,6,5,4,3,2,1; 0 from position 11 in votings with more than
   10 songs). `201 {"id":1,"received":3}`; validation errors are
   `400 {"error":"..."}`. Optional `"code"` field: when it names a voting whose
-  deadline has passed → `410 {"error":"voting deadline passed"}`.
+  deadline has passed → `410 {"error":"voting deadline passed"}`. Optional
+  `"username"`+`"pin"` fields (both or neither, 3–64 char username, 4–8 digit
+  PIN): the first vote creates the account, later votes verify the PIN
+  (`401 {"error":"invalid pin"}` on mismatch) and link the submission to it.
+- `GET /api/votings/{votingKey}/voters/{voterName}` — one voter's submissions
+  for that voting, newest first (max 50):
+  `200 {"voter":"…","count":N,"submissions":[…]}` where `count` is the total
+  matching (not truncated) count. Public, no auth.
 - `GET /api/votings/{votingKey}/submissions` — all submissions, oldest first.
 - `GET /api/votings/{votingKey}/totals` — aggregated points per song, points
   desc then id asc; artist/title from the latest submission containing it.
@@ -94,6 +101,12 @@ the connection for ~30 s, so the app can start before PostgreSQL is up.
 - `GET /v/{code}` — public short link → 303 to
   `/?v=<videoIds>&api=<base>&c=<code>`; unknown code → 404. `<base>` is
   `PUBLIC_BASE_URL` when set, else the request's scheme+host.
+- `GET /me` — personal dashboard, always on, behind browser-native HTTP
+  Basic auth (`username:pin`): every submission the user ever sent, newest
+  first, across all votings, with the voting title and the ranked songs.
+  Wrong/missing credentials → 401 with
+  `WWW-Authenticate: Basic realm="eurovision-user"`. Example:
+  `curl -u ola.n:1234 http://localhost:8080/me`.
 
 ## Running locally (Go only)
 
@@ -184,3 +197,35 @@ No database needed — handlers are tested against an in-memory store:
 ```sh
 cd backend && go test ./...
 ```
+
+## Database schema
+
+Applied and backfilled automatically on every startup by an idempotent
+migration (`internal/store/migration.go`), inside one transaction. It only
+adds what is missing — nothing is dropped or overwritten — so it is safe to
+run against a database with existing data.
+
+| Table          | Purpose |
+|----------------|---------|
+| `submissions`  | One row per submitted ranking: `voting_key`, `voter`, the full `payload` JSONB (kept for audit), `voting_code` (NULL for legacy/codeless submissions, `ON DELETE SET NULL`), `user_id` (NULL = anonymous, `ON DELETE SET NULL`). |
+| `votings`      | Managed votings created from the dashboard: short `code`, `title`, ordered `video_ids`, canonical `voting_key` (unique), optional `deadline`. |
+| `voting_songs` | A voting's song catalog: one row per `(voting_code, video_id)` with creation `position` (1..N) and `artist`/`title`, filled opportunistically from the first payload that carries them (`ON DELETE CASCADE`). |
+| `song_votes`   | Normalized votes: one row per `(submission_id, video_id)` — `position` (NULL = unranked) and `points` (`ON DELETE CASCADE`). |
+| `users`        | Personal accounts: `username` (3–64 chars, `[A-Za-z0-9._-]`, case-sensitive, PK), `pin_hash` (bcrypt, cost 10 — the 4–8 digit PIN is never stored in plaintext), `display_name`, `created_at`. Created automatically on a voter's first submission with `"username"`+`"pin"`. |
+
+The write path (`POST .../submissions`) inserts the submission payload and
+its `song_votes` rows in one transaction, attaching `voting_code` when the
+optional body `code` names a voting with the same key. Voting creation writes
+the `votings` row plus its `voting_songs` catalog.
+
+### Statistics data sources
+
+The per-voting dashboard statistics (`Store.VotingStats`, used by the
+dashboard's "Top 3", "Statystyki utworów" and "Rozkład punktów" tables) are
+computed entirely in SQL over `song_votes` JOIN `submissions` (by the voting's
+key, so legacy codeless submissions count too), LEFT JOINed onto
+`voting_songs` — never-voted songs appear with zeros. Per song: total points,
+times ranked/unranked, averages (over all votes and over ranking voters only),
+max/min points, average/best/worst position, first places and the counts of
+each points value (12, 10, 8, …, 0), ordered by total points desc, then video
+id asc. The `GET .../totals` endpoint stays payload-based (unchanged shape).

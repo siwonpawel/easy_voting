@@ -3,10 +3,12 @@ package api
 import (
 	"crypto/sha256"
 	"crypto/subtle"
+	"database/sql"
 	"errors"
 	"html/template"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -21,8 +23,9 @@ const dashboardRealm = `Basic realm="eurovision"`
 const maxTitleLength = 200
 
 // dashboardTemplate renders the organizer's page: voting management (create
-// form + votings table) and, below, per-voting statistics. All dynamic values
-// are inserted through html/template's contextual auto-escaping.
+// form + votings table), per-voting statistics (Top 3, Statystyki utworów,
+// Rozkład punktów) and the legacy per-key statistics below. All dynamic
+// values are inserted through html/template's contextual auto-escaping.
 var dashboardTemplate = template.Must(template.New("dashboard").Parse(`<!DOCTYPE html>
 <html lang="pl">
 <head>
@@ -36,6 +39,7 @@ var dashboardTemplate = template.Must(template.New("dashboard").Parse(`<!DOCTYPE
   h1 { font-size: 1.6rem; }
   h2 { font-size: 1.1rem; border-bottom: 1px solid #33334a; padding-bottom: .4rem; margin: 1.5rem 0 .5rem; }
   h3 { font-size: 1rem; margin: 1rem 0 .25rem; color: #c3c3dd; }
+  h4 { font-size: .95rem; margin: .9rem 0 .2rem; color: #c3c3dd; }
   section { background: #1d1d29; border: 1px solid #2c2c44; border-radius: .5rem;
             padding: .9rem 1.25rem 1.25rem; margin: 1.25rem 0; }
   code { background: #2c2c44; padding: .1rem .35rem; border-radius: .3rem;
@@ -43,6 +47,7 @@ var dashboardTemplate = template.Must(template.New("dashboard").Parse(`<!DOCTYPE
   table { border-collapse: collapse; width: 100%; margin: .5rem 0 1rem; }
   th, td { border: 1px solid #2c2c44; padding: .35rem .55rem; text-align: left; }
   th { background: #232335; }
+  td.num, th.num { text-align: right; }
   .count { color: #a6a6c3; margin: .25rem 0 .25rem; }
   ol { padding-left: 1.4rem; margin: .3rem 0; }
   ol li { margin: .15rem 0; }
@@ -62,6 +67,19 @@ var dashboardTemplate = template.Must(template.New("dashboard").Parse(`<!DOCTYPE
            border-radius: .3rem; padding: .5rem .7rem; margin: .6rem 0; }
   .hint { color: #a6a6c3; font-size: .85em; font-weight: 400; }
   .danger { background: #4a1d1d; border-color: #7a2e2e; }
+  /* podium */
+  .podium { display: flex; flex-wrap: wrap; gap: .6rem; margin: .5rem 0 1rem; }
+  .podium-box { flex: 1 1 12rem; max-width: 18rem; border: 1px solid #4c4c7a; border-radius: .4rem;
+                padding: .6rem .7rem; background: #232335; }
+  .podium-place { font-size: .8rem; font-weight: 700; color: #ffd76e; letter-spacing: .04em; }
+  .podium-pts { font-size: 1.4rem; font-weight: 700; color: #ffd76e; margin-top: .2rem; }
+  .podium-song { margin-top: .2rem; }
+  /* histogram cells */
+  .barwrap { position: relative; min-width: 3.2rem; }
+  .bar { position: absolute; inset: 0 auto 0 0; background: #37375a; border-radius: .2rem; }
+  .barlabel { position: relative; display: block; text-align: right; }
+  tr.top3 td { background: #2b2b45; }
+  .nowrap { white-space: nowrap; }
 </style>
 </head>
 <body>
@@ -113,13 +131,90 @@ var dashboardTemplate = template.Must(template.New("dashboard").Parse(`<!DOCTYPE
   {{end}}
 </section>
 
-<h2>Statystyki głosowania</h2>
+<h2>Statystyki głosowań</h2>
+{{if .Managed}}
+{{range .Managed}}
+<section>
+  <h3>{{.Title}} — kod <code>{{.Code}}</code></h3>
+  <p class="count">Link: <code>{{.Link}}</code> · Deadline: {{.Deadline}} · Liczba głosów: {{.Votes}}</p>
+
+  {{if .HasVotes}}
+  <h4>Top 3</h4>
+  <div class="podium">
+    {{range .Top3}}
+    <div class="podium-box">
+      <div class="podium-place">{{.Place}}. miejsce</div>
+      <div class="podium-pts">{{.Points}} pkt</div>
+      <div class="podium-song"><a href="https://youtu.be/{{.VideoID}}"><code>{{.VideoID}}</code></a><br>
+        {{.Artist}} – {{.Title}}</div>
+    </div>
+    {{end}}
+  </div>
+
+  <h4>Statystyki utworów</h4>
+  <table>
+    <thead>
+      <tr><th>#</th><th>ID utworu</th><th>Wykonawca – tytuł</th>
+        <th class="num">Suma</th><th class="num">Śr. (wszyscy)</th><th class="num">Śr. (oceniający)</th>
+        <th class="num">Max</th><th class="num">Min</th>
+        <th class="num">W rankingu</th><th class="num">Poza rankingiem</th><th class="num">Miejsca 1.</th>
+        <th class="num">Śr. pozycja</th><th class="num">Najlepsza poz.</th></tr>
+    </thead>
+    <tbody>
+      {{range .Stats}}
+      <tr {{if .Top3}}class="top3"{{end}}>
+        <td class="num">{{.Place}}</td>
+        <td class="nowrap"><a href="https://youtu.be/{{.VideoID}}"><code>{{.VideoID}}</code></a></td>
+        <td>{{.Artist}} – {{.Title}}</td>
+        <td class="num pts">{{.TotalPoints}}</td>
+        <td class="num">{{.AvgAll}}</td>
+        <td class="num">{{.AvgRanked}}</td>
+        <td class="num">{{.Max}}</td>
+        <td class="num">{{.Min}}</td>
+        <td class="num">{{.TimesRanked}}</td>
+        <td class="num">{{.TimesUnranked}}</td>
+        <td class="num">{{.FirstPlaces}}</td>
+        <td class="num">{{.AvgPos}}</td>
+        <td class="num">{{.BestPos}}</td>
+      </tr>
+      {{end}}
+    </tbody>
+  </table>
+
+  <h4>Rozkład punktów</h4>
+  <table>
+    <thead>
+      <tr><th>ID utworu</th>
+        {{range .DistHeader}}<th class="num">{{.}}</th>{{end}}
+      </tr>
+    </thead>
+    <tbody>
+      {{range .DistRows}}
+      <tr {{if .Top3}}class="top3"{{end}}>
+        <td class="nowrap"><a href="https://youtu.be/{{.VideoID}}"><code>{{.VideoID}}</code></a></td>
+        {{range .Cells}}
+        <td class="num"><span class="barwrap"><span class="bar" style="width: {{.Pct}}%"></span><span class="barlabel">{{.Count}}</span></span></td>
+        {{end}}
+      </tr>
+      {{end}}
+    </tbody>
+  </table>
+  {{else}}
+  <p class="empty">Brak głosów</p>
+  {{end}}
+</section>
+{{end}}
+{{else}}
+<p class="empty">Brak utworzonych głosowań.</p>
+{{end}}
+
+<h2>Statystyki głosowania (bez kodu)</h2>
 {{if .Stats}}
 {{range .Stats}}
 <section>
   <h3>Głosowanie: <code>{{.Key}}</code></h3>
   <p class="count">Liczba głosów: {{.Count}}</p>
-  <h3>Punkty</h3>
+  <h4>Punkty</h4>
   <table>
     <thead>
       <tr><th>Pozycja</th><th>ID utworu</th><th>Wykonawca – tytuł</th><th>Punkty</th></tr>
@@ -135,10 +230,10 @@ var dashboardTemplate = template.Must(template.New("dashboard").Parse(`<!DOCTYPE
       {{end}}
     </tbody>
   </table>
-  <h3>Głosy</h3>
+  <h4>Głosy</h4>
   {{range .Submissions}}
   <div class="sub">
-    <p class="sub-head">Data: {{.CreatedAt}} — Głosujący: {{if .Voter}}{{.Voter}}{{else}}—{{end}}</p>
+    <p class="sub-head">Data: {{.CreatedAt}} — Głosujący: {{if .Voter}}{{.Voter}}{{else}}—{{end}}{{if .User}} (user: {{.User}}){{end}}</p>
     <ol>
       {{range .Ranked}}<li><span class="pts">{{.Points}} pkt</span> — {{.Artist}} – {{.Title}}</li>{{end}}
     </ol>
@@ -153,36 +248,13 @@ var dashboardTemplate = template.Must(template.New("dashboard").Parse(`<!DOCTYPE
 </html>
 `))
 
-// dashboardTotalRow is one row of a voting's totals table.
-type dashboardTotalRow struct {
-	Position int
-	ID       string
-	Artist   string
+// --- view models -------------------------------------------------------------
+
+// dashboardForm keeps the entered values when the create form fails.
+type dashboardForm struct {
 	Title    string
-	Points   int
-}
-
-// dashboardRankedRow is one ranked song line inside a submission.
-type dashboardRankedRow struct {
-	Position int
-	Points   int
-	Artist   string
-	Title    string
-}
-
-// dashboardSubmission is one stored submission rendered on the page.
-type dashboardSubmission struct {
-	CreatedAt string
-	Voter     string
-	Ranked    []dashboardRankedRow
-}
-
-// dashboardVoting is one per-key statistics section of the page.
-type dashboardVoting struct {
-	Key         string
-	Count       int
-	Totals      []dashboardTotalRow
-	Submissions []dashboardSubmission
+	Videos   string
+	Deadline string
 }
 
 // dashboardVotingRow is one row of the managed votings table.
@@ -194,11 +266,92 @@ type dashboardVotingRow struct {
 	Votes    int
 }
 
-// dashboardForm keeps the entered values when the create form fails.
-type dashboardForm struct {
+// dashboardPodiumEntry is one box of the Top 3 podium.
+type dashboardPodiumEntry struct {
+	Place   int
+	Points  int
+	VideoID string
+	Artist  string
+	Title   string
+}
+
+// dashboardStatsRow is one row of the "Statystyki utworów" table.
+type dashboardStatsRow struct {
+	Place         int
+	VideoID       string
+	Artist        string
+	Title         string
+	TotalPoints   int
+	AvgAll        string
+	AvgRanked     string
+	Max           string
+	Min           string
+	TimesRanked   int
+	TimesUnranked int
+	FirstPlaces   int
+	AvgPos        string
+	BestPos       string
+	Top3          bool
+}
+
+// dashboardDistCell is one histogram cell of the "Rozkład punktów" table.
+type dashboardDistCell struct {
+	Count int
+	Pct   int // bar width, relative to the highest count in its column
+}
+
+// dashboardDistRow is one row of the "Rozkład punktów" table.
+type dashboardDistRow struct {
+	VideoID string
+	Top3    bool
+	Cells   []dashboardDistCell
+}
+
+// dashboardManagedVoting is one managed voting's statistics section.
+type dashboardManagedVoting struct {
+	Title      string
+	Code       string
+	Link       string
+	Deadline   string
+	Votes      int
+	HasVotes   bool
+	Top3       []dashboardPodiumEntry
+	Stats      []dashboardStatsRow
+	DistHeader []int
+	DistRows   []dashboardDistRow
+}
+
+// dashboardTotalRow is one row of a legacy voting's totals table.
+type dashboardTotalRow struct {
+	Position int
+	ID       string
+	Artist   string
 	Title    string
-	Videos   string
-	Deadline string
+	Points   int
+}
+
+// dashboardRankedRow is one ranked song line inside a legacy submission.
+type dashboardRankedRow struct {
+	Position int
+	Points   int
+	Artist   string
+	Title    string
+}
+
+// dashboardSubmission is one stored submission rendered on the page.
+type dashboardSubmission struct {
+	CreatedAt string
+	Voter     string
+	User      string // username the submission is linked to, "" = anonymous
+	Ranked    []dashboardRankedRow
+}
+
+// dashboardVoting is one legacy per-key statistics section of the page.
+type dashboardVoting struct {
+	Key         string
+	Count       int
+	Totals      []dashboardTotalRow
+	Submissions []dashboardSubmission
 }
 
 // dashboardData is everything the template renders.
@@ -206,8 +359,11 @@ type dashboardData struct {
 	Form      dashboardForm
 	FormError string
 	Votings   []dashboardVotingRow
+	Managed   []dashboardManagedVoting
 	Stats     []dashboardVoting
 }
+
+// --- basic auth ---------------------------------------------------------------
 
 // dashboardEnabled reports whether basic auth credentials are configured.
 func (s *Server) dashboardEnabled() bool {
@@ -228,20 +384,6 @@ func (s *Server) dashboardAuthorized(r *http.Request) bool {
 	return userOK && passOK
 }
 
-// publicBaseURL returns the base URL for short links: PUBLIC_BASE_URL when
-// set, else the scheme + host the request arrived on (https when via TLS or
-// behind a proxy that says so).
-func (s *Server) publicBaseURL(r *http.Request) string {
-	if s.publicBase != "" {
-		return s.publicBase
-	}
-	scheme := "http"
-	if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
-		scheme = "https"
-	}
-	return scheme + "://" + r.Host
-}
-
 // dashboardGate enforces that the dashboard is enabled and the request
 // carries valid credentials. It writes the response itself when denied.
 func (s *Server) dashboardGate(w http.ResponseWriter, r *http.Request) bool {
@@ -259,6 +401,22 @@ func (s *Server) dashboardGate(w http.ResponseWriter, r *http.Request) bool {
 	}
 	return true
 }
+
+// publicBaseURL returns the base URL for short links: PUBLIC_BASE_URL when
+// set, else the scheme + host the request arrived on (https when via TLS or
+// behind a proxy that says so).
+func (s *Server) publicBaseURL(r *http.Request) string {
+	if s.publicBase != "" {
+		return s.publicBase
+	}
+	scheme := "http"
+	if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+		scheme = "https"
+	}
+	return scheme + "://" + r.Host
+}
+
+// --- dashboard rendering -----------------------------------------------------
 
 func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	if !s.dashboardGate(w, r) {
@@ -287,17 +445,29 @@ func (s *Server) renderDashboard(w http.ResponseWriter, r *http.Request, status 
 	}
 	data.Votings = make([]dashboardVotingRow, 0, len(votings))
 	for _, v := range votings {
-		ids := strings.Split(v.VideoIDs, ",")
 		data.Votings = append(data.Votings, dashboardVotingRow{
 			Title:    v.Title,
 			Code:     v.Code,
 			Link:     base + "/v/" + v.Code,
 			Deadline: formatDeadline(v.Deadline),
-			Votes:    counts[eurovision.VotingKeyFromIDs(ids)],
+			Votes:    counts[v.VotingKey],
 		})
 	}
 
-	// Per-key statistics sections (unchanged, ordered by first submission).
+	// Rich statistics per managed voting.
+	managedKeys := map[string]bool{}
+	data.Managed = make([]dashboardManagedVoting, 0, len(votings))
+	for _, v := range votings {
+		managedKeys[v.VotingKey] = true
+		stats, err := s.store.VotingStats(r.Context(), v.Code)
+		if err != nil {
+			http.Error(w, "failed to compute statistics", http.StatusInternalServerError)
+			return
+		}
+		data.Managed = append(data.Managed, buildManagedSection(v, base, counts[v.VotingKey], stats))
+	}
+
+	// Legacy per-key statistics sections (only for codeless submissions).
 	summaries, err := s.store.ListVotings(r.Context())
 	if err != nil {
 		http.Error(w, "failed to list votings", http.StatusInternalServerError)
@@ -305,6 +475,9 @@ func (s *Server) renderDashboard(w http.ResponseWriter, r *http.Request, status 
 	}
 	data.Stats = make([]dashboardVoting, 0, len(summaries))
 	for _, sum := range summaries {
+		if managedKeys[sum.VotingKey] {
+			continue // covered by a managed voting's section above
+		}
 		subs, err := s.store.ListSubmissions(r.Context(), sum.VotingKey)
 		if err != nil {
 			http.Error(w, "failed to list submissions", http.StatusInternalServerError)
@@ -321,6 +494,7 @@ func (s *Server) renderDashboard(w http.ResponseWriter, r *http.Request, status 
 			entry := dashboardSubmission{
 				CreatedAt: sub.CreatedAt.Format(time.RFC3339),
 				Voter:     sub.Payload.Voter,
+				User:      sub.UserID,
 				Ranked:    []dashboardRankedRow{},
 			}
 			for i, rs := range sub.Payload.Ranked {
@@ -338,13 +512,99 @@ func (s *Server) renderDashboard(w http.ResponseWriter, r *http.Request, status 
 	dashboardTemplate.Execute(w, data)
 }
 
-// formatDeadline renders a voting deadline for the dashboard table.
+// buildManagedSection turns a voting plus its SongStats into the template's
+// section model, including the Top 3 podium and the histogram columns.
+func buildManagedSection(v store.Voting, base string, votes int, stats []store.SongStats) dashboardManagedVoting {
+	section := dashboardManagedVoting{
+		Title:      v.Title,
+		Code:       v.Code,
+		Link:       base + "/v/" + v.Code,
+		Deadline:   formatDeadline(v.Deadline),
+		Votes:      votes,
+		HasVotes:   votes > 0,
+		DistHeader: store.DistPoints[:],
+	}
+	if len(stats) == 0 {
+		return section
+	}
+
+	// Per-column maxima for the histogram bar widths.
+	var colMax [11]int
+	for _, st := range stats {
+		for i, c := range st.Distribution {
+			if c > colMax[i] {
+				colMax[i] = c
+			}
+		}
+	}
+
+	for i, st := range stats {
+		row := dashboardStatsRow{
+			Place:         i + 1,
+			VideoID:       st.VideoID,
+			Artist:        st.Artist,
+			Title:         st.Title,
+			TotalPoints:   st.TotalPoints,
+			AvgAll:        formatFloat(st.AvgPointsAll),
+			AvgRanked:     formatFloat(st.AvgPointsRanked),
+			Max:           formatNullInt(st.MaxPoints),
+			Min:           formatNullInt(st.MinPoints),
+			TimesRanked:   st.TimesRanked,
+			TimesUnranked: st.TimesUnranked,
+			FirstPlaces:   st.FirstPlaces,
+			AvgPos:        formatNullFloat(st.AvgPosition),
+			BestPos:       formatNullInt(st.BestPosition),
+			Top3:          i < 3,
+		}
+		section.Stats = append(section.Stats, row)
+		if i < 3 {
+			section.Top3 = append(section.Top3, dashboardPodiumEntry{
+				Place: i + 1, Points: st.TotalPoints, VideoID: st.VideoID, Artist: st.Artist, Title: st.Title,
+			})
+		}
+		cells := make([]dashboardDistCell, len(st.Distribution))
+		for j, c := range st.Distribution {
+			pct := 0
+			if colMax[j] > 0 {
+				pct = c * 100 / colMax[j]
+			}
+			cells[j] = dashboardDistCell{Count: c, Pct: pct}
+		}
+		section.DistRows = append(section.DistRows, dashboardDistRow{VideoID: st.VideoID, Top3: i < 3, Cells: cells})
+	}
+	return section
+}
+
+// formatDeadline renders a voting deadline for the dashboard.
 func formatDeadline(deadline *time.Time) string {
 	if deadline == nil {
 		return "—"
 	}
 	return deadline.Format("2006-01-02 15:04")
 }
+
+func formatFloat(f float64) string {
+	if f == 0 {
+		return "0"
+	}
+	return strconv.FormatFloat(f, 'f', 1, 64)
+}
+
+func formatNullInt(v sql.NullInt64) string {
+	if !v.Valid {
+		return "—"
+	}
+	return strconv.FormatInt(v.Int64, 10)
+}
+
+func formatNullFloat(v sql.NullFloat64) string {
+	if !v.Valid {
+		return "—"
+	}
+	return formatFloat(v.Float64)
+}
+
+// --- create / delete forms ----------------------------------------------------
 
 // handleCreateVotingForm creates a voting from the dashboard form.
 func (s *Server) handleCreateVotingForm(w http.ResponseWriter, r *http.Request) {
@@ -420,11 +680,14 @@ func parseDeadline(raw string) (*time.Time, error) {
 	if t, err := time.Parse(time.RFC3339, raw); err == nil {
 		return &t, nil
 	}
-	if t, err := time.ParseInLocation("2006-01-02T15:04", raw, time.Local); err == nil {
-		return &t, nil
+	t, err := time.ParseInLocation("2006-01-02T15:04", raw, time.Local)
+	if err != nil {
+		return nil, errors.New("invalid deadline format")
 	}
-	return nil, errors.New("invalid deadline format")
+	return &t, nil
 }
+
+// --- short link ---------------------------------------------------------------
 
 // handleShortLink redirects the public short link /v/{code} to the app with
 // the voting's videos, the API base and the code as query parameters.

@@ -147,6 +147,76 @@ Env vars: `PUBLIC_BASE_URL` (base for short links, optional — see
 [backend/README.md](../backend/README.md)); the manager lives behind the same
 `DASHBOARD_USER`/`DASHBOARD_PASS` gate as the rest of `/dashboard`.
 
+## Statistics per voting (dashboard)
+
+For every managed voting the dashboard also renders rich, server-side
+statistics (no client-side JavaScript):
+
+- **Top 3** — a podium of the three songs with the highest total points, with
+  a YouTube link, artist – title and the points total.
+- **Statystyki utworów** — one row per song of the voting (even never-voted
+  ones, which show zeros): sum of points, average over all votes (unranked
+  counts 0), average among voters who ranked the song, max and min points
+  (among ranked), times in/out of the ranking, first places, average and best
+  position. The top-3 rows are highlighted.
+- **Rozkład punktów** — a histogram per song: how often it received 12, 10,
+  8, 7, 6, 5, 4, 3, 2, 1 and 0 points. The counts are drawn as background
+  bars (inline CSS widths relative to each column's maximum), so the table
+  reads like a bar chart without any JavaScript.
+
+The numbers are computed in SQL from the normalized tables (`song_votes`
+joined with `submissions` of the voting's key, plus the `voting_songs`
+catalog), so legacy submissions sent through plain `?v=` links count too.
+Each voting shows "Brak głosów" until it has votes. The plain per-key
+statistics sections (totals + every submission) remain below, for voting keys
+that have no managed voting.
+
+## Voter history and accounts
+
+Two features work directly from the voting page, with no organizer action:
+
+- **"Pokaż historię" (voter history).** The frontend can fetch a single
+  voter's past submissions for the current voting:
+
+  ```
+  GET {api}/api/votings/{votingKey}/voters/{voterName}
+  ```
+
+  The name is matched exactly (after trimming spaces, case-sensitive). The
+  response lists that voter's submissions for the voting **newest first**
+  (up to 50), with `count` giving the total. Points come from the stored
+  payload, so they match what was submitted. Public endpoint, no
+  authentication.
+
+- **User accounts (username + PIN).** A voter who adds a **username**
+  (3–64 chars, `A–Z a–z 0–9 . _ -`) and a **PIN** (4–8 digits) to their
+  submission gets a personal history:
+
+  - The **first vote** with a given username + PIN **creates the account**
+    — the PIN is stored as a bcrypt hash only, never in plaintext. The
+    submission is linked to the account.
+  - Later votes with the same username verify the PIN; a wrong PIN gets
+    `401 {"error":"invalid pin"}` and the vote is not stored. The
+    account's display name is filled from the `voter` field of the first
+    vote that carries it.
+  - **Anonymous voting is unchanged**: submissions without
+    username/PIN work exactly as before and stay unlinked.
+
+  The personal dashboard at **`/me`** shows every submission the logged-in
+  user ever sent, **newest first across all votings**, with the voting
+  titles (plain voting keys for legacy `?v=` votings), dates and the ranked
+  songs. It uses browser-native HTTP Basic auth — the username is the
+  account username and the password is the PIN:
+
+  ```
+  https://<server>/me    → browser asks for username + PIN
+  curl -u ola.n:1234 http://localhost:8080/me
+  ```
+
+  Wrong or missing credentials get `401` with the challenge
+  `WWW-Authenticate: Basic realm="eurovision-user"`. The page works even
+  when the organizer dashboard (`DASHBOARD_USER`/`DASHBOARD_PASS`) is off.
+
 ## IMPORTANT: HTTPS vs. plain-HTTP home servers (mixed content)
 
 A page served over **HTTPS** (for example from GitHub Pages) **cannot** call a

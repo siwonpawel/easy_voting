@@ -1,8 +1,8 @@
 # Eurovision Easy Voting
 
-A single-user, fully frontend Eurovision song voting SPA. Open a voting link, rank the
-songs, and copy the result. Everything runs in the browser — no backend, no accounts and
-no build step.
+A single-user Eurovision song voting SPA. Open a voting link, rank the songs, and
+copy the result — or, with the optional self-hosted backend, send it to the organizer.
+The app itself is fully static and runs in the browser — no accounts and no build step.
 
 ## Run it
 
@@ -16,6 +16,11 @@ python3 -m http.server 8000
 The `v` query parameter is a comma-separated list of 11-character YouTube video IDs. Open
 the app without `v` to use the link builder, which turns YouTube links or raw IDs into a
 voting URL.
+
+By default the app is a fully static SPA: any static host works, and voters copy their
+results manually. Optionally, a self-hosted Go backend (see
+[docs/BACKEND.md](docs/BACKEND.md)) can collect results — voting links can then carry an
+`api` parameter that adds a "Wyślij wyniki" (send results) button.
 
 ## Tests
 
@@ -45,4 +50,6 @@ test/*.test.js          pure-logic tests (node --test)
 
 The app only contacts YouTube: the public oEmbed endpoint for artist/title metadata,
 `i.ytimg.com` for thumbnails, and `youtube.com` when the user follows a playback link.
-Drafts are stored in `localStorage`, keyed by the sorted set of song IDs.
+Drafts are stored in `localStorage`, keyed by the sorted set of song IDs. If a voting link
+carries the `api` parameter, results are also sent to that organizer-provided server;
+without it, nothing ever leaves the browser.

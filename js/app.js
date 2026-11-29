@@ -783,6 +783,8 @@ function setupSendFeature() {
   els.copyResultsBtn.after(button);
   button.addEventListener('click', openSendDialog);
 
+  // ui.apiBase is a validated http(s) URL, so its origin always parses.
+  const meOrigin = new URL(ui.apiBase).origin;
   const dialog = document.createElement('dialog');
   dialog.id = 'send-dialog';
   dialog.className = 'results-dialog';
@@ -800,11 +802,29 @@ function setupSendFeature() {
       <input id="voter-name" type="text" placeholder="Twoje imię" autocomplete="off" spellcheck="false" minlength="4" />
     </label>
     <p id="send-validation" class="send-validation" role="status" aria-live="polite" hidden></p>
+    <div class="send-account">
+      <p class="send-account-title">Konto (opcjonalnie)</p>
+      <p class="send-account-hint">Załóż konto loginem i PIN-em, aby mieć dostęp do historii wszystkich swoich głosowań.</p>
+      <div class="account-fields">
+        <label for="account-username">
+          <span>Nazwa użytkownika</span>
+          <input id="account-username" type="text" placeholder="np. jan123" autocomplete="username" spellcheck="false" />
+        </label>
+        <label for="account-pin">
+          <span>PIN</span>
+          <input id="account-pin" type="password" inputmode="numeric" placeholder="4-8 cyfr" autocomplete="off" />
+        </label>
+      </div>
+    </div>
+    <p id="account-validation" class="account-validation" role="status" aria-live="polite" hidden></p>
+    <p class="me-hint">Zaloguj się na <a href="${esc(`${ui.apiBase}/me`)}" target="_blank" rel="noopener noreferrer">${esc(meOrigin)}</a> (nazwa użytkownika + PIN), aby zobaczyć wszystkie swoje głosowania.</p>
     <div class="dialog-actions">
       <button class="btn btn-primary" id="send-submit-btn" type="button" disabled>Wyślij</button>
+      <button class="btn btn-ghost" id="show-history-btn" type="button" disabled>Pokaż historię</button>
       <button class="btn btn-ghost" id="close-send" type="button">Zamknij</button>
       <span id="send-status" class="copy-status" role="status" aria-live="polite"></span>
-    </div>`;
+    </div>
+    <div id="send-history" class="send-history" role="status" aria-live="polite" hidden></div>`;
   document.body.appendChild(dialog);
 
   sendEls = {
@@ -814,7 +834,12 @@ function setupSendFeature() {
     note: $('#send-note'),
     name: $('#voter-name'),
     validation: $('#send-validation'),
+    accountUsername: $('#account-username'),
+    accountPin: $('#account-pin'),
+    accountValidation: $('#account-validation'),
     submit: $('#send-submit-btn'),
+    historyBtn: $('#show-history-btn'),
+    history: $('#send-history'),
     status: $('#send-status'),
     inFlight: false,
   };
@@ -825,7 +850,47 @@ function setupSendFeature() {
     if (event.target === dialog) closeSendDialog();
   });
   sendEls.name.addEventListener('input', syncSendValidity);
+  sendEls.accountUsername.addEventListener('input', syncSendValidity);
+  sendEls.accountPin.addEventListener('input', syncSendValidity);
   sendEls.submit.addEventListener('click', submitResults);
+  sendEls.historyBtn.addEventListener('click', loadHistory);
+}
+
+const VOTER_STORAGE_KEY = 'eurovision-easy-voting:voter';
+const USERNAME_STORAGE_KEY = 'eurovision-easy-voting:username';
+
+/** The remembered voter name; storage failures never break the app. */
+function readVoterName() {
+  try {
+    return localStorage.getItem(VOTER_STORAGE_KEY) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+function saveVoterName(name) {
+  try {
+    localStorage.setItem(VOTER_STORAGE_KEY, name);
+  } catch {
+    /* A blocked or full localStorage must never break the send feature. */
+  }
+}
+
+/** The remembered account username. The PIN is never stored anywhere. */
+function readUsername() {
+  try {
+    return localStorage.getItem(USERNAME_STORAGE_KEY) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+function saveUsername(username) {
+  try {
+    localStorage.setItem(USERNAME_STORAGE_KEY, username);
+  } catch {
+    /* A blocked or full localStorage must never break the send feature. */
+  }
 }
 
 function openSendDialog() {
@@ -836,6 +901,12 @@ function openSendDialog() {
     state.allIds.length
   } · Nieocenione: ${state.sandbox.length}`;
   sendEls.status.textContent = '';
+  sendEls.history.hidden = true;
+  sendEls.history.innerHTML = '';
+  const remembered = readVoterName();
+  if (remembered) sendEls.name.value = remembered;
+  sendEls.accountUsername.value = readUsername();
+  sendEls.accountPin.value = '';
   syncSendValidity();
 
   openModal(sendEls.dialog);
@@ -847,20 +918,50 @@ function closeSendDialog() {
   sendEls.button.focus();
 }
 
+const USERNAME_PATTERN = /^[A-Za-z0-9._-]{3,64}$/;
+const PIN_PATTERN = /^\d{4,8}$/;
+
 /**
- * Keep the submit button in sync with the voter name (min. 4 characters after
- * trimming) and show the inline Polish validation note whenever it is invalid.
+ * Read the optional account fields: both empty (anonymous) or both valid.
+ * Anything partial or invalid blocks the submit until fixed.
+ *
+ * @returns {{ username: string, pin: string, filled: boolean, valid: boolean }}
+ */
+function accountState() {
+  const username = sendEls.accountUsername.value.trim();
+  const pin = sendEls.accountPin.value.trim();
+  const filled = username !== '' || pin !== '';
+  const valid = USERNAME_PATTERN.test(username) && PIN_PATTERN.test(pin);
+  return { username, pin, filled, valid: !filled || valid };
+}
+
+/**
+ * Keep the submit and history buttons in sync with the voter name (min. 4
+ * characters after trimming) and the optional account fields, and show the
+ * inline Polish validation notes whenever something is invalid. Buttons stay
+ * disabled while a request is in flight.
  *
  * @returns {boolean}
  */
 function syncSendValidity() {
-  const valid = sendEls.name.value.trim().length >= 4;
-  sendEls.submit.disabled = !valid || sendEls.inFlight;
-  sendEls.validation.hidden = valid;
-  sendEls.validation.textContent = valid
+  const nameValid = sendEls.name.value.trim().length >= 4;
+  const account = accountState();
+  const ok = nameValid && account.valid;
+
+  sendEls.submit.disabled = !ok || sendEls.inFlight;
+  sendEls.historyBtn.disabled = !nameValid || sendEls.inFlight;
+
+  sendEls.validation.hidden = nameValid;
+  sendEls.validation.textContent = nameValid
     ? ''
     : 'Podaj imię/pseudonim (min. 4 znaki).';
-  return valid;
+
+  sendEls.accountValidation.hidden = account.valid;
+  sendEls.accountValidation.textContent = account.valid
+    ? ''
+    : 'Podaj nazwę użytkownika i PIN (4-8 cyfr), albo zostaw oba pola puste.';
+
+  return ok;
 }
 
 /** The JSON submission body in the current order; manual metadata edits win. */
@@ -876,6 +977,12 @@ function buildSubmission() {
   };
   // The voting code is included only when the link carried ?c=….
   if (ui.votingCode) submission.code = ui.votingCode;
+  // Account fields go together or not at all.
+  const account = accountState();
+  if (account.username !== '' && account.pin !== '') {
+    submission.username = account.username;
+    submission.pin = account.pin;
+  }
   return submission;
 }
 
@@ -902,6 +1009,11 @@ async function submitResults() {
         'Głosowanie zostało zakończone — wyniki nie zostały wysłane.';
       return;
     }
+    if (response.status === 401) {
+      sendEls.status.textContent =
+        'Nieprawidłowy PIN dla tej nazwy użytkownika.';
+      return;
+    }
     if (!response.ok) throw new Error('Submission rejected');
 
     let id = null;
@@ -913,9 +1025,13 @@ async function submitResults() {
     } catch {
       /* The response body is optional. */
     }
-    sendEls.status.textContent = id
-      ? `Wyniki wysłane. Dziękujemy za głos! (id: ${id})`
-      : 'Wyniki wysłane. Dziękujemy za głos!';
+    const usedAccount = accountState().filled;
+    let note = 'Wyniki wysłane. Dziękujemy za głos!';
+    if (id) note += ` (id: ${id})`;
+    if (usedAccount) note += ' (zapisano na koncie)';
+    sendEls.status.textContent = note;
+    saveVoterName(sendEls.name.value.trim());
+    if (usedAccount) saveUsername(accountState().username);
   } catch {
     sendEls.status.textContent =
       'Nie udało się wysłać wyników — sprawdź adres serwera i spróbuj ponownie.';
@@ -923,6 +1039,87 @@ async function submitResults() {
     sendEls.inFlight = false;
     syncSendValidity();
   }
+}
+
+/** Fetch and render the voter's previous submissions for this voting. */
+async function loadHistory() {
+  if (!ui.apiBase || state.allIds.length === 0 || sendEls.inFlight) return;
+  const voter = sendEls.name.value.trim();
+  if (voter.length < 4) return;
+
+  sendEls.inFlight = true;
+  syncSendValidity();
+  sendEls.history.hidden = false;
+  sendEls.history.textContent = 'Pobieram historię…';
+
+  const key = encodeURIComponent(votingKey());
+  try {
+    const response = await fetch(
+      `${ui.apiBase}/api/votings/${key}/voters/${encodeURIComponent(voter)}`,
+    );
+    if (!response.ok) throw new Error('History request failed');
+    renderHistory(await response.json());
+  } catch {
+    sendEls.history.textContent =
+      'Nie udało się pobrać historii — sprawdź adres serwera.';
+  } finally {
+    sendEls.inFlight = false;
+    syncSendValidity();
+  }
+}
+
+/**
+ * Render the history payload: a compact list of the latest submissions with
+ * their dates and ranked songs. Unexpected shapes degrade gracefully.
+ *
+ * @param {{ count?: number, submissions?: Array<{ createdAt?: string, ranked?: Array<{ artist?: string, title?: string, points?: number }> }> } | null} data
+ */
+function renderHistory(data) {
+  const submissions = Array.isArray(data?.submissions) ? data.submissions : [];
+  if (submissions.length === 0) {
+    sendEls.history.textContent =
+      'Nie znaleziono poprzednich głosów dla tego imienia.';
+    return;
+  }
+
+  const count =
+    typeof data?.count === 'number' && data.count >= submissions.length
+      ? data.count
+      : submissions.length;
+  const latest = submissions.slice(0, 5);
+  const older = Math.max(0, count - latest.length);
+
+  const items = latest
+    .map((submission) => {
+      const date = esc(formatHistoryDate(submission?.createdAt));
+      const lines = (Array.isArray(submission?.ranked) ? submission.ranked : [])
+        .map((song, index) => {
+          const points = typeof song?.points === 'number' ? song.points : 0;
+          return `${index + 1}. ${points} pkt — ${esc(song?.artist ?? '')} – ${esc(song?.title ?? '')}`;
+        })
+        .map((line) => `<li>${line}</li>`)
+        .join('');
+      return `
+    <div class="send-history-item">
+      <p class="send-history-date">${date}</p>
+      <ul class="send-history-list">${lines}</ul>
+    </div>`;
+    })
+    .join('');
+
+  sendEls.history.innerHTML = `
+    <p class="send-history-title">Twoje wcześniejsze głosy: ${count}</p>
+    ${items}
+    ${older > 0 ? `<p>…oraz ${older} wcześniejszych</p>` : ''}`;
+}
+
+/** Format an RFC3339 timestamp like "2026-11-29 21:15"; fall back to the raw value. */
+function formatHistoryDate(iso) {
+  if (typeof iso !== 'string' || iso === '') return '—';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  const pad = (value) => String(value).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
 /* ------------------------------------------------------------- Clipboard */

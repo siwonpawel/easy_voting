@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,9 +17,25 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/crypto/bcrypt"
+
 	"eurovision-voting/backend/internal/eurovision"
 	"eurovision-voting/backend/internal/store"
 )
+
+// fakeSongVote is the fake's song_votes row shape.
+type fakeSongVote struct {
+	VideoID  string
+	Position *int // nil = unranked
+	Points   int
+}
+
+// fakeUser mirrors a users row.
+type fakeUser struct {
+	Username    string
+	PinHash     string
+	DisplayName string
+}
 
 // memStore is an in-memory fake of store.Store for handler tests.
 type memStore struct {
@@ -32,9 +49,15 @@ type memStore struct {
 	// managed votings (code -> voting, plus insertion order)
 	votings     map[string]store.Voting
 	votingOrder []string
+	// user accounts
+	users map[string]*fakeUser
+	// normalized data: song catalog per voting code and song_votes per
+	// submission id (what the postgres store keeps in voting_songs/song_votes)
+	catalogs  map[string][]store.VotingSong
+	songVotes map[int64][]fakeSongVote
 }
 
-func (m *memStore) CreateSubmission(_ context.Context, votingKey string, payload eurovision.SubmissionPayload) (int64, time.Time, error) {
+func (m *memStore) CreateSubmission(_ context.Context, votingKey, code string, acct *store.Account, payload eurovision.SubmissionPayload) (int64, time.Time, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.failErr != nil {
@@ -46,7 +69,70 @@ func (m *memStore) CreateSubmission(_ context.Context, votingKey string, payload
 	if m.timeFn != nil {
 		createdAt = m.timeFn(id)
 	}
-	m.items = append(m.items, store.Submission{ID: id, VotingKey: votingKey, CreatedAt: createdAt, Payload: payload})
+
+	// Attach the managed voting only when the code matches the key.
+	attached := ""
+	if code != "" {
+		if v, ok := m.votings[code]; ok && v.VotingKey == votingKey {
+			attached = code
+		}
+	}
+
+	// User account: verify the PIN or create the user on first use.
+	userID := ""
+	if acct != nil {
+		u, ok := m.users[acct.Username]
+		if !ok {
+			hash, err := bcrypt.GenerateFromPassword([]byte(acct.Pin), bcrypt.MinCost)
+			if err != nil {
+				return 0, time.Time{}, err
+			}
+			u = &fakeUser{Username: acct.Username, PinHash: string(hash), DisplayName: payload.Voter}
+			m.users[acct.Username] = u
+		} else if bcrypt.CompareHashAndPassword([]byte(u.PinHash), []byte(acct.Pin)) != nil {
+			return 0, time.Time{}, store.ErrInvalidPin
+		} else if u.DisplayName == "" {
+			u.DisplayName = payload.Voter
+		}
+		userID = acct.Username
+	}
+
+	m.items = append(m.items, store.Submission{ID: id, VotingKey: votingKey, UserID: userID, CreatedAt: createdAt, Payload: payload})
+
+	// song_votes rows (ranked carry position + points, unranked carry 0).
+	votes := make([]fakeSongVote, 0, len(payload.Ranked)+len(payload.Unranked))
+	for i, rs := range payload.Ranked {
+		pos := i + 1
+		votes = append(votes, fakeSongVote{VideoID: rs.ID, Position: &pos, Points: rs.Points})
+	}
+	for _, us := range payload.Unranked {
+		votes = append(votes, fakeSongVote{VideoID: us.ID, Position: nil, Points: 0})
+	}
+	m.songVotes[id] = votes
+
+	// Fill empty catalog names from the payload (never overwrite).
+	if attached != "" {
+		catalog := m.catalogs[attached]
+		names := map[string]eurovision.Song{}
+		for _, rs := range payload.Ranked {
+			names[rs.ID] = rs.Song
+		}
+		for _, us := range payload.Unranked {
+			names[us.ID] = us
+		}
+		for i, song := range catalog {
+			if n, ok := names[song.VideoID]; ok {
+				if song.Artist == "" {
+					song.Artist = n.Artist
+				}
+				if song.Title == "" {
+					song.Title = n.Title
+				}
+				catalog[i] = song
+			}
+		}
+		m.catalogs[attached] = catalog
+	}
 	return id, createdAt, nil
 }
 
@@ -112,9 +198,19 @@ func (m *memStore) CreateVoting(_ context.Context, title, videoIDs string, deadl
 			return store.Voting{}, errors.New("code generation exhausted")
 		}
 	}
-	v := store.Voting{Code: code, Title: title, VideoIDs: videoIDs, Deadline: deadline, CreatedAt: createdAt}
+	ids := strings.Split(videoIDs, ",")
+	v := store.Voting{
+		Code: code, Title: title, VideoIDs: videoIDs,
+		VotingKey: eurovision.VotingKeyFromIDs(ids), Deadline: deadline, CreatedAt: createdAt,
+	}
 	m.votings[code] = v
 	m.votingOrder = append(m.votingOrder, code)
+	// song catalog: position = creation order, empty names
+	catalog := make([]store.VotingSong, 0, len(ids))
+	for i, id := range ids {
+		catalog = append(catalog, store.VotingSong{VideoID: id, Position: i + 1})
+	}
+	m.catalogs[code] = catalog
 	return v, nil
 }
 
@@ -142,8 +238,191 @@ func (m *memStore) DeleteVoting(_ context.Context, code string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	delete(m.votings, code)
+	delete(m.catalogs, code)
 	m.votingOrder = append([]string{}, filterString(m.votingOrder, code)...)
 	return nil
+}
+
+// VoterSubmissions mirrors the postgres implementation: newest first,
+// capped at limit, with the total matching count.
+func (m *memStore) VoterSubmissions(_ context.Context, votingKey, voter string, limit int) ([]store.Submission, int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var matches []store.Submission
+	for _, it := range m.items {
+		if it.VotingKey == votingKey && it.Payload.Voter == voter {
+			matches = append(matches, it)
+		}
+	}
+	total := len(matches)
+	// newest first: created_at desc, id desc
+	sort.Slice(matches, func(i, j int) bool {
+		if !matches[i].CreatedAt.Equal(matches[j].CreatedAt) {
+			return matches[i].CreatedAt.After(matches[j].CreatedAt)
+		}
+		return matches[i].ID > matches[j].ID
+	})
+	if limit >= 0 && len(matches) > limit {
+		matches = matches[:limit]
+	}
+	return matches, total, nil
+}
+
+// GetUserAuth mirrors the postgres implementation.
+func (m *memStore) GetUserAuth(_ context.Context, username string) (store.UserAuth, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	u, ok := m.users[username]
+	if !ok {
+		return store.UserAuth{}, fmt.Errorf("user %q: %w", username, store.ErrNotFound)
+	}
+	return store.UserAuth{Username: u.Username, PinHash: u.PinHash, DisplayName: u.DisplayName}, nil
+}
+
+// ListUserSubmissions mirrors the postgres implementation: all of a user's
+// submissions, newest first, with the managed voting's title when its key
+// matches (the fake attaches voting_code only on an exact key match).
+func (m *memStore) ListUserSubmissions(_ context.Context, username string) ([]store.UserSubmission, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	subs := []store.UserSubmission{}
+	for _, it := range m.items {
+		if it.UserID != username {
+			continue
+		}
+		title := ""
+		for _, v := range m.votings {
+			if v.VotingKey == it.VotingKey {
+				title = v.Title
+				break
+			}
+		}
+		subs = append(subs, store.UserSubmission{
+			ID: it.ID, CreatedAt: it.CreatedAt, VotingKey: it.VotingKey,
+			VotingTitle: title, Payload: it.Payload,
+		})
+	}
+	sort.Slice(subs, func(i, j int) bool {
+		if !subs[i].CreatedAt.Equal(subs[j].CreatedAt) {
+			return subs[i].CreatedAt.After(subs[j].CreatedAt)
+		}
+		return subs[i].ID > subs[j].ID
+	})
+	return subs, nil
+}
+
+func (m *memStore) ListSongs(_ context.Context, code string) ([]store.VotingSong, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]store.VotingSong{}, m.catalogs[code]...), nil
+}
+
+// VotingStats computes the per-song statistics in Go, mirroring the SQL
+// aggregate in the postgres store.
+func (m *memStore) VotingStats(_ context.Context, code string) ([]store.SongStats, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	v, ok := m.votings[code]
+	if !ok {
+		return []store.SongStats{}, nil
+	}
+	type sums struct {
+		total, rankedN, unrankedN, firstN int
+		pointsSum, rankedPointsSum        int
+		posSum, posN                      int
+		max, min, best, worst             sql.NullInt64
+		dist                              map[int]int
+	}
+	acc := map[string]*sums{}
+	get := func(id string) *sums {
+		s, ok := acc[id]
+		if !ok {
+			s = &sums{dist: map[int]int{}}
+			acc[id] = s
+		}
+		return s
+	}
+	for _, it := range m.items {
+		if it.VotingKey != v.VotingKey {
+			continue
+		}
+		for _, vote := range m.songVotes[it.ID] {
+			s := get(vote.VideoID)
+			s.total++
+			s.pointsSum += vote.Points
+			s.dist[vote.Points]++
+			if vote.Position != nil {
+				s.rankedN++
+				s.rankedPointsSum += vote.Points
+				s.posSum += *vote.Position
+				s.posN++
+				p64, pos64 := int64(vote.Points), int64(*vote.Position)
+				if !s.max.Valid || p64 > s.max.Int64 {
+					s.max = sql.NullInt64{Int64: p64, Valid: true}
+				}
+				if !s.min.Valid || p64 < s.min.Int64 {
+					s.min = sql.NullInt64{Int64: p64, Valid: true}
+				}
+				if !s.best.Valid || pos64 < s.best.Int64 {
+					s.best = sql.NullInt64{Int64: pos64, Valid: true}
+				}
+				if !s.worst.Valid || pos64 > s.worst.Int64 {
+					s.worst = sql.NullInt64{Int64: pos64, Valid: true}
+				}
+				if *vote.Position == 1 {
+					s.firstN++
+				}
+			} else {
+				s.unrankedN++
+			}
+		}
+	}
+
+	names := map[string]store.VotingSong{}
+	for _, song := range m.catalogs[code] {
+		names[song.VideoID] = song
+	}
+	stats := make([]store.SongStats, 0, len(m.catalogs[code]))
+	for _, song := range m.catalogs[code] {
+		s := acc[song.VideoID]
+		st := store.SongStats{
+			VideoID:       song.VideoID,
+			Artist:        song.Artist,
+			Title:         song.Title,
+			MaxPoints:     sql.NullInt64{},
+			MinPoints:     sql.NullInt64{},
+			AvgPosition:   sql.NullFloat64{},
+			BestPosition:  sql.NullInt64{},
+			WorstPosition: sql.NullInt64{},
+		}
+		if s != nil {
+			st.TotalPoints = s.pointsSum
+			st.TimesRanked = s.rankedN
+			st.TimesUnranked = s.unrankedN
+			st.VotesTotal = s.total
+			st.AvgPointsAll = float64(s.pointsSum) / float64(s.total)
+			if s.rankedN > 0 {
+				st.AvgPointsRanked = float64(s.rankedPointsSum) / float64(s.rankedN)
+				st.AvgPosition = sql.NullFloat64{Float64: float64(s.posSum) / float64(s.posN), Valid: true}
+			}
+			st.MaxPoints = s.max
+			st.MinPoints = s.min
+			st.BestPosition = s.best
+			st.WorstPosition = s.worst
+			st.FirstPlaces = s.firstN
+			for i, p := range store.DistPoints {
+				st.Distribution[i] = s.dist[p]
+			}
+		}
+		stats = append(stats, st)
+	}
+	sort.Slice(stats, func(i, j int) bool {
+		if stats[i].TotalPoints != stats[j].TotalPoints {
+			return stats[i].TotalPoints > stats[j].TotalPoints
+		}
+		return stats[i].VideoID < stats[j].VideoID
+	})
+	return stats, nil
 }
 
 func filterString(in []string, drop string) []string {
@@ -157,7 +436,12 @@ func filterString(in []string, drop string) []string {
 }
 
 func newTestServer(cfg Config) (*httptest.Server, *memStore) {
-	st := &memStore{votings: map[string]store.Voting{}}
+	st := &memStore{
+		votings:   map[string]store.Voting{},
+		users:     map[string]*fakeUser{},
+		catalogs:  map[string][]store.VotingSong{},
+		songVotes: map[int64][]fakeSongVote{},
+	}
 	srv := New(st, cfg)
 	ts := httptest.NewServer(srv.Handler())
 	return ts, st
