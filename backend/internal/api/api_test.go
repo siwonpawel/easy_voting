@@ -9,8 +9,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -174,6 +172,15 @@ func (m *memStore) ListVotings(_ context.Context) ([]store.VotingSummary, error)
 }
 
 func (m *memStore) CreateVoting(_ context.Context, title, videoIDs string, deadline *time.Time) (store.Voting, error) {
+	ids := strings.Split(videoIDs, ",")
+	songs := make([]store.NewSong, 0, len(ids))
+	for _, id := range ids {
+		songs = append(songs, store.NewSong{VideoID: id})
+	}
+	return m.CreateVotingWithSongs(context.Background(), title, songs, "", deadline)
+}
+
+func (m *memStore) CreateVotingWithSongs(_ context.Context, title string, songs []store.NewSong, pinHash string, deadline *time.Time) (store.Voting, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.failErr != nil {
@@ -198,18 +205,27 @@ func (m *memStore) CreateVoting(_ context.Context, title, videoIDs string, deadl
 			return store.Voting{}, errors.New("code generation exhausted")
 		}
 	}
-	ids := strings.Split(videoIDs, ",")
+	ids := make([]string, 0, len(songs))
+	catalog := make([]store.VotingSong, 0, len(songs))
+	for i, song := range songs {
+		ids = append(ids, song.VideoID)
+		var year *int
+		if song.Year != 0 {
+			y := song.Year
+			year = &y
+		}
+		catalog = append(catalog, store.VotingSong{
+			VideoID: song.VideoID, Position: i + 1,
+			Country: song.Country, Year: year, Artist: song.Artist, Title: song.Title,
+		})
+	}
+	videoIDs := strings.Join(ids, ",")
 	v := store.Voting{
 		Code: code, Title: title, VideoIDs: videoIDs,
-		VotingKey: eurovision.VotingKeyFromIDs(ids), Deadline: deadline, CreatedAt: createdAt,
+		VotingKey: eurovision.VotingKeyFromIDs(ids), PinHash: pinHash, Deadline: deadline, CreatedAt: createdAt,
 	}
 	m.votings[code] = v
 	m.votingOrder = append(m.votingOrder, code)
-	// song catalog: position = creation order, empty names
-	catalog := make([]store.VotingSong, 0, len(ids))
-	for i, id := range ids {
-		catalog = append(catalog, store.VotingSong{VideoID: id, Position: i + 1})
-	}
 	m.catalogs[code] = catalog
 	return v, nil
 }
@@ -317,6 +333,17 @@ func (m *memStore) ListSongs(_ context.Context, code string) ([]store.VotingSong
 	return append([]store.VotingSong{}, m.catalogs[code]...), nil
 }
 
+func (m *memStore) SongCatalogByKey(_ context.Context, votingKey string) ([]store.VotingSong, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, v := range m.votings {
+		if v.VotingKey == votingKey {
+			return append([]store.VotingSong{}, m.catalogs[v.Code]...), nil
+		}
+	}
+	return []store.VotingSong{}, nil
+}
+
 // VotingStats computes the per-song statistics in Go, mirroring the SQL
 // aggregate in the postgres store.
 func (m *memStore) VotingStats(_ context.Context, code string) ([]store.SongStats, error) {
@@ -387,6 +414,8 @@ func (m *memStore) VotingStats(_ context.Context, code string) ([]store.SongStat
 		s := acc[song.VideoID]
 		st := store.SongStats{
 			VideoID:       song.VideoID,
+			Country:       song.Country,
+			Year:          sql.NullInt64{Int64: int64(nullSongYear(song.Year)), Valid: song.Year != nil},
 			Artist:        song.Artist,
 			Title:         song.Title,
 			MaxPoints:     sql.NullInt64{},
@@ -423,6 +452,13 @@ func (m *memStore) VotingStats(_ context.Context, code string) ([]store.SongStat
 		return stats[i].VideoID < stats[j].VideoID
 	})
 	return stats, nil
+}
+
+func nullSongYear(y *int) int {
+	if y == nil {
+		return 0
+	}
+	return *y
 }
 
 func filterString(in []string, drop string) []string {
@@ -834,153 +870,6 @@ func TestParseOrigins(t *testing.T) {
 }
 
 // --- dashboard ---------------------------------------------------------------
-
-func getWithAuth(t *testing.T, ts *httptest.Server, url, user, pass string) (int, string, http.Header) {
-	t.Helper()
-	req, err := http.NewRequest(http.MethodGet, ts.URL+url, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if user != "" || pass != "" {
-		req.SetBasicAuth(user, pass)
-	}
-	return doRequest(t, ts, req)
-}
-
-func TestDashboardDisabled(t *testing.T) {
-	// Neither DASHBOARD_USER nor DASHBOARD_PASS set: /dashboard must be a 404.
-	ts, _ := newTestServer(Config{})
-	defer ts.Close()
-	code, _, _ := get(t, ts, "/dashboard")
-	if code != http.StatusNotFound {
-		t.Errorf("status = %d, want 404", code)
-	}
-
-	// Only one of the two credentials set: still off.
-	ts2, _ := newTestServer(Config{DashboardUser: "admin"})
-	defer ts2.Close()
-	code, _, _ = get(t, ts2, "/dashboard")
-	if code != http.StatusNotFound {
-		t.Errorf("status with only user set = %d, want 404", code)
-	}
-	ts3, _ := newTestServer(Config{DashboardPass: "secret"})
-	defer ts3.Close()
-	code, _, _ = get(t, ts3, "/dashboard")
-	if code != http.StatusNotFound {
-		t.Errorf("status with only pass set = %d, want 404", code)
-	}
-}
-
-func TestDashboardAuth(t *testing.T) {
-	ts, _ := newTestServer(Config{DashboardUser: "admin", DashboardPass: "secret"})
-	defer ts.Close()
-
-	// No credentials -> 401 with the challenge header and a Polish message.
-	code, body, hdr := getWithAuth(t, ts, "/dashboard", "", "")
-	if code != http.StatusUnauthorized {
-		t.Errorf("status = %d, want 401", code)
-	}
-	if got := hdr.Get("WWW-Authenticate"); got != `Basic realm="eurovision"` {
-		t.Errorf("WWW-Authenticate = %q", got)
-	}
-	if !strings.Contains(body, "Wymagana autoryzacja.") {
-		t.Errorf("401 body = %q", body)
-	}
-
-	// Wrong credentials -> 401.
-	code, _, _ = getWithAuth(t, ts, "/dashboard", "admin", "wrong")
-	if code != http.StatusUnauthorized {
-		t.Errorf("wrong password: status = %d, want 401", code)
-	}
-	code, _, _ = getWithAuth(t, ts, "/dashboard", "root", "secret")
-	if code != http.StatusUnauthorized {
-		t.Errorf("wrong user: status = %d, want 401", code)
-	}
-}
-
-func TestDashboardPage(t *testing.T) {
-	ts, st := newTestServer(Config{DashboardUser: "admin", DashboardPass: "secret"})
-	defer ts.Close()
-
-	// Empty database: friendly empty state.
-	code, body, _ := getWithAuth(t, ts, "/dashboard", "admin", "secret")
-	if code != http.StatusOK {
-		t.Fatalf("status = %d", code)
-	}
-	if !strings.Contains(body, "Brak głosów") {
-		t.Errorf("empty state missing: %q", body)
-	}
-
-	// Seed one submission for the standard 3-song voting.
-	postJSON(t, ts, vKeyURL,
-		`{"voter":"Alice","ranked":[{"id":"aaaaaaaaaaa","artist":"A Artist","title":"A Song"},{"id":"bbbbbbbbbbb","artist":"B Artist","title":"B Song"}],"unranked":[{"id":"ccccccccccc","artist":"C Artist","title":"C Song"}]}`)
-
-	code, body, hdr := getWithAuth(t, ts, "/dashboard", "admin", "secret")
-	if code != http.StatusOK {
-		t.Fatalf("status = %d", code)
-	}
-	if got := hdr.Get("Content-Type"); !strings.Contains(got, "text/html") {
-		t.Errorf("Content-Type = %q", got)
-	}
-	for _, want := range []string{
-		"Statystyki głosowania",
-		testKey,            // the voting key
-		"Liczba głosów: 1", // submission count
-		"Alice",            // voter name
-		"Głosujący",
-		"Punkty",
-		"Data",
-	} {
-		if !strings.Contains(body, want) {
-			t.Errorf("page missing %q", want)
-		}
-	}
-	// Points values from the seeded ranking (12 for 1st, 10 for 2nd).
-	if !strings.Contains(body, "12 pkt") || !strings.Contains(body, "10 pkt") {
-		t.Errorf("page missing ranked points entries, body:\n%s", body)
-	}
-
-	// Data is HTML-escaped: a voter named <script> must not appear verbatim.
-	st.mu.Lock()
-	st.items = nil
-	st.nextID = 0
-	st.mu.Unlock()
-	postJSON(t, ts, vKeyURL,
-		`{"voter":"<script>alert(1)</script>","ranked":[{"id":"aaaaaaaaaaa","artist":"<b>A</b>","title":"T"}],"unranked":[]}`)
-	_, body, _ = getWithAuth(t, ts, "/dashboard", "admin", "secret")
-	if strings.Contains(body, "<script>alert(1)</script>") || strings.Contains(body, "<b>A</b>") {
-		t.Errorf("page contains unescaped data: %q", body)
-	}
-}
-
-func TestDashboardWorksAlongsideStaticDir(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte("<html>SPA</html>"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	ts, _ := newTestServer(Config{
-		StaticDir:     dir,
-		DashboardUser: "admin",
-		DashboardPass: "secret",
-	})
-	defer ts.Close()
-
-	// Dashboard registered with the API routes: wins over the static server.
-	code, _, _ := getWithAuth(t, ts, "/dashboard", "admin", "secret")
-	if code != http.StatusOK {
-		t.Errorf("dashboard status = %d, want 200", code)
-	}
-	// The static SPA still works at /.
-	code, body, _ := get(t, ts, "/")
-	if code != http.StatusOK || !strings.Contains(body, "SPA") {
-		t.Errorf("static / status = %d body = %q", code, body)
-	}
-	// And the API is unchanged and unauthenticated.
-	code, _, _ = get(t, ts, "/healthz")
-	if code != http.StatusOK {
-		t.Errorf("healthz status = %d", code)
-	}
-}
 
 func TestListVotingsOrdering(t *testing.T) {
 	ts, st := newTestServer(Config{})

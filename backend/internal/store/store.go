@@ -51,6 +51,8 @@ var DistPoints = [11]int{12, 10, 8, 7, 6, 5, 4, 3, 2, 1, 0}
 // Null fields mean "no ranked votes for this song".
 type SongStats struct {
 	VideoID         string
+	Country         string
+	Year            sql.NullInt64
 	Artist          string
 	Title           string
 	TotalPoints     int
@@ -83,13 +85,14 @@ type VotingSummary struct {
 	Submissions int
 }
 
-// Voting is a managed voting created from the dashboard: a short link plus
-// its ordered video list and an optional deadline.
+// Voting is a managed voting created through the wizard: a short link plus
+// its ordered video list, the stats-panel PIN hash and an optional deadline.
 type Voting struct {
 	Code      string
 	Title     string
 	VideoIDs  string // ordered, comma-joined, unique
 	VotingKey string // sorted, comma-joined (canonical)
+	PinHash   string // bcrypt of the stats-panel PIN; "" = no panel
 	Deadline  *time.Time
 	CreatedAt time.Time
 }
@@ -98,8 +101,21 @@ type Voting struct {
 type VotingSong struct {
 	VideoID  string
 	Position int
+	Country  string
+	Year     *int // nil = unknown
 	Artist   string
 	Title    string
+}
+
+// NewSong is one song of a voting being created, with the normalized
+// record parsed from its "Filmy" line (country/year/artist/title may all
+// be empty).
+type NewSong struct {
+	VideoID string
+	Country string
+	Year    int // 0 = unknown
+	Artist  string
+	Title   string
 }
 
 // Store persists and reads voting submissions, oldest first.
@@ -123,14 +139,21 @@ type Store interface {
 	// CreateVoting stores a new managed voting with a freshly generated
 	// short code and its song catalog, and returns it.
 	CreateVoting(ctx context.Context, title, videoIDs string, deadline *time.Time) (Voting, error)
+	// CreateVotingWithSongs stores a new managed voting with its song
+	// catalog, including the normalized records (country/year/artist/
+	// title) parsed from the "Filmy" lines, and the stats-panel PIN hash.
+	CreateVotingWithSongs(ctx context.Context, title string, songs []NewSong, pinHash string, deadline *time.Time) (Voting, error)
 	// GetVoting returns the voting with the given short code, or
 	// ErrNotFound.
 	GetVoting(ctx context.Context, code string) (Voting, error)
 	// ListAllVotings returns every managed voting, oldest first.
 	ListAllVotings(ctx context.Context) ([]Voting, error)
-	// ListSongs returns a voting's song catalog (empty artist/title until
-	// known).
+	// ListSongs returns a voting's song catalog (artist/title may be
+	// empty until known; country/year from the structured line).
 	ListSongs(ctx context.Context, code string) ([]VotingSong, error)
+	// SongCatalogByKey returns the catalog rows of the managed voting with
+	// the given canonical voting key (empty when there is none).
+	SongCatalogByKey(ctx context.Context, votingKey string) ([]VotingSong, error)
 	// DeleteVoting removes a managed voting (never its submissions).
 	DeleteVoting(ctx context.Context, code string) error
 	// VotingStats returns per-song statistics for a managed voting, ordered

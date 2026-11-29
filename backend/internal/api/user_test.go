@@ -423,14 +423,3 @@ func TestMeWorksAlongsideStaticDir(t *testing.T) {
 		t.Errorf("history with STATIC_DIR: %d", code)
 	}
 }
-
-func TestAdminDashboardShowsUser(t *testing.T) {
-	ts, _ := newTestServer(dashCredsCfg)
-	defer ts.Close()
-	submitWithAccount(t, ts, testKey, "ola.n", "1234", "Ola", "aaaaaaaaaaa")
-
-	_, body, _ := getWithAuth(t, ts, "/dashboard", "admin", "secret")
-	if !strings.Contains(body, "(user: ola.n)") {
-		t.Errorf("linked user not shown next to the voter name")
-	}
-}

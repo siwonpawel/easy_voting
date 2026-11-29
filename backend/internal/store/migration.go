@@ -21,12 +21,14 @@ CREATE TABLE IF NOT EXISTS submissions (
 CREATE INDEX IF NOT EXISTS submissions_voting_key_created_at_idx
 	ON submissions (voting_key, created_at);
 
--- votings (managed): short link, catalog and canonical voting key
+-- votings (managed): short link, catalog, canonical voting key and the
+-- per-voting stats-panel PIN (bcrypt; '' = panel disabled for that voting)
 CREATE TABLE IF NOT EXISTS votings (
 	code TEXT PRIMARY KEY,
 	title TEXT NOT NULL,
 	video_ids TEXT NOT NULL,
 	voting_key TEXT NOT NULL,
+	pin_hash TEXT NOT NULL DEFAULT '',
 	deadline TIMESTAMPTZ NULL,
 	created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
@@ -36,6 +38,7 @@ SET voting_key = (SELECT string_agg(x, ',' ORDER BY x)
                   FROM unnest(string_to_array(video_ids, ',')) AS x)
 WHERE voting_key IS NULL;
 ALTER TABLE votings ALTER COLUMN voting_key SET NOT NULL;
+ALTER TABLE votings ADD COLUMN IF NOT EXISTS pin_hash TEXT NOT NULL DEFAULT '';
 CREATE UNIQUE INDEX IF NOT EXISTS votings_voting_key_key
 	ON votings (voting_key);
 
@@ -63,6 +66,10 @@ CREATE TABLE IF NOT EXISTS voting_songs (
 	title TEXT NOT NULL DEFAULT '',
 	PRIMARY KEY (voting_code, video_id)
 );
+-- normalized song records (structured "Filmy" lines); existing rows keep
+-- ''/NULL and display through the label fallbacks
+ALTER TABLE voting_songs ADD COLUMN IF NOT EXISTS country TEXT NOT NULL DEFAULT '';
+ALTER TABLE voting_songs ADD COLUMN IF NOT EXISTS year INT NULL;
 
 -- song_votes: one row per (submission, song); position NULL = unranked
 CREATE TABLE IF NOT EXISTS song_votes (

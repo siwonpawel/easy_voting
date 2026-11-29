@@ -78,79 +78,88 @@ GET {api}/api/votings/{votingKey}/totals
 The exact response shape and any extra endpoints are documented in
 [backend/README.md](../backend/README.md).
 
-## Dashboard
+## Organizer side: creation wizard + per-voting panels
 
-The Go server also serves a **statistics dashboard for the organizer** at:
+The **administrator login is discarded**: there are no
+`DASHBOARD_USER`/`DASHBOARD_PASS` env vars and `/dashboard` returns 404.
+Instead, the organizer works per voting:
+
+### Creating a voting — the wizard at `/create`
+
+`/create` is a public, server-rendered, guided page (no client-side
+JavaScript), Polish, in the app's dark style:
+
+1. **Step 1** — Tytuł, the **Filmy** bulk textarea (one song per line with
+   optional metadata — see "Structured song records" below for the line
+   format), an optional Deadline and a required **PIN** (4–8 digits, entered
+   twice). The PIN protects this voting's statistics.
+2. **Step 2 — review** (`POST /create/preview`) — every line is parsed
+   before anything is stored: a table of **editable** rows (YouTube id,
+   kraj, rok, artysta, tytuł) where misparses can be fixed by hand, the
+   per-line warnings, and a clear list of dropped lines (no YouTube link or
+   duplicates — the valid rows still persist). "Wróć do edycji" returns to
+   step 1 with the original textarea; "Zapisz głosowanie" proceeds. The PIN
+   travels between these same-origin steps in hidden inputs — run the app
+   over HTTPS or keep it on a trusted home network.
+3. **Step 3 — done** (`POST /create/persist`) — the voting (songs,
+   normalized records, bcrypt PIN hash) is stored in one transaction and a
+   success page shows the code, the **voting link** `https://<server>/v/<code>`
+   (no login needed for voters) and the **stats link**
+   `https://<server>/stats/<code>` (only for the organizer).
+
+### A voting's statistics panel — `/stats/<code>`
+
+Each voting has its own panel behind **its own PIN**: browser-native Basic
+auth where the **username is ignored** (enter anything) and the **password
+is the voting's PIN**. A missing or wrong PIN gets `401` with
+`WWW-Authenticate: Basic realm="eurovision-stats"`. An unknown code — or a
+voting created before PINs existed (empty `pin_hash`) — answers **404**
+until a PIN is set.
+
+The panel shows everything about that one voting: vote count, the Top 3
+podium, "Statystyki utworów", the "Rozkład punktów" histogram and the full
+submissions list (with linked `(user: …)` names). "Usuń głosowanie" sits
+behind a no-JS confirmation page ("Czy na pewno usunąć…?" → TAK/ANULUJ);
+deleting removes the voting and its short link but **never the votes** —
+they remain, anonymously.
+
+> `/create` is public by design (the user's call). On a public host, put it
+> behind a reverse proxy or a network restriction.
+
+## Structured song records (paste like in the Google Form)
+
+The "Filmy" textarea of the create-voting form accepts **one song per line**
+with the song's metadata next to the YouTube link, in the same shape the old
+Google Form used:
 
 ```
-GET {api}/dashboard
+1. Armenia 2014 - Aram MP3 "Not Alone" https://www.youtube.com/watch?v=ChkJpnOgIwQ
+Polska 2025 - Justyna Steczkowska - GAJA eg5RtEX1zJ0
+https://youtu.be/c0kP074Mw0k?t=42
 ```
 
-It is a single server-rendered HTML page (dark theme, Polish labels, no
-client-side JavaScript) that shows, for **every voting stored in the
-database** (ordered by the time of its first submission):
+The server parses each line **before** creating the voting and stores a
+normalized song record (kraj, rok, artysta, tytuł) in the voting's catalog:
+`"<kraj> <rok> - <artysta> - <tytuł>"`, a quoted title instead of the last
+dash part, `"<artysta> - <tytuł>"` without country/year, or just a quoted
+title. A leading numbering (`1.`) is stripped and countries may contain
+spaces ("Wielka Brytania 2004"). A line with only a link works too — its
+metadata stays empty and is filled later from voter submissions (oEmbed),
+without ever overwriting a non-empty value. Lines with a link but an
+unrecognizable descriptor produce a per-line warning on the re-rendered
+dashboard; lines without any link are rejected.
 
-- the voting key and the number of submissions ("Liczba głosów: N"),
-- a totals table (songs by points, desc — the same aggregation as the
-  `/totals` endpoint),
-- every submission: date, voter name and the ranked songs with their points.
+Everywhere votes are viewed — the admin dashboard (Top 3, statistics,
+distribution, submissions), the voter's `/me` page, and the `totals`/`voters`
+API responses (as additive `country`/`year` fields) — songs are displayed
+through the canonical label built from the normalized record:
+`<country> <year> — <artist> – <title>` (or `<artist> – <title>`, or the video
+id when nothing is known), with the id still linked to YouTube.
 
-The page is protected with **HTTP Basic Auth**. It is enabled only when both
-environment variables are set on the server:
+## What the statistics panel shows
 
-| Variable         | Meaning                          |
-|------------------|----------------------------------|
-| `DASHBOARD_USER` | basic-auth username              |
-| `DASHBOARD_PASS` | basic-auth password              |
-
-While either is unset or empty, `/dashboard` returns **404** — the feature is
-simply off. With both set, opening the page without (or with wrong)
-credentials returns **401** ("Wymagana autoryzacja."). Example:
-
-```sh
-curl -u admin:secret http://localhost:8080/dashboard
-```
-
-or just open `http://localhost:8080/dashboard` in a browser and log in with
-those credentials. The dashboard reads everything from the submissions
-table; the voting API itself stays unauthenticated and unchanged.
-
-## Zarządzanie głosowaniami (voting manager)
-
-The dashboard is also a small **voting manager** — the role the Google Form
-used to play — with plain HTML forms (no client-side JavaScript). The whole
-flow:
-
-1. **Organizer creates a voting** at `/dashboard`: Tytuł (e.g.
-   "Ćwierćfinał 1"), a list of **Filmy** (full YouTube URLs or bare IDs, one or
-   more per line — the same extraction rules as the app's link builder), and
-   an optional **Deadline**. The server stores it in its `votings` table and
-   gives it an 8-character short code.
-2. **Organizer shares the short link** `https://<server>/v/<code>` (shown in
-   the dashboard's Link column, e.g. `https://vote.example.com/v/aB3xZ9kQ`).
-   The `PUBLIC_BASE_URL` env var fixes the base when the server sits behind a
-   proxy or runs on another port; otherwise the request's scheme+host is
-   used.
-3. **Voters open the short link** — no auth needed. `GET /v/<code>`
-   redirects (303) to the app with everything it needs:
-   `/?v=<videoIds>&api=<base>&c=<code>`. The app shows the voting exactly as
-   before; the frontend remembers `c` and sends it as `"code"` when
-   submitting. Old, hand-built `?v=…` links keep working forever — without a
-   code there is simply no deadline check.
-4. **After the deadline**, submissions for that voting are rejected with
-   `410 {"error":"voting deadline passed"}`. Viewing the link still works;
-   only new submissions stop. Deleting a voting (the **Usuń** button) removes
-   only the short link and metadata — its submissions and the per-key
-   statistics below stay intact.
-
-Env vars: `PUBLIC_BASE_URL` (base for short links, optional — see
-[backend/README.md](../backend/README.md)); the manager lives behind the same
-`DASHBOARD_USER`/`DASHBOARD_PASS` gate as the rest of `/dashboard`.
-
-## Statistics per voting (dashboard)
-
-For every managed voting the dashboard also renders rich, server-side
-statistics (no client-side JavaScript):
+The per-voting panel renders rich, server-side statistics (no client-side
+JavaScript):
 
 - **Top 3** — a podium of the three songs with the highest total points, with
   a YouTube link, artist – title and the points total.
@@ -214,8 +223,7 @@ Two features work directly from the voting page, with no organizer action:
   ```
 
   Wrong or missing credentials get `401` with the challenge
-  `WWW-Authenticate: Basic realm="eurovision-user"`. The page works even
-  when the organizer dashboard (`DASHBOARD_USER`/`DASHBOARD_PASS`) is off.
+  `WWW-Authenticate: Basic realm="eurovision-user"`. The page is always on.
 
 ## IMPORTANT: HTTPS vs. plain-HTTP home servers (mixed content)
 
