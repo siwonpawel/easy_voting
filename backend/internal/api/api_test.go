@@ -7,6 +7,9 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -22,6 +25,9 @@ type memStore struct {
 	items   []store.Submission
 	nextID  int64
 	failErr error
+	// timeFn, when set, overrides the createdAt assigned to the next
+	// submissions (used to test ListVotings ordering).
+	timeFn func(id int64) time.Time
 }
 
 func (m *memStore) CreateSubmission(_ context.Context, votingKey string, payload eurovision.SubmissionPayload) (int64, time.Time, error) {
@@ -33,6 +39,9 @@ func (m *memStore) CreateSubmission(_ context.Context, votingKey string, payload
 	m.nextID++
 	id := m.nextID
 	createdAt := time.Date(2025, 5, 17, 20, 0, int(id), 0, time.UTC)
+	if m.timeFn != nil {
+		createdAt = m.timeFn(id)
+	}
 	m.items = append(m.items, store.Submission{ID: id, VotingKey: votingKey, CreatedAt: createdAt, Payload: payload})
 	return id, createdAt, nil
 }
@@ -46,6 +55,31 @@ func (m *memStore) ListSubmissions(_ context.Context, votingKey string) ([]store
 			out = append(out, it)
 		}
 	}
+	return out, nil
+}
+
+func (m *memStore) ListVotings(_ context.Context) ([]store.VotingSummary, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	counts := map[string]int{}
+	first := map[string]time.Time{}
+	for _, it := range m.items {
+		counts[it.VotingKey]++
+		if t, ok := first[it.VotingKey]; !ok || it.CreatedAt.Before(t) {
+			first[it.VotingKey] = it.CreatedAt
+		}
+	}
+	out := make([]store.VotingSummary, 0, len(counts))
+	for key, n := range counts {
+		out = append(out, store.VotingSummary{VotingKey: key, Submissions: n})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		fi, fj := first[out[i].VotingKey], first[out[j].VotingKey]
+		if !fi.Equal(fj) {
+			return fi.Before(fj)
+		}
+		return out[i].VotingKey < out[j].VotingKey
+	})
 	return out, nil
 }
 
@@ -436,5 +470,205 @@ func TestParseOrigins(t *testing.T) {
 	want := []string{"https://a.example", "http://localhost:3000"}
 	if len(got) != 2 || got[0] != want[0] || got[1] != want[1] {
 		t.Errorf("got %v, want %v", got, want)
+	}
+}
+
+// --- dashboard ---------------------------------------------------------------
+
+func getWithAuth(t *testing.T, ts *httptest.Server, url, user, pass string) (int, string, http.Header) {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodGet, ts.URL+url, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if user != "" || pass != "" {
+		req.SetBasicAuth(user, pass)
+	}
+	return doRequest(t, ts, req)
+}
+
+func TestDashboardDisabled(t *testing.T) {
+	// Neither DASHBOARD_USER nor DASHBOARD_PASS set: /dashboard must be a 404.
+	ts, _ := newTestServer(Config{})
+	defer ts.Close()
+	code, _, _ := get(t, ts, "/dashboard")
+	if code != http.StatusNotFound {
+		t.Errorf("status = %d, want 404", code)
+	}
+
+	// Only one of the two credentials set: still off.
+	ts2, _ := newTestServer(Config{DashboardUser: "admin"})
+	defer ts2.Close()
+	code, _, _ = get(t, ts2, "/dashboard")
+	if code != http.StatusNotFound {
+		t.Errorf("status with only user set = %d, want 404", code)
+	}
+	ts3, _ := newTestServer(Config{DashboardPass: "secret"})
+	defer ts3.Close()
+	code, _, _ = get(t, ts3, "/dashboard")
+	if code != http.StatusNotFound {
+		t.Errorf("status with only pass set = %d, want 404", code)
+	}
+}
+
+func TestDashboardAuth(t *testing.T) {
+	ts, _ := newTestServer(Config{DashboardUser: "admin", DashboardPass: "secret"})
+	defer ts.Close()
+
+	// No credentials -> 401 with the challenge header and a Polish message.
+	code, body, hdr := getWithAuth(t, ts, "/dashboard", "", "")
+	if code != http.StatusUnauthorized {
+		t.Errorf("status = %d, want 401", code)
+	}
+	if got := hdr.Get("WWW-Authenticate"); got != `Basic realm="eurovision"` {
+		t.Errorf("WWW-Authenticate = %q", got)
+	}
+	if !strings.Contains(body, "Wymagana autoryzacja.") {
+		t.Errorf("401 body = %q", body)
+	}
+
+	// Wrong credentials -> 401.
+	code, _, _ = getWithAuth(t, ts, "/dashboard", "admin", "wrong")
+	if code != http.StatusUnauthorized {
+		t.Errorf("wrong password: status = %d, want 401", code)
+	}
+	code, _, _ = getWithAuth(t, ts, "/dashboard", "root", "secret")
+	if code != http.StatusUnauthorized {
+		t.Errorf("wrong user: status = %d, want 401", code)
+	}
+}
+
+func TestDashboardPage(t *testing.T) {
+	ts, st := newTestServer(Config{DashboardUser: "admin", DashboardPass: "secret"})
+	defer ts.Close()
+
+	// Empty database: friendly empty state.
+	code, body, _ := getWithAuth(t, ts, "/dashboard", "admin", "secret")
+	if code != http.StatusOK {
+		t.Fatalf("status = %d", code)
+	}
+	if !strings.Contains(body, "Brak głosów") {
+		t.Errorf("empty state missing: %q", body)
+	}
+
+	// Seed one submission for the standard 3-song voting.
+	postJSON(t, ts, vKeyURL,
+		`{"voter":"Alice","ranked":[{"id":"aaaaaaaaaaa","artist":"A Artist","title":"A Song"},{"id":"bbbbbbbbbbb","artist":"B Artist","title":"B Song"}],"unranked":[{"id":"ccccccccccc","artist":"C Artist","title":"C Song"}]}`)
+
+	code, body, hdr := getWithAuth(t, ts, "/dashboard", "admin", "secret")
+	if code != http.StatusOK {
+		t.Fatalf("status = %d", code)
+	}
+	if got := hdr.Get("Content-Type"); !strings.Contains(got, "text/html") {
+		t.Errorf("Content-Type = %q", got)
+	}
+	for _, want := range []string{
+		"Statystyki głosowania",
+		testKey,            // the voting key
+		"Liczba głosów: 1", // submission count
+		"Alice",            // voter name
+		"Głosujący",
+		"Punkty",
+		"Data",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("page missing %q", want)
+		}
+	}
+	// Points values from the seeded ranking (12 for 1st, 10 for 2nd).
+	if !strings.Contains(body, "12 pkt") || !strings.Contains(body, "10 pkt") {
+		t.Errorf("page missing ranked points entries, body:\n%s", body)
+	}
+
+	// Data is HTML-escaped: a voter named <script> must not appear verbatim.
+	st.mu.Lock()
+	st.items = nil
+	st.nextID = 0
+	st.mu.Unlock()
+	postJSON(t, ts, vKeyURL,
+		`{"voter":"<script>alert(1)</script>","ranked":[{"id":"aaaaaaaaaaa","artist":"<b>A</b>","title":"T"}],"unranked":[]}`)
+	_, body, _ = getWithAuth(t, ts, "/dashboard", "admin", "secret")
+	if strings.Contains(body, "<script>alert(1)</script>") || strings.Contains(body, "<b>A</b>") {
+		t.Errorf("page contains unescaped data: %q", body)
+	}
+}
+
+func TestDashboardWorksAlongsideStaticDir(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte("<html>SPA</html>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ts, _ := newTestServer(Config{
+		StaticDir:     dir,
+		DashboardUser: "admin",
+		DashboardPass: "secret",
+	})
+	defer ts.Close()
+
+	// Dashboard registered with the API routes: wins over the static server.
+	code, _, _ := getWithAuth(t, ts, "/dashboard", "admin", "secret")
+	if code != http.StatusOK {
+		t.Errorf("dashboard status = %d, want 200", code)
+	}
+	// The static SPA still works at /.
+	code, body, _ := get(t, ts, "/")
+	if code != http.StatusOK || !strings.Contains(body, "SPA") {
+		t.Errorf("static / status = %d body = %q", code, body)
+	}
+	// And the API is unchanged and unauthenticated.
+	code, _, _ = get(t, ts, "/healthz")
+	if code != http.StatusOK {
+		t.Errorf("healthz status = %d", code)
+	}
+}
+
+func TestListVotingsOrdering(t *testing.T) {
+	ts, st := newTestServer(Config{})
+	defer ts.Close()
+
+	keyZZZ := "zzzzzzzzzzz"             // first submission earlier...
+	keyAAA := "aaaaaaaaaaa,bbbbbbbbbbb" // ...but sorts first lexicographically
+	postJSON(t, ts, "/api/votings/"+keyZZZ+"/submissions",
+		`{"ranked":[{"id":"zzzzzzzzzzz","artist":"","title":""}],"unranked":[]}`)
+	postJSON(t, ts, "/api/votings/"+keyAAA+"/submissions",
+		`{"ranked":[{"id":"aaaaaaaaaaa","artist":"","title":""}],"unranked":[{"id":"bbbbbbbbbbb","artist":"","title":""}]}`)
+	postJSON(t, ts, "/api/votings/"+keyZZZ+"/submissions",
+		`{"ranked":[{"id":"zzzzzzzzzzz","artist":"","title":""}],"unranked":[]}`)
+
+	votings, err := st.ListVotings(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(votings) != 2 {
+		t.Fatalf("votings = %+v", votings)
+	}
+	if votings[0].VotingKey != keyZZZ || votings[0].Submissions != 2 {
+		t.Errorf("votings[0] = %+v, want %s with 2 submissions", votings[0], keyZZZ)
+	}
+	if votings[1].VotingKey != keyAAA || votings[1].Submissions != 1 {
+		t.Errorf("votings[1] = %+v, want %s with 1 submission", votings[1], keyAAA)
+	}
+
+	// Tie on first-submission time: fall back to voting_key ascending.
+	tieTime := time.Date(2025, 5, 17, 21, 0, 0, 0, time.UTC)
+	st.mu.Lock()
+	st.items = nil
+	st.nextID = 0
+	st.timeFn = func(int64) time.Time { return tieTime }
+	st.mu.Unlock()
+	postJSON(t, ts, "/api/votings/ccccccccccc/submissions",
+		`{"ranked":[{"id":"ccccccccccc","artist":"","title":""}],"unranked":[]}`)
+	postJSON(t, ts, "/api/votings/aaaaaaaaaaa/submissions",
+		`{"ranked":[{"id":"aaaaaaaaaaa","artist":"","title":""}],"unranked":[]}`)
+
+	votings, err = st.ListVotings(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(votings) != 2 {
+		t.Fatalf("tie votings = %+v", votings)
+	}
+	if votings[0].VotingKey != "aaaaaaaaaaa" || votings[1].VotingKey != "ccccccccccc" {
+		t.Errorf("tie order = %v then %v", votings[0].VotingKey, votings[1].VotingKey)
 	}
 }

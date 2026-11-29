@@ -78,6 +78,43 @@ GET {api}/api/votings/{votingKey}/totals
 The exact response shape and any extra endpoints are documented in
 [backend/README.md](../backend/README.md).
 
+## Dashboard
+
+The Go server also serves a **statistics dashboard for the organizer** at:
+
+```
+GET {api}/dashboard
+```
+
+It is a single server-rendered HTML page (dark theme, Polish labels, no
+client-side JavaScript) that shows, for **every voting stored in the
+database** (ordered by the time of its first submission):
+
+- the voting key and the number of submissions ("Liczba głosów: N"),
+- a totals table (songs by points, desc — the same aggregation as the
+  `/totals` endpoint),
+- every submission: date, voter name and the ranked songs with their points.
+
+The page is protected with **HTTP Basic Auth**. It is enabled only when both
+environment variables are set on the server:
+
+| Variable         | Meaning                          |
+|------------------|----------------------------------|
+| `DASHBOARD_USER` | basic-auth username              |
+| `DASHBOARD_PASS` | basic-auth password              |
+
+While either is unset or empty, `/dashboard` returns **404** — the feature is
+simply off. With both set, opening the page without (or with wrong)
+credentials returns **401** ("Wymagana autoryzacja."). Example:
+
+```sh
+curl -u admin:secret http://localhost:8080/dashboard
+```
+
+or just open `http://localhost:8080/dashboard` in a browser and log in with
+those credentials. The dashboard reads everything from the submissions
+table; the voting API itself stays unauthenticated and unchanged.
+
 ## IMPORTANT: HTTPS vs. plain-HTTP home servers (mixed content)
 
 A page served over **HTTPS** (for example from GitHub Pages) **cannot** call a

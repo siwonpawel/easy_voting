@@ -2,6 +2,7 @@
 package api
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -28,19 +29,33 @@ type Config struct {
 	AllowedOrigins []string
 	// StaticDir, when non-empty, is served at / (API routes always win).
 	StaticDir string
+	// DashboardUser and DashboardPass enable the basic-auth statistics
+	// dashboard at /dashboard. When either is empty, the dashboard is
+	// off and /dashboard answers 404.
+	DashboardUser string
+	DashboardPass string
 }
 
 // Server wires the HTTP handlers to a Store.
 type Server struct {
-	store          store.Store
-	allowedOrigins map[string]bool
-	allowAnyOrigin bool
-	staticDir      string
+	store            store.Store
+	allowedOrigins   map[string]bool
+	allowAnyOrigin   bool
+	staticDir        string
+	dashboardUser    string
+	dashboardPass    string
+	dashboardUserSum [sha256.Size]byte
+	dashboardPassSum [sha256.Size]byte
 }
 
 // New creates a Server serving the given store.
 func New(st store.Store, cfg Config) *Server {
-	s := &Server{store: st, staticDir: cfg.StaticDir}
+	s := &Server{
+		store:         st,
+		staticDir:     cfg.StaticDir,
+		dashboardUser: cfg.DashboardUser,
+		dashboardPass: cfg.DashboardPass,
+	}
 	if len(cfg.AllowedOrigins) > 0 {
 		s.allowedOrigins = make(map[string]bool, len(cfg.AllowedOrigins))
 		for _, o := range cfg.AllowedOrigins {
@@ -50,6 +65,8 @@ func New(st store.Store, cfg Config) *Server {
 			s.allowedOrigins[o] = true
 		}
 	}
+	s.dashboardUserSum = sha256.Sum256([]byte(cfg.DashboardUser))
+	s.dashboardPassSum = sha256.Sum256([]byte(cfg.DashboardPass))
 	return s
 }
 
@@ -60,6 +77,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/votings/{votingKey}/submissions", s.handleListSubmissions)
 	mux.HandleFunc("GET /api/votings/{votingKey}/totals", s.handleTotals)
 	mux.HandleFunc("GET /healthz", s.handleHealth)
+	mux.HandleFunc("GET /dashboard", s.handleDashboard) // registered alongside the API routes, so it wins over static
 	if s.staticDir != "" {
 		mux.Handle("/", http.FileServer(http.Dir(s.staticDir)))
 	}

@@ -25,6 +25,16 @@ backend/
 | `DATABASE_URL`   | **yes**  | —       | `postgres://user:pass@host:5432/dbname?sslmode=disable`        |
 | `ALLOWED_ORIGINS`| no       | unset   | Comma-separated full origins or `*`; unset = no CORS headers   |
 | `STATIC_DIR`     | no       | unset   | Serve this directory at `/` (API routes always win)            |
+| `DASHBOARD_USER` | no       | unset   | Basic-auth user for the statistics dashboard at `/dashboard`    |
+| `DASHBOARD_PASS` | no       | unset   | Basic-auth password for the statistics dashboard               |
+
+The **dashboard is off until both** `DASHBOARD_USER` **and** `DASHBOARD_PASS`
+are set: while either is empty, `GET /dashboard` returns a plain 404. With both
+set, the page requires HTTP Basic Auth (wrong or missing credentials → 401):
+
+```sh
+curl -u admin:secret http://localhost:8080/dashboard
+```
 
 On startup the server applies its schema with `CREATE TABLE IF NOT EXISTS`
 (one `submissions` table + an index on `(voting_key, created_at)`) and retries
@@ -42,6 +52,8 @@ the connection for ~30 s, so the app can start before PostgreSQL is up.
 - `GET /api/votings/{votingKey}/totals` — aggregated points per song, points
   desc then id asc; artist/title from the latest submission containing it.
 - `GET /healthz` — `200 ok`.
+- `GET /dashboard` — server-rendered statistics page for the organizer,
+  protected by HTTP Basic Auth; see the env vars above (off → 404).
 
 ## Running locally (Go only)
 
