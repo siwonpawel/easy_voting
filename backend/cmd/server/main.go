@@ -9,6 +9,8 @@ import (
 	"os"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"eurovision-voting/backend/internal/api"
 	"eurovision-voting/backend/internal/store"
 )
@@ -24,13 +26,19 @@ func main() {
 	publicBaseURL := os.Getenv("PUBLIC_BASE_URL")
 
 	ctx := context.Background()
-	// The DB may still be booting on a home server: retry for a while.
-	st, err := store.NewPostgresStore(ctx, dsn, 15, 2*time.Second)
+	pool, err := openPool(ctx, dsn, 15, 2*time.Second)
 	if err != nil {
 		log.Fatalf("database: %v", err)
 	}
-	defer st.Close()
+	defer pool.Close()
 
+	// Apply the embedded golang-migrate files before anything else uses
+	// the schema; the pool above only proves the database is reachable.
+	if err := store.Migrate(dsn); err != nil {
+		log.Fatalf("migrate: %v", err)
+	}
+
+	st := store.New(pool)
 	srv := api.New(st, api.Config{
 		AllowedOrigins: origins,
 		StaticDir:      staticDir,
@@ -52,6 +60,37 @@ func main() {
 	if err := httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		log.Fatalf("server: %v", err)
 	}
+}
+
+// openPool waits for the database to accept connections (home servers may
+// start the app before the DB is up), retrying up to attempts times with
+// the given pause between attempts.
+func openPool(ctx context.Context, dsn string, attempts int, pause time.Duration) (*pgxpool.Pool, error) {
+	if attempts < 1 {
+		attempts = 1
+	}
+	var lastErr error
+	for i := 1; i <= attempts; i++ {
+		pool, err := pgxpool.New(ctx, dsn)
+		if err == nil {
+			err = pool.Ping(ctx)
+			if err == nil {
+				return pool, nil
+			}
+			pool.Close()
+		}
+		lastErr = err
+		if i == attempts {
+			break
+		}
+		log.Printf("database not ready (%v), retrying in %s (attempt %d/%d)", lastErr, pause, i, attempts)
+		select {
+		case <-time.After(pause):
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	return nil, lastErr
 }
 
 func envOr(key, fallback string) string {

@@ -21,6 +21,17 @@ Browser (SPA)  ──HTTP──▶  Go API (backend/)  ──▶  PostgreSQL
   and serves aggregated totals.
 - **PostgreSQL** — stores the submissions.
 
+### Data layer (sqlc + golang-migrate)
+
+The backend's SQL is not hand-written: queries live in
+`backend/db/queries/*.sql` and are compiled by [sqlc](https://sqlc.dev) into
+`backend/internal/db/` (the generated code is committed). Schema changes are
+[golang-migrate](https://github.com/golang-migrate/migrate) files in
+`backend/db/migrations/`, embedded into the binary and applied automatically
+on every startup before anything else runs. See
+[backend/README.md](../backend/README.md) for the table overview and manual
+`migrate` / `sqlc generate` commands.
+
 ## Build & run
 
 See **[backend/README.md](../backend/README.md)** for prerequisites and the
