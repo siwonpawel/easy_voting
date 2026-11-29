@@ -128,3 +128,30 @@ func (s *PostgresStore) ListSubmissions(ctx context.Context, votingKey string) (
 	}
 	return submissions, nil
 }
+
+// ListVotings implements Store.
+func (s *PostgresStore) ListVotings(ctx context.Context) ([]VotingSummary, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT voting_key, COUNT(*)
+		 FROM submissions
+		 GROUP BY voting_key
+		 ORDER BY MIN(created_at), voting_key`,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("query votings: %w", err)
+	}
+	defer rows.Close()
+
+	votings := []VotingSummary{}
+	for rows.Next() {
+		var v VotingSummary
+		if err := rows.Scan(&v.VotingKey, &v.Submissions); err != nil {
+			return nil, fmt.Errorf("scan voting: %w", err)
+		}
+		votings = append(votings, v)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate votings: %w", err)
+	}
+	return votings, nil
+}
