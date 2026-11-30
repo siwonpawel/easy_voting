@@ -32,6 +32,13 @@ on every startup before anything else runs. See
 [backend/README.md](../backend/README.md) for the table overview and manual
 `migrate` / `sqlc generate` commands.
 
+Song records are **canonical and shared across votings**: the `songs` table
+holds one row per known (country, year); a voting's catalog rows link to it
+via `song_id` (songs without a country+year identity keep fallback
+artist/title on the catalog row). The last non-empty organizer decision
+wins, and deleting a voting never deletes its songs — other votings may
+still link to them.
+
 ## Build & run
 
 See **[backend/README.md](../backend/README.md)** for prerequisites and the

@@ -13,12 +13,28 @@ CREATE TABLE votings (
 );
 CREATE UNIQUE INDEX votings_voting_key_key ON votings (voting_key);
 
+-- songs is the canonical song record, shared across votings: one row per
+-- known (country, year). votings link to it via voting_songs.song_id and
+-- never delete it; artist/title reflect the last non-empty organizer
+-- decision.
+CREATE TABLE songs (
+	id BIGSERIAL PRIMARY KEY,
+	country TEXT NOT NULL DEFAULT '',
+	year INT NULL,
+	artist TEXT NOT NULL DEFAULT '',
+	title TEXT NOT NULL DEFAULT '',
+	created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX songs_country_year_key ON songs (country, year) WHERE country <> '' AND year IS NOT NULL;
+
+-- voting_songs is a voting's song catalog. song_id links to the canonical
+-- record when the song carries a country+year identity; artist/title stay
+-- EMPTY for linked rows and serve as the fallback for unlinked ones.
 CREATE TABLE voting_songs (
 	voting_code TEXT NOT NULL REFERENCES votings(code) ON DELETE CASCADE,
 	video_id TEXT NOT NULL,
 	position INT NOT NULL,
-	country TEXT NOT NULL DEFAULT '',
-	year INT NULL,
+	song_id BIGINT REFERENCES songs(id) ON DELETE SET NULL,
 	artist TEXT NOT NULL DEFAULT '',
 	title TEXT NOT NULL DEFAULT '',
 	PRIMARY KEY (voting_code, video_id)

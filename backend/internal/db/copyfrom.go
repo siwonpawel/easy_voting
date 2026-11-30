@@ -32,8 +32,7 @@ func (r iteratorForCreateVotingSongs) Values() ([]interface{}, error) {
 		r.rows[0].VotingCode,
 		r.rows[0].VideoID,
 		r.rows[0].Position,
-		r.rows[0].Country,
-		r.rows[0].Year,
+		r.rows[0].SongID,
 		r.rows[0].Artist,
 		r.rows[0].Title,
 	}, nil
@@ -44,7 +43,7 @@ func (r iteratorForCreateVotingSongs) Err() error {
 }
 
 func (q *Queries) CreateVotingSongs(ctx context.Context, arg []CreateVotingSongsParams) (int64, error) {
-	return q.db.CopyFrom(ctx, []string{"voting_songs"}, []string{"voting_code", "video_id", "position", "country", "year", "artist", "title"}, &iteratorForCreateVotingSongs{rows: arg})
+	return q.db.CopyFrom(ctx, []string{"voting_songs"}, []string{"voting_code", "video_id", "position", "song_id", "artist", "title"}, &iteratorForCreateVotingSongs{rows: arg})
 }
 
 // iteratorForInsertSongVotes implements pgx.CopyFromSource.

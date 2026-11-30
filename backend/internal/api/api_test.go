@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -35,6 +36,25 @@ type fakeUser struct {
 	DisplayName string
 }
 
+// fakeSongRecord mirrors a songs row: the canonical song record, shared
+// across votings by (country, year) identity.
+type fakeSongRecord struct {
+	Country string
+	Year    int
+	Artist  string
+	Title   string
+}
+
+// fakeCatalogSong mirrors a voting_songs row: song_id links to the
+// canonical record (nil = unlinked, fallback artist/title used).
+type fakeCatalogSong struct {
+	VideoID  string
+	Position int
+	SongID   *int64
+	Artist   string
+	Title    string
+}
+
 // memStore is an in-memory fake of store.Store for handler tests.
 type memStore struct {
 	mu      sync.Mutex
@@ -49,10 +69,39 @@ type memStore struct {
 	votingOrder []string
 	// user accounts
 	users map[string]*fakeUser
+	// canonical song records (songs table) and their (country, year) index
+	songs     map[int64]*fakeSongRecord
+	songIndex map[string]int64
+	nextSong  int64
 	// normalized data: song catalog per voting code and song_votes per
 	// submission id (what the postgres store keeps in voting_songs/song_votes)
-	catalogs  map[string][]store.VotingSong
+	catalogs  map[string][]fakeCatalogSong
 	songVotes map[int64][]fakeSongVote
+}
+
+// songIndexKey is the identity of a canonical song record.
+func songIndexKey(country string, year int) string {
+	return country + "\x00" + strconv.Itoa(year)
+}
+
+// resolveCatalogRow renders a voting_songs row the way the postgres joins
+// do: linked rows through their canonical record, unlinked rows through
+// the fallback artist/title. Callers must hold m.mu (or be single
+// threaded with the server quiet, as tests are after their requests).
+func (m *memStore) resolveCatalogRow(s fakeCatalogSong) store.VotingSong {
+	out := store.VotingSong{VideoID: s.VideoID, Position: s.Position}
+	if s.SongID != nil {
+		rec := m.songs[*s.SongID]
+		out.Country = rec.Country
+		y := rec.Year
+		out.Year = &y
+		out.Artist = rec.Artist
+		out.Title = rec.Title
+	} else {
+		out.Artist = s.Artist
+		out.Title = s.Title
+	}
+	return out
 }
 
 func (m *memStore) CreateSubmission(_ context.Context, votingKey, code string, acct *store.Account, payload eurovision.SubmissionPayload) (int64, time.Time, error) {
@@ -108,7 +157,9 @@ func (m *memStore) CreateSubmission(_ context.Context, votingKey, code string, a
 	}
 	m.songVotes[id] = votes
 
-	// Fill empty catalog names from the payload (never overwrite).
+	// Fill empty catalog names from the payload (never overwrite):
+	// unlinked rows via their fallback columns, linked rows through
+	// their canonical record.
 	if attached != "" {
 		catalog := m.catalogs[attached]
 		names := map[string]eurovision.Song{}
@@ -119,7 +170,19 @@ func (m *memStore) CreateSubmission(_ context.Context, votingKey, code string, a
 			names[us.ID] = us
 		}
 		for i, song := range catalog {
-			if n, ok := names[song.VideoID]; ok {
+			n, ok := names[song.VideoID]
+			if !ok {
+				continue
+			}
+			if song.SongID != nil {
+				rec := m.songs[*song.SongID]
+				if rec.Artist == "" {
+					rec.Artist = n.Artist
+				}
+				if rec.Title == "" {
+					rec.Title = n.Title
+				}
+			} else {
 				if song.Artist == "" {
 					song.Artist = n.Artist
 				}
@@ -206,18 +269,40 @@ func (m *memStore) CreateVotingWithSongs(_ context.Context, title string, songs 
 		}
 	}
 	ids := make([]string, 0, len(songs))
-	catalog := make([]store.VotingSong, 0, len(songs))
+	catalog := make([]fakeCatalogSong, 0, len(songs))
 	for i, song := range songs {
 		ids = append(ids, song.VideoID)
-		var year *int
-		if song.Year != 0 {
-			y := song.Year
-			year = &y
+		row := fakeCatalogSong{VideoID: song.VideoID, Position: i + 1}
+		// Canonical record for songs carrying a (country, year)
+		// identity: upsert shared across votings, non-empty review
+		// values win; linked rows keep empty fallback columns.
+		if song.Country != "" && song.Year != 0 {
+			key := songIndexKey(song.Country, song.Year)
+			var id int64
+			if existing, ok := m.songIndex[key]; ok {
+				id = existing
+				rec := m.songs[id]
+				if song.Artist != "" {
+					rec.Artist = song.Artist
+				}
+				if song.Title != "" {
+					rec.Title = song.Title
+				}
+			} else {
+				m.nextSong++
+				id = m.nextSong
+				m.songIndex[key] = id
+				m.songs[id] = &fakeSongRecord{
+					Country: song.Country, Year: song.Year,
+					Artist: song.Artist, Title: song.Title,
+				}
+			}
+			row.SongID = &id
+		} else {
+			row.Artist = song.Artist
+			row.Title = song.Title
 		}
-		catalog = append(catalog, store.VotingSong{
-			VideoID: song.VideoID, Position: i + 1,
-			Country: song.Country, Year: year, Artist: song.Artist, Title: song.Title,
-		})
+		catalog = append(catalog, row)
 	}
 	videoIDs := strings.Join(ids, ",")
 	v := store.Voting{
@@ -330,7 +415,11 @@ func (m *memStore) ListUserSubmissions(_ context.Context, username string) ([]st
 func (m *memStore) ListSongs(_ context.Context, code string) ([]store.VotingSong, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return append([]store.VotingSong{}, m.catalogs[code]...), nil
+	out := make([]store.VotingSong, 0, len(m.catalogs[code]))
+	for _, r := range m.catalogs[code] {
+		out = append(out, m.resolveCatalogRow(r))
+	}
+	return out, nil
 }
 
 func (m *memStore) SongCatalogByKey(_ context.Context, votingKey string) ([]store.VotingSong, error) {
@@ -338,7 +427,11 @@ func (m *memStore) SongCatalogByKey(_ context.Context, votingKey string) ([]stor
 	defer m.mu.Unlock()
 	for _, v := range m.votings {
 		if v.VotingKey == votingKey {
-			return append([]store.VotingSong{}, m.catalogs[v.Code]...), nil
+			out := make([]store.VotingSong, 0, len(m.catalogs[v.Code]))
+			for _, r := range m.catalogs[v.Code] {
+				out = append(out, m.resolveCatalogRow(r))
+			}
+			return out, nil
 		}
 	}
 	return []store.VotingSong{}, nil
@@ -406,11 +499,12 @@ func (m *memStore) VotingStats(_ context.Context, code string) ([]store.SongStat
 	}
 
 	names := map[string]store.VotingSong{}
-	for _, song := range m.catalogs[code] {
+	for _, row := range m.catalogs[code] {
+		song := m.resolveCatalogRow(row)
 		names[song.VideoID] = song
 	}
 	stats := make([]store.SongStats, 0, len(m.catalogs[code]))
-	for _, song := range m.catalogs[code] {
+	for _, song := range names {
 		s := acc[song.VideoID]
 		st := store.SongStats{
 			VideoID:       song.VideoID,
@@ -475,7 +569,9 @@ func newTestServer(cfg Config) (*httptest.Server, *memStore) {
 	st := &memStore{
 		votings:   map[string]store.Voting{},
 		users:     map[string]*fakeUser{},
-		catalogs:  map[string][]store.VotingSong{},
+		songs:     map[int64]*fakeSongRecord{},
+		songIndex: map[string]int64{},
+		catalogs:  map[string][]fakeCatalogSong{},
 		songVotes: map[int64][]fakeSongVote{},
 	}
 	if cfg.OEmbedBaseURL == "" {

@@ -33,6 +33,11 @@ const maxSongFieldLength = 300
 // maxWizardCountryLength is the cap for the country input.
 const maxWizardCountryLength = 80
 
+// countryYearKey identifies a canonical song record within one paste.
+func countryYearKey(country, year string) string {
+	return country + "|" + year
+}
+
 // wizardForm is the state of the create-voting wizard's fields.
 type wizardForm struct {
 	Title    string
@@ -240,6 +245,7 @@ func (s *Server) handleCreatePreview(w http.ResponseWriter, r *http.Request) {
 
 	data := wizardData{Form: form, Rows: []wizardRow{}, Dropped: []wizardDropped{}}
 	seen := map[string]bool{}
+	seenCountryYear := map[string]bool{}
 	for i, rawLine := range strings.Split(form.Videos, "\n") {
 		line := strings.TrimSpace(rawLine)
 		if line == "" {
@@ -261,6 +267,18 @@ func (s *Server) handleCreatePreview(w http.ResponseWriter, r *http.Request) {
 		}
 		for _, warn := range parsed.Warnings {
 			row.Warnings = append(row.Warnings, fmt.Sprintf("wiersz %d: %s", i+1, warn))
+		}
+		// One song per (country, year) per voting: warn at preview, the
+		// persist step rejects the paste outright if still duplicated.
+		if row.Country != "" && row.Year != "" {
+			key := countryYearKey(row.Country, row.Year)
+			if seenCountryYear[key] {
+				row.Warnings = append(row.Warnings,
+					fmt.Sprintf("drugi utwór z krajem %s (%s) — jeden kraj może wystąpić tylko raz",
+						row.Country, row.Year))
+			} else {
+				seenCountryYear[key] = true
+			}
 		}
 		data.Rows = append(data.Rows, row)
 	}
@@ -373,6 +391,7 @@ func (s *Server) handleCreatePersist(w http.ResponseWriter, r *http.Request) {
 	}
 	songs := make([]store.NewSong, 0, count)
 	seen := map[string]bool{}
+	seenCountryYear := map[string]bool{}
 	for i := 0; i < count; i++ {
 		prefix := "song_" + strconv.Itoa(i) + "_"
 		id := strings.TrimSpace(r.PostFormValue(prefix + "id"))
@@ -391,9 +410,20 @@ func (s *Server) handleCreatePersist(w http.ResponseWriter, r *http.Request) {
 				year = y
 			}
 		}
+		country := truncateField(r.PostFormValue(prefix+"country"), maxWizardCountryLength)
+		// One song per (country, year) per voting.
+		if country != "" && year != 0 {
+			key := countryYearKey(country, strconv.Itoa(year))
+			if seenCountryYear[key] {
+				s.renderWizardStep2(w, r, http.StatusBadRequest, form,
+					fmt.Sprintf("Duplikat kraju i roku: %s (%d) — w jednym głosowaniu może być tylko jeden utwór na kraj i rok.", country, year))
+				return
+			}
+			seenCountryYear[key] = true
+		}
 		songs = append(songs, store.NewSong{
 			VideoID: id,
-			Country: truncateField(r.PostFormValue(prefix+"country"), 80),
+			Country: country,
 			Year:    year,
 			Artist:  truncateField(r.PostFormValue(prefix+"artist"), 300),
 			Title:   truncateField(r.PostFormValue(prefix+"title"), 300),
