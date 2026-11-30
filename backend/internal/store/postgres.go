@@ -197,7 +197,9 @@ func (s *PostgresStore) CreateSubmission(ctx context.Context, votingKey, code st
 	}
 
 	// Fill empty catalog names (and register songs missing from the
-	// catalog, defensively) without overwriting anything non-empty.
+	// catalog, defensively) without overwriting anything non-empty:
+	// unlinked rows via their fallback columns, linked rows through
+	// their canonical songs record.
 	if votingCode != nil {
 		songs := make([]eurovision.Song, 0, len(payload.Ranked)+len(payload.Unranked))
 		for _, rs := range payload.Ranked {
@@ -213,6 +215,14 @@ func (s *PostgresStore) CreateSubmission(ctx context.Context, votingKey, code st
 				Title:      song.Title,
 			}); err != nil {
 				return 0, time.Time{}, fmt.Errorf("upsert song names: %w", err)
+			}
+			if err := q.FillCanonicalSongNames(ctx, db.FillCanonicalSongNamesParams{
+				Artist:     song.Artist,
+				Title:      song.Title,
+				VotingCode: *votingCode,
+				VideoID:    song.ID,
+			}); err != nil {
+				return 0, time.Time{}, fmt.Errorf("fill canonical song names: %w", err)
 			}
 		}
 	}
@@ -336,18 +346,39 @@ func (s *PostgresStore) CreateVotingWithSongs(ctx context.Context, title string,
 			return Voting{}, fmt.Errorf("insert voting: %w", err)
 		}
 
-		// Song catalog: position is the creation order, 1..N, with the
-		// normalized records from the parsed lines.
+		// Canonical song records: rows carrying a (country, year)
+		// identity are upserted into songs (shared across votings, the
+		// last non-empty organizer decision wins) and linked via
+		// song_id; their fallback artist/title columns stay empty.
+		// Rows without an identity keep their fallback artist/title.
 		rows := make([]db.CreateVotingSongsParams, len(songs))
 		for i, song := range songs {
+			var (
+				songID    *int64
+				artist    = song.Artist
+				songTitle = song.Title
+			)
+			if song.Country != "" && song.Year != 0 {
+				year := int32(song.Year)
+				id, err := q.UpsertSongRecord(ctx, db.UpsertSongRecordParams{
+					Country: song.Country,
+					Year:    &year,
+					Artist:  song.Artist,
+					Title:   song.Title,
+				})
+				if err != nil {
+					return Voting{}, fmt.Errorf("upsert song record: %w", err)
+				}
+				songID = &id
+				artist, songTitle = "", ""
+			}
 			rows[i] = db.CreateVotingSongsParams{
 				VotingCode: code,
 				VideoID:    song.VideoID,
 				Position:   int32(i + 1),
-				Country:    song.Country,
-				Year:       toYear(song.Year),
-				Artist:     song.Artist,
-				Title:      song.Title,
+				SongID:     songID,
+				Artist:     artist,
+				Title:      songTitle,
 			}
 		}
 		if _, err := q.CreateVotingSongs(ctx, rows); err != nil {
@@ -548,13 +579,4 @@ func toTimestamptz(t *time.Time) pgtype.Timestamptz {
 		return pgtype.Timestamptz{}
 	}
 	return pgtype.Timestamptz{Time: *t, Valid: true}
-}
-
-// toYear converts a NewSong year (0 = unknown) into a nullable int32.
-func toYear(year int) *int32 {
-	if year == 0 {
-		return nil
-	}
-	y := int32(year)
-	return &y
 }

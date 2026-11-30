@@ -13,17 +13,21 @@ type CreateVotingSongsParams struct {
 	VotingCode string
 	VideoID    string
 	Position   int32
-	Country    string
-	Year       *int32
+	SongID     *int64
 	Artist     string
 	Title      string
 }
 
 const listVotingSongs = `-- name: ListVotingSongs :many
-SELECT video_id, position, country, year, artist, title
-FROM voting_songs
-WHERE voting_code = $1
-ORDER BY position, video_id
+SELECT vs.video_id, vs.position,
+       COALESCE(s.country, '') AS country,
+       s.year,
+       COALESCE(s.artist, vs.artist) AS artist,
+       COALESCE(s.title, vs.title) AS title
+FROM voting_songs vs
+LEFT JOIN songs s ON s.id = vs.song_id
+WHERE vs.voting_code = $1
+ORDER BY vs.position, vs.video_id
 `
 
 type ListVotingSongsRow struct {
@@ -63,9 +67,14 @@ func (q *Queries) ListVotingSongs(ctx context.Context, votingCode string) ([]Lis
 }
 
 const songCatalogByKey = `-- name: SongCatalogByKey :many
-SELECT vs.video_id, vs.position, vs.country, vs.year, vs.artist, vs.title
+SELECT vs.video_id, vs.position,
+       COALESCE(s.country, '') AS country,
+       s.year,
+       COALESCE(s.artist, vs.artist) AS artist,
+       COALESCE(s.title, vs.title) AS title
 FROM voting_songs vs
 JOIN votings v ON v.code = vs.voting_code
+LEFT JOIN songs s ON s.id = vs.song_id
 WHERE v.voting_key = $1
 ORDER BY vs.position, vs.video_id
 `
@@ -107,32 +116,30 @@ func (q *Queries) SongCatalogByKey(ctx context.Context, votingKey string) ([]Son
 }
 
 const upsertSongNames = `-- name: UpsertSongNames :exec
-INSERT INTO voting_songs (voting_code, video_id, position, country, year, artist, title)
-VALUES ($1, $2, $3, $4, $5, $6, $7)
+INSERT INTO voting_songs (voting_code, video_id, position, artist, title)
+VALUES ($1, $2, $3, $4, $5)
 ON CONFLICT (voting_code, video_id) DO UPDATE SET
-  artist = CASE WHEN voting_songs.artist = '' THEN EXCLUDED.artist ELSE voting_songs.artist END,
-  title  = CASE WHEN voting_songs.title  = '' THEN EXCLUDED.title  ELSE voting_songs.title  END
+  artist = CASE WHEN voting_songs.artist = '' AND voting_songs.song_id IS NULL THEN EXCLUDED.artist ELSE voting_songs.artist END,
+  title  = CASE WHEN voting_songs.title  = '' AND voting_songs.song_id IS NULL THEN EXCLUDED.title  ELSE voting_songs.title  END
 `
 
 type UpsertSongNamesParams struct {
 	VotingCode string
 	VideoID    string
 	Position   int32
-	Country    string
-	Year       *int32
 	Artist     string
 	Title      string
 }
 
-// Fill empty catalog names (and register songs missing from the catalog,
-// defensively) without overwriting anything non-empty.
+// Fill empty fallback names of UNLINKED catalog rows (and register songs
+// missing from the catalog, defensively) without overwriting anything.
+// Linked rows keep their fallback columns empty; their canonical record
+// is filled by FillCanonicalSongNames instead.
 func (q *Queries) UpsertSongNames(ctx context.Context, arg UpsertSongNamesParams) error {
 	_, err := q.db.Exec(ctx, upsertSongNames,
 		arg.VotingCode,
 		arg.VideoID,
 		arg.Position,
-		arg.Country,
-		arg.Year,
 		arg.Artist,
 		arg.Title,
 	)

@@ -162,10 +162,9 @@ func TestPostWritesSongVoteRows(t *testing.T) {
 	}
 
 	// The catalog names were filled from the payload (first submission wins).
-	catalog := st.catalogs[code]
 	byID := map[string]store.VotingSong{}
-	for _, s := range catalog {
-		byID[s.VideoID] = s
+	for _, r := range st.catalogs[code] {
+		byID[r.VideoID] = st.resolveCatalogRow(r)
 	}
 	if s := byID[idA]; s.Artist != "AA" || s.Title != "TA" {
 		t.Errorf("catalog name for A = %+v, want AA/TA", s)

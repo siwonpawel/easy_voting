@@ -1,10 +1,10 @@
 -- name: VotingStats :many
 SELECT
 	vs.video_id,
-	COALESCE(vs.country, ''),
-	vs.year,
-	COALESCE(vs.artist, ''),
-	COALESCE(vs.title, ''),
+	COALESCE(s.country, ''),
+	s.year,
+	COALESCE(s.artist, vs.artist),
+	COALESCE(s.title, vs.title),
 	COALESCE(ag.total_points, 0),
 	COALESCE(ag.times_ranked, 0),
 	COALESCE(ag.times_unranked, 0),
@@ -22,6 +22,7 @@ SELECT
 	COALESCE(ag.p4, 0), COALESCE(ag.p3, 0), COALESCE(ag.p2, 0),
 	COALESCE(ag.p1, 0), COALESCE(ag.p0, 0)
 FROM voting_songs vs
+LEFT JOIN songs s ON s.id = vs.song_id
 LEFT JOIN (
 	SELECT sv.video_id,
 		SUM(sv.points) AS total_points,

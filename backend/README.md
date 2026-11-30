@@ -244,11 +244,19 @@ matching `.down.sql` drops everything in reverse dependency order.
 
 | Table          | Purpose |
 |----------------|---------|
+| `songs`        | **Canonical song record, shared across votings**: one row per known `(country, year)` (partial unique index). Artist/title reflect the last non-empty organizer decision — creating another voting with the same country+year links to this row and updates it. Never deleted with a voting. |
 | `submissions`  | One row per submitted ranking: `voting_key`, `voter`, the full `payload` JSONB (kept for audit), `voting_code` (NULL for legacy/codeless submissions, `ON DELETE SET NULL`), `user_id` (NULL = anonymous, `ON DELETE SET NULL`). |
 | `votings`      | Managed votings created through the wizard: short `code`, `title`, ordered `video_ids`, canonical `voting_key` (unique), the stats-panel `pin_hash` (bcrypt; `''` = panel disabled for that voting), optional `deadline`. |
-| `voting_songs` | A voting's song catalog: one row per `(voting_code, video_id)` with creation `position` (1..N), the normalized record (`country`, `year`, `artist`, `title` — the latter two filled opportunistically from the first payload that carries them), `ON DELETE CASCADE`. |
+| `voting_songs` | A voting's song catalog: one row per `(voting_code, video_id)` with creation `position` (1..N). `song_id` links to the canonical `songs` record when the song has a country+year identity (its own artist/title stay empty — display goes through `songs`); otherwise artist/title are the fallback, filled opportunistically from the first payload that carries them. `ON DELETE CASCADE` from the voting, `ON DELETE SET NULL` from the song. |
 | `song_votes`   | Normalized votes: one row per `(submission_id, video_id)` — `position` (NULL = unranked) and `points` (`ON DELETE CASCADE`). |
 | `users`        | Personal accounts: `username` (3–64 chars, `[A-Za-z0-9._-]`, case-sensitive, PK), `pin_hash` (bcrypt, cost 10 — the 4–8 digit PIN is never stored in plaintext), `display_name`, `created_at`. Created automatically on a voter's first submission with `"username"`+`"pin"`. |
+
+Song link semantics: on voting creation every review row with both country
+and year is upserted into `songs` (non-empty artist/title from the review
+step win, empty ones leave the stored record untouched) and linked via
+`song_id`; one song per `(country, year)` per voting (duplicates in one
+paste are rejected). Deleting a voting removes only its `voting_songs`
+rows — the canonical records survive for other votings.
 
 The write path (`POST .../submissions`) inserts the submission payload and
 its `song_votes` rows in one transaction, attaching `voting_code` when the

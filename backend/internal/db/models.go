@@ -8,6 +8,15 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+type Song struct {
+	ID        int64
+	Country   string
+	Year      *int32
+	Artist    string
+	Title     string
+	CreatedAt pgtype.Timestamptz
+}
+
 type SongVote struct {
 	SubmissionID int64
 	VideoID      string
@@ -46,8 +55,7 @@ type VotingSong struct {
 	VotingCode string
 	VideoID    string
 	Position   int32
-	Country    string
-	Year       *int32
+	SongID     *int64
 	Artist     string
 	Title      string
 }
