@@ -303,6 +303,7 @@ func TestStatsPanelRenders(t *testing.T) {
 		"Półfinał 1",
 		"Liczba głosów: 1",
 		"Top 3",
+		"Wyniki",
 		"Statystyki utworów",
 		"Rozkład punktów",
 		"Głosy",

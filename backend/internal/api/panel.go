@@ -3,6 +3,7 @@ package api
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"html/template"
 	"io"
 	"net/http"
@@ -62,11 +63,30 @@ const panelStyle = `
   .podium-place { font-size: .8rem; font-weight: 700; color: #ffd76e; letter-spacing: .04em; }
   .podium-pts { font-size: 1.4rem; font-weight: 700; color: #ffd76e; margin-top: .2rem; }
   .podium-song { margin-top: .2rem; }
-  .barwrap { position: relative; min-width: 3.2rem; }
-  .bar { position: absolute; inset: 0 auto 0 0; background: #37375a; border-radius: .2rem; }
-  .barlabel { position: relative; display: block; text-align: right; }
   tr.top3 td { background: #2b2b45; }
   .nowrap { white-space: nowrap; }
+  .chart { margin: .5rem 0 1rem; }
+  .crow { display: grid; grid-template-columns: 2.2rem 1fr 4.6rem; gap: .6rem; align-items: center;
+          padding: .4rem .2rem; border-bottom: 1px solid #26263a; }
+  .crow:last-child { border-bottom: none; }
+  .cplace { font-weight: 700; color: #a6a6c3; text-align: right; }
+  .crow.top .cplace { color: #ffd76e; }
+  .cpts { font-weight: 700; color: #ffd76e; text-align: right; }
+  .cbarwrap { background: #232335; border-radius: .25rem; height: .8rem; overflow: hidden; margin: .18rem 0; }
+  .cbar { height: 100%; background: #5a5a8c; border-radius: .25rem .15rem .15rem .25rem; }
+  .crow.top .cbar { background: linear-gradient(90deg, #8a6d1f, #ffd76e); }
+  .cmeta { color: #a6a6c3; font-size: .8rem; }
+  table.heat th, table.heat td { text-align: center; }
+  table.heat td.heat { font-weight: 600; border-color: #26263a; }
+  table.heat td.zero { color: #4c4c6a; font-weight: 400; }
+  table.heat td.h1 { background: rgba(255,215,110,.2); }
+  table.heat td.h2 { background: rgba(255,215,110,.33); }
+  table.heat td.h3 { background: rgba(255,215,110,.46); }
+  table.heat td.h4 { background: rgba(255,215,110,.6); }
+  table.heat td.h5 { background: rgba(255,215,110,.75); }
+  details.fold { margin: .6rem 0 1rem; }
+  details.fold summary { cursor: pointer; color: #c3c3dd; padding: .3rem 0; }
+  details.fold[open] summary { border-bottom: 1px dashed #2c2c44; margin-bottom: .6rem; }
 `
 
 // panelTemplate renders one voting's statistics panel. All dynamic values
@@ -97,38 +117,23 @@ var panelTemplate = template.Must(template.New("panel").Parse(`<!DOCTYPE html>
     {{end}}
   </div>
 
-  <h3>Statystyki utworów</h3>
-  <table>
-    <thead>
-      <tr><th>#</th><th>ID utworu</th><th>Utwór</th>
-        <th class="num">Suma</th><th class="num">Śr. (wszyscy)</th><th class="num">Śr. (oceniający)</th>
-        <th class="num">Max</th><th class="num">Min</th>
-        <th class="num">W rankingu</th><th class="num">Poza rankingiem</th><th class="num">Miejsca 1.</th>
-        <th class="num">Śr. pozycja</th><th class="num">Najlepsza poz.</th></tr>
-    </thead>
-    <tbody>
-      {{range .Stats}}
-      <tr {{if .Top3}}class="top3"{{end}}>
-        <td class="num">{{.Place}}</td>
-        <td class="nowrap"><a href="https://youtu.be/{{.VideoID}}"><code>{{.VideoID}}</code></a></td>
-        <td>{{.Label}}</td>
-        <td class="num pts">{{.TotalPoints}}</td>
-        <td class="num">{{.AvgAll}}</td>
-        <td class="num">{{.AvgRanked}}</td>
-        <td class="num">{{.Max}}</td>
-        <td class="num">{{.Min}}</td>
-        <td class="num">{{.TimesRanked}}</td>
-        <td class="num">{{.TimesUnranked}}</td>
-        <td class="num">{{.FirstPlaces}}</td>
-        <td class="num">{{.AvgPos}}</td>
-        <td class="num">{{.BestPos}}</td>
-      </tr>
-      {{end}}
-    </tbody>
-  </table>
+  <h3>Wyniki</h3>
+  <div class="chart">
+    {{range .Stats}}
+    <div class="crow{{if .Top3}} top{{end}}">
+      <div class="cplace">{{.Place}}.</div>
+      <div>
+        <div><a href="https://youtu.be/{{.VideoID}}">{{.Label}}</a></div>
+        <div class="cbarwrap"><div class="cbar" style="width: {{.Pct}}%"></div></div>
+        <div class="cmeta">{{.Meta}}</div>
+      </div>
+      <div class="cpts">{{.TotalPoints}} pkt</div>
+    </div>
+    {{end}}
+  </div>
 
   <h3>Rozkład punktów</h3>
-  <table>
+  <table class="heat">
     <thead>
       <tr><th>Utwór</th>
         {{range .DistHeader}}<th class="num">{{.}}</th>{{end}}
@@ -137,14 +142,46 @@ var panelTemplate = template.Must(template.New("panel").Parse(`<!DOCTYPE html>
     <tbody>
       {{range .DistRows}}
       <tr {{if .Top3}}class="top3"{{end}}>
-        <td><a href="https://youtu.be/{{.VideoID}}">{{.Label}}</a> <code>{{.VideoID}}</code></td>
+        <td class="nowrap"><a href="https://youtu.be/{{.VideoID}}">{{.Label}}</a></td>
         {{range .Cells}}
-        <td class="num"><span class="barwrap"><span class="bar" style="width: {{.Pct}}%"></span><span class="barlabel">{{.Count}}</span></span></td>
+        <td class="heat{{if .Level}} h{{.Level}}{{else}} zero{{end}}">{{if .Level}}{{.Count}}{{else}}·{{end}}</td>
         {{end}}
       </tr>
       {{end}}
     </tbody>
   </table>
+
+  <details class="fold">
+    <summary>Statystyki utworów — pełna tabela</summary>
+    <table>
+      <thead>
+        <tr><th>#</th><th>ID utworu</th><th>Utwór</th>
+          <th class="num">Suma</th><th class="num">Śr. (wszyscy)</th><th class="num">Śr. (oceniający)</th>
+          <th class="num">Max</th><th class="num">Min</th>
+          <th class="num">W rankingu</th><th class="num">Poza rankingiem</th><th class="num">Miejsca 1.</th>
+          <th class="num">Śr. pozycja</th><th class="num">Najlepsza poz.</th></tr>
+      </thead>
+      <tbody>
+        {{range .Stats}}
+        <tr {{if .Top3}}class="top3"{{end}}>
+          <td class="num">{{.Place}}</td>
+          <td class="nowrap"><a href="https://youtu.be/{{.VideoID}}"><code>{{.VideoID}}</code></a></td>
+          <td>{{.Label}}</td>
+          <td class="num pts">{{.TotalPoints}}</td>
+          <td class="num">{{.AvgAll}}</td>
+          <td class="num">{{.AvgRanked}}</td>
+          <td class="num">{{.Max}}</td>
+          <td class="num">{{.Min}}</td>
+          <td class="num">{{.TimesRanked}}</td>
+          <td class="num">{{.TimesUnranked}}</td>
+          <td class="num">{{.FirstPlaces}}</td>
+          <td class="num">{{.AvgPos}}</td>
+          <td class="num">{{.BestPos}}</td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </details>
 
   <h3>Głosy</h3>
   {{range .Submissions}}
@@ -222,6 +259,8 @@ type panelStatsRow struct {
 	VideoID       string
 	Label         string
 	TotalPoints   int
+	Pct           int
+	Meta          string
 	AvgAll        string
 	AvgRanked     string
 	Max           string
@@ -236,7 +275,7 @@ type panelStatsRow struct {
 
 type panelDistCell struct {
 	Count int
-	Pct   int
+	Level int // heat intensity 1..5, 0 = no votes
 }
 
 type panelDistRow struct {
@@ -375,6 +414,12 @@ func (s *Server) buildPanel(r *http.Request, v store.Voting) (panelData, error) 
 	data.HasVotes = votes > 0
 
 	if len(stats) > 0 {
+		maxPoints := 0
+		for _, st := range stats {
+			if st.TotalPoints > maxPoints {
+				maxPoints = st.TotalPoints
+			}
+		}
 		var colMax [11]int
 		for _, st := range stats {
 			for i, c := range st.Distribution {
@@ -385,11 +430,17 @@ func (s *Server) buildPanel(r *http.Request, v store.Voting) (panelData, error) 
 		}
 		for i, st := range stats {
 			label := eurovision.FormatSongLabel(st.Country, nullYear(st.Year), st.Artist, st.Title, st.VideoID)
+			pct := 0
+			if maxPoints > 0 {
+				pct = st.TotalPoints * 100 / maxPoints
+			}
 			data.Stats = append(data.Stats, panelStatsRow{
 				Place:         i + 1,
 				VideoID:       st.VideoID,
 				Label:         label,
 				TotalPoints:   st.TotalPoints,
+				Pct:           pct,
+				Meta:          statsMeta(st, votes),
 				AvgAll:        formatFloat(st.AvgPointsAll),
 				AvgRanked:     formatFloat(st.AvgPointsRanked),
 				Max:           formatNullInt(st.MaxPoints),
@@ -408,11 +459,16 @@ func (s *Server) buildPanel(r *http.Request, v store.Voting) (panelData, error) 
 			}
 			cells := make([]panelDistCell, len(st.Distribution))
 			for j, c := range st.Distribution {
-				pct := 0
-				if colMax[j] > 0 {
-					pct = c * 100 / colMax[j]
+				cells[j] = panelDistCell{Count: c}
+				if c > 0 && colMax[j] > 0 {
+					// Column-relative intensity in 5 steps: hottest = most
+					// votes for that point value across all songs.
+					level := c * 5 / colMax[j]
+					if level < 1 {
+						level = 1
+					}
+					cells[j].Level = level
 				}
-				cells[j] = panelDistCell{Count: c, Pct: pct}
 			}
 			data.DistRows = append(data.DistRows, panelDistRow{VideoID: st.VideoID, Label: label, Top3: i < 3, Cells: cells})
 		}
@@ -443,6 +499,24 @@ func (s *Server) buildPanel(r *http.Request, v store.Voting) (panelData, error) 
 		data.Submissions = nil
 	}
 	return data, nil
+}
+
+// statsMeta renders the compact per-song line under the ranking bar:
+// average points among ranked voters, first places, ranked/total ratio and
+// the best position reached.
+func statsMeta(st store.SongStats, votes int) string {
+	parts := []string{}
+	if st.AvgPointsRanked > 0 {
+		parts = append(parts, "śr. "+formatFloat(st.AvgPointsRanked)+" pkt")
+	}
+	if st.FirstPlaces > 0 {
+		parts = append(parts, fmt.Sprintf("%d× 1. miejsce", st.FirstPlaces))
+	}
+	parts = append(parts, fmt.Sprintf("w rankingu %d/%d", st.TimesRanked, votes))
+	if st.BestPosition.Valid {
+		parts = append(parts, fmt.Sprintf("najlepsza poz. %d", int(st.BestPosition.Int64)))
+	}
+	return strings.Join(parts, " · ")
 }
 
 // --- shared helpers (previously on the admin dashboard) ------------------------
