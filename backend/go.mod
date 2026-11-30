@@ -1,4 +1,4 @@
-module eurovision-voting/backend
+module easy-voting/backend
 
 go 1.27
 

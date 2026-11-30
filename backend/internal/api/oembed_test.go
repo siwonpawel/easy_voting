@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"eurovision-voting/backend/internal/eurovision"
+	"easy-voting/backend/internal/voting"
 )
 
 // newOEmbedMock returns an oEmbed endpoint that reports
@@ -176,7 +176,7 @@ func TestOEmbedClientTimeout(t *testing.T) {
 	t.Cleanup(mock.Close)                // runs last (LIFO)
 	t.Cleanup(func() { close(release) }) // runs first
 
-	client := eurovision.NewOEmbedClient(mock.URL)
+	client := voting.NewOEmbedClient(mock.URL)
 	client.Timeout = 50 * time.Millisecond
 
 	start := time.Now()
@@ -203,8 +203,8 @@ func newOEmbedFixedMock(t *testing.T, author, title string) *httptest.Server {
 
 func TestPreviewPrefillsFromOEmbedTitleShape(t *testing.T) {
 	mock := newOEmbedFixedMock(t,
-		"Eurovision Song Contest",
-		"Aram MP3 - Not Alone (Armenia) 2014 Eurovision Song Contest")
+		"Song Contest",
+		"Aram MP3 - Not Alone (Armenia) 2014 Song Contest")
 	ts, _ := newTestServer(Config{OEmbedBaseURL: mock.URL})
 	defer ts.Close()
 
@@ -251,8 +251,8 @@ func TestPreviewPrefillKeepsParsedCountryYear(t *testing.T) {
 	// A line whose country/year/title were parsed (artist missing): oEmbed
 	// fills only the artist; the parsed country/year/title must survive.
 	mock := newOEmbedFixedMock(t,
-		"Eurovision Song Contest",
-		"Someone Else - Other Song (Serbia) 2015 Eurovision")
+		"Song Contest",
+		"Someone Else - Other Song (Serbia) 2015 Contest")
 	ts, _ := newTestServer(Config{OEmbedBaseURL: mock.URL})
 	defer ts.Close()
 

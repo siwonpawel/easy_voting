@@ -56,7 +56,7 @@ test('formatResults renders numbered points and YouTube links', () => {
   assert.equal(
     text,
     [
-      'Moje wyniki głosowania na Eurowizję',
+      'Moje wyniki głosowania',
       `1. 12 pkt — Artist A – Song A (https://youtu.be/${A})`,
       `2. 10 pkt — Artist B – Song B (https://youtu.be/${B})`,
     ].join('\n'),
@@ -71,7 +71,7 @@ test('formatResults appends unranked songs with 0 pts', () => {
   assert.equal(
     text,
     [
-      'Moje wyniki głosowania na Eurowizję',
+      'Moje wyniki głosowania',
       `1. 12 pkt — Artist A – Song A (https://youtu.be/${A})`,
       '',
       'Nierankingowane',
@@ -82,5 +82,5 @@ test('formatResults appends unranked songs with 0 pts', () => {
 
 test('formatResults handles an empty ranking', () => {
   const text = formatResults([], [{ id: A, artist: 'Artist A', title: 'Song A' }]);
-  assert.equal(text, ['Moje wyniki głosowania na Eurowizję', '', 'Nierankingowane', `- 0 pkt — Artist A – Song A (https://youtu.be/${A})`].join('\n'));
+  assert.equal(text, ['Moje wyniki głosowania', '', 'Nierankingowane', `- 0 pkt — Artist A – Song A (https://youtu.be/${A})`].join('\n'));
 });

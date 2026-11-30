@@ -1,4 +1,4 @@
-package eurovision
+package voting
 
 import (
 	"regexp"
@@ -33,10 +33,10 @@ var oembedNoiseWords = map[string]bool{
 var oembedDashes = []string{" - ", " – ", " — "}
 
 // ParseOEmbedTitle extracts {artist, title, country, year} from a video
-// title in the common Eurovision-upload shape, e.g.
+// title in the common contest-upload shape, e.g.
 //
-//	"Aram MP3 - Not Alone (Armenia) 2014 Eurovision Song Contest"
-//	"Justyna Steczkowska - GAJA (Polska) Eurowizja 2025"
+//	"Aram MP3 - Not Alone (Armenia) 2014 Song Contest"
+//	"Justyna Steczkowska - GAJA (Polska) Konkurs 2025"
 //
 // Rules: the year is the first standalone 19xx/20xx token anywhere in the
 // string; the country is the first parenthesized group that contains

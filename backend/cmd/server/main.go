@@ -1,4 +1,4 @@
-// Command server runs the Eurovision Easy Voting backend: a small HTTP service
+// Command server runs the Easy Voting backend: a small HTTP service
 // storing voting submissions in PostgreSQL, configured entirely via env vars.
 package main
 
@@ -11,8 +11,8 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"eurovision-voting/backend/internal/api"
-	"eurovision-voting/backend/internal/store"
+	"easy-voting/backend/internal/api"
+	"easy-voting/backend/internal/store"
 )
 
 func main() {
@@ -50,7 +50,7 @@ func main() {
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
-	log.Printf("eurovision voting backend listening on %s", addr)
+	log.Printf("easy voting backend listening on %s", addr)
 	if len(origins) > 0 {
 		log.Printf("CORS allowed origins: %v", origins)
 	}

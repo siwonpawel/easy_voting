@@ -1,4 +1,4 @@
-package eurovision
+package voting
 
 import "testing"
 
@@ -11,32 +11,32 @@ func TestParseOEmbedTitle(t *testing.T) {
 	}{
 		{
 			name:  "ESC shape with country then year",
-			in:    "Aram MP3 - Not Alone (Armenia) 2014 Eurovision Song Contest",
+			in:    "Aram MP3 - Not Alone (Armenia) 2014 Song Contest",
 			want:  OEmbedSongInfo{Artist: "Aram MP3", Title: "Not Alone", Country: "Armenia", Year: 2014},
 			match: true,
 		},
 		{
-			name:  "Polish shape, Eurowizja",
-			in:    "Justyna Steczkowska - GAJA (Polska) Eurowizja 2025",
+			name:  "Polish shape, Konkurs",
+			in:    "Justyna Steczkowska - GAJA (Polska) Konkurs 2025",
 			want:  OEmbedSongInfo{Artist: "Justyna Steczkowska", Title: "GAJA", Country: "Polska", Year: 2025},
 			match: true,
 		},
 		{
 			name:  "Denmark shape, year after contest name",
-			in:    "Rasmussen - Higher Ground (Denmark) Eurovision 2018",
+			in:    "Rasmussen - Higher Ground (Denmark) Contest 2018",
 			want:  OEmbedSongInfo{Artist: "Rasmussen", Title: "Higher Ground", Country: "Denmark", Year: 2018},
 			match: true,
 		},
 		{
 			name:  "no dash: title only",
-			in:    "GAJA (Polska) Eurowizja 2025",
+			in:    "GAJA (Polska) Konkurs 2025",
 			want:  OEmbedSongInfo{Title: "GAJA", Country: "Polska", Year: 2025},
 			match: true,
 		},
 		{
 			name:  "no parens: year kept, country empty, trailing year stripped",
-			in:    "Aram MP3 - Not Alone Eurovision 2014",
-			want:  OEmbedSongInfo{Artist: "Aram MP3", Title: "Not Alone Eurovision", Year: 2014},
+			in:    "Aram MP3 - Not Alone Contest 2014",
+			want:  OEmbedSongInfo{Artist: "Aram MP3", Title: "Not Alone Contest", Year: 2014},
 			match: true,
 		},
 		{
@@ -53,19 +53,19 @@ func TestParseOEmbedTitle(t *testing.T) {
 		},
 		{
 			name:  "year in parens: year kept, no country",
-			in:    "Artist - Title (2014) Eurovision",
+			in:    "Artist - Title (2014) Contest",
 			want:  OEmbedSongInfo{Artist: "Artist", Title: "Title", Year: 2014},
 			match: true,
 		},
 		{
 			name:  "noise parenthetical is not a country",
-			in:    "Rasmussen - Higher Ground (LIVE) | Denmark | Eurovision 2018",
+			in:    "Rasmussen - Higher Ground (LIVE) | Denmark | Contest 2018",
 			want:  OEmbedSongInfo{Artist: "Rasmussen", Title: "Higher Ground", Year: 2018},
 			match: true,
 		},
 		{
 			name:  "pipe separator cut",
-			in:    "Justyna Steczkowska - GAJA | Eurowizja 2025 | Poland",
+			in:    "Justyna Steczkowska - GAJA | Konkurs 2025 | Poland",
 			want:  OEmbedSongInfo{Artist: "Justyna Steczkowska", Title: "GAJA", Year: 2025},
 			match: true,
 		},

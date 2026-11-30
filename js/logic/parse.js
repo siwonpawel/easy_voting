@@ -1,5 +1,5 @@
 /**
- * Pure parsing helpers for Eurovision Easy Voting.
+ * Pure parsing helpers for Easy Voting.
  *
  * Everything in this module is DOM-free and side-effect free so it can be
  * exercised directly with `node --test`.

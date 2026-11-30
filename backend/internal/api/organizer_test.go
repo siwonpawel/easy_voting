@@ -12,7 +12,7 @@ import (
 
 	"golang.org/x/crypto/bcrypt"
 
-	"eurovision-voting/backend/internal/store"
+	"easy-voting/backend/internal/store"
 )
 
 // wizardVideos is a mixed bulk paste: structured, bare, garbage and no-link.
@@ -245,7 +245,7 @@ func TestStatsPanelAuth(t *testing.T) {
 	if code != http.StatusUnauthorized {
 		t.Errorf("no creds: status = %d", code)
 	}
-	if got := hdr.Get("WWW-Authenticate"); got != `Basic realm="eurovision-stats"` {
+	if got := hdr.Get("WWW-Authenticate"); got != `Basic realm="easy-voting-stats"` {
 		t.Errorf("WWW-Authenticate = %q", got)
 	}
 	// Wrong PIN -> 401 (the username part is ignored: "anything:wrong").
@@ -332,7 +332,7 @@ func TestStatsPanelDeleteFlow(t *testing.T) {
 	// The delete ask requires the PIN.
 	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/stats/"+v.Code+"/delete", nil)
 	code, _, hdr := doRequest(t, ts, req)
-	if code != http.StatusUnauthorized || hdr.Get("WWW-Authenticate") != `Basic realm="eurovision-stats"` {
+	if code != http.StatusUnauthorized || hdr.Get("WWW-Authenticate") != `Basic realm="easy-voting-stats"` {
 		t.Fatalf("unauthenticated delete: code=%d hdr=%q", code, hdr.Get("WWW-Authenticate"))
 	}
 

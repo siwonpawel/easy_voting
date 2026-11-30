@@ -8,11 +8,11 @@ import (
 
 	"golang.org/x/crypto/bcrypt"
 
-	"eurovision-voting/backend/internal/store"
+	"easy-voting/backend/internal/store"
 )
 
 // meRealm is the Basic auth challenge for the personal dashboard.
-const meRealm = `Basic realm="eurovision-user"`
+const meRealm = `Basic realm="easy-voting-user"`
 
 // meTemplate renders the personal dashboard: every submission the logged-in
 // user ever sent, newest first, across all votings. All dynamic values are
@@ -22,7 +22,7 @@ var meTemplate = template.Must(template.New("me").Parse(`<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Twoje głosowania — Eurovision Easy Voting</title>
+<title>Twoje głosowania — Easy Voting</title>
 <style>
   :root { color-scheme: dark; }
   body { background: #14141c; color: #e8e8ef; font-family: system-ui, -apple-system, sans-serif;

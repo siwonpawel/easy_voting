@@ -1,7 +1,7 @@
-// Package eurovision mirrors the pure logic of the vanilla-JS frontend
-// (js/logic/points.js and js/logic/draft.js): the Eurovision points scale
+// Package voting mirrors the pure logic of the vanilla-JS frontend
+// (js/logic/points.js and js/logic/draft.js): the classic points scale
 // and the canonical voting key derived from the voting's YouTube IDs.
-package eurovision
+package voting
 
 import (
 	"fmt"
@@ -13,7 +13,7 @@ import (
 // frontend's [A-Za-z0-9_-]{11} validation.
 var songIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{11}$`)
 
-// pointsScale is the classic Eurovision points scale by 1-based position.
+// pointsScale is the classic 12–0 points scale by 1-based position.
 var pointsScale = [10]int{12, 10, 8, 7, 6, 5, 4, 3, 2, 1}
 
 // Song is a single song entry as stored and served by the API.

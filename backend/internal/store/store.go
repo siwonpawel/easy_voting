@@ -9,7 +9,7 @@ import (
 	"errors"
 	"time"
 
-	"eurovision-voting/backend/internal/eurovision"
+	"easy-voting/backend/internal/voting"
 )
 
 // ErrNotFound is returned by GetVoting/GetUserAuth when no row matches.
@@ -41,7 +41,7 @@ type UserSubmission struct {
 	CreatedAt   time.Time
 	VotingKey   string
 	VotingTitle string // "" when the submission has no managed voting
-	Payload     eurovision.SubmissionPayload
+	Payload     voting.SubmissionPayload
 }
 
 // DistPoints is the points column order of SongStats.Distribution.
@@ -76,7 +76,7 @@ type Submission struct {
 	VotingKey string
 	UserID    string // username the submission is linked to ("" = anonymous)
 	CreatedAt time.Time
-	Payload   eurovision.SubmissionPayload
+	Payload   voting.SubmissionPayload
 }
 
 // VotingSummary names a voting that has at least one submission.
@@ -127,7 +127,7 @@ type Store interface {
 	// acct, when non-nil, links the submission to a user account: the PIN
 	// is verified (user created on first use) inside the transaction and
 	// ErrInvalidPin is returned on mismatch.
-	CreateSubmission(ctx context.Context, votingKey, code string, acct *Account, payload eurovision.SubmissionPayload) (int64, time.Time, error)
+	CreateSubmission(ctx context.Context, votingKey, code string, acct *Account, payload voting.SubmissionPayload) (int64, time.Time, error)
 	// ListSubmissions returns all submissions for a voting key, oldest first.
 	ListSubmissions(ctx context.Context, votingKey string) ([]Submission, error)
 	// VoterSubmissions returns the newest submissions of one voter for a

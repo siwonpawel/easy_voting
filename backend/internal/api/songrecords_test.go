@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"eurovision-voting/backend/internal/store"
+	"easy-voting/backend/internal/store"
 )
 
 // persistSongs runs the wizard's persist step directly with the given

@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { EUROVISION_POINTS, pointsForPosition, pointsScale } from '../js/logic/points.js';
+import { CLASSIC_POINTS, pointsForPosition, pointsScale } from '../js/logic/points.js';
 
-test('the classic Eurovision scale is 12, 10, 8, 7, 6, 5, 4, 3, 2, 1', () => {
-  assert.deepEqual([...EUROVISION_POINTS], [12, 10, 8, 7, 6, 5, 4, 3, 2, 1]);
+test('the classic song contest scale is 12, 10, 8, 7, 6, 5, 4, 3, 2, 1', () => {
+  assert.deepEqual([...CLASSIC_POINTS], [12, 10, 8, 7, 6, 5, 4, 3, 2, 1]);
 });
 
 test('10 songs get the full scale and no zeros', () => {

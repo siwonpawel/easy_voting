@@ -293,7 +293,7 @@ func TestMeAuth(t *testing.T) {
 		if code != http.StatusUnauthorized {
 			t.Errorf("%s: status = %d, want 401", name, code)
 		}
-		if got := hdr.Get("WWW-Authenticate"); got != `Basic realm="eurovision-user"` {
+		if got := hdr.Get("WWW-Authenticate"); got != `Basic realm="easy-voting-user"` {
 			t.Errorf("%s: WWW-Authenticate = %q", name, got)
 		}
 	}

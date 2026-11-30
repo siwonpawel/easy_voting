@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"eurovision-voting/backend/internal/store"
+	"easy-voting/backend/internal/store"
 )
 
 // statsIDs are four valid, sorted YouTube-shaped ids.

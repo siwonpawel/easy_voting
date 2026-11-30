@@ -1,28 +1,28 @@
-# Eurovision Easy Voting backend: app + PostgreSQL, for a home server.
+# Easy Voting backend: app + PostgreSQL, for a home server.
 #
 #   podman-compose up -d --build
 #
 # The app listens on :8080 inside the container, published on host port 8080.
 # PostgreSQL (postgres:17-alpine) is NOT published to the host; if you want
 # to inspect it from the host, uncomment the ports block below (or use
-# `podman exec -it eurovision-postgres psql -U eurovision`).
+# `podman exec -it easy-voting-postgres psql -U easyvoting`).
 
-name: eurovision-voting
+name: easy-voting
 
 services:
   postgres:
     image: postgres:17-alpine
-    container_name: eurovision-postgres
+    container_name: easy-voting-postgres
     environment:
-      POSTGRES_USER: eurovision
-      POSTGRES_PASSWORD: eurovision
-      POSTGRES_DB: eurovision
+      POSTGRES_USER: easyvoting
+      POSTGRES_PASSWORD: easyvoting
+      POSTGRES_DB: easyvoting
     volumes:
-      - eurovision-pgdata:/var/lib/postgresql/data
+      - easy-voting-pgdata:/var/lib/postgresql/data
     # ports:
     #   - "5432:5432"
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U eurovision -d eurovision"]
+      test: ["CMD-SHELL", "pg_isready -U easyvoting -d easyvoting"]
       interval: 5s
       timeout: 3s
       retries: 20
@@ -31,14 +31,14 @@ services:
     build:
       context: .
       dockerfile: Containerfile
-    image: eurovision-backend
-    container_name: eurovision-app
+    image: easy-voting-backend
+    container_name: easy-voting-app
     depends_on:
       postgres:
         condition: service_healthy
     environment:
       ADDR: ":8080"
-      DATABASE_URL: "postgres://eurovision:eurovision@postgres:5432/eurovision?sslmode=disable"
+      DATABASE_URL: "postgres://easyvoting:easyvoting@postgres:5432/easyvoting?sslmode=disable"
       # Comma-separated origins, or "*" for any origin. Unset = no CORS headers.
       ALLOWED_ORIGINS: "*"
       # Optional: serve the built SPA from inside the same container.
@@ -50,4 +50,4 @@ services:
     #   - ../:/srv/static:ro
 
 volumes:
-  eurovision-pgdata:
+  easy-voting-pgdata:

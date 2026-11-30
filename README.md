@@ -1,6 +1,6 @@
-# Eurovision Easy Voting
+# Easy Voting
 
-A single-user Eurovision song voting SPA that works together with a self-hosted
+A single-user song contest voting SPA that works together with a self-hosted
 Go backend: open a voting link from the organizer, rank the songs, and send the
 result straight to the server. The ranking flow runs entirely in the browser;
 the backend creates votings and collects the results.
@@ -43,7 +43,7 @@ index.html              single-page shell
 css/styles.css          responsive, accessible styling
 js/app.js               DOM/UI wiring (rendering, drag & drop, localStorage, backend calls)
 js/logic/parse.js       v-parameter and YouTube URL/ID parsing
-js/logic/points.js      Eurovision points scale
+js/logic/points.js      classic song contest points scale
 js/logic/draft.js       draft serialization and storage-key derivation
 js/logic/metadata.js    YouTube oEmbed helpers and metadata precedence
 js/logic/results.js     plain-text results formatting

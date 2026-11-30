@@ -1,4 +1,4 @@
-package eurovision
+package voting
 
 import "testing"
 
@@ -37,7 +37,7 @@ func TestPointsForPosition(t *testing.T) {
 }
 
 func TestPointsScaleMatchesFrontend(t *testing.T) {
-	// The exact classic Eurovision scale for the top 10 positions.
+	// The exact classic scale for the top 10 positions.
 	want := []int{12, 10, 8, 7, 6, 5, 4, 3, 2, 1}
 	for i, w := range want {
 		if got := PointsForPosition(i+1, 25); got != w {
