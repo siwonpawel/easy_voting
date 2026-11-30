@@ -1,0 +1,274 @@
+package api
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"eurovision-voting/backend/internal/eurovision"
+)
+
+// newOEmbedMock returns an oEmbed endpoint that reports
+// {"author_name": "Artist <id>", "title": "Title <id>"} for any video id.
+func newOEmbedMock(t *testing.T) (*httptest.Server, *atomic.Int64) {
+	t.Helper()
+	var hits atomic.Int64
+	mux := http.NewServeMux()
+	mux.HandleFunc("/oembed", func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		id := r.URL.Query().Get("url")
+		if i := strings.LastIndex(id, "v="); i >= 0 {
+			id = id[i+2:]
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"author_name": "Artist ` + id + `", "title": "Title ` + id + `"}`))
+	})
+	ts := httptest.NewServer(mux)
+	t.Cleanup(ts.Close)
+	return ts, &hits
+}
+
+func TestPreviewPrefillsBareLink(t *testing.T) {
+	mock, hits := newOEmbedMock(t)
+	ts, _ := newTestServer(Config{OEmbedBaseURL: mock.URL})
+	defer ts.Close()
+
+	code, body := postWizard(t, ts, "/create/preview", wizardValues("Test", "https://www.youtube.com/watch?v=ChkJpnOgIwQ", "1234"))
+	if code != http.StatusOK {
+		t.Fatalf("preview status = %d, body = %s", code, body)
+	}
+	for _, want := range []string{
+		`name="song_0_artist" value="Artist ChkJpnOgIwQ"`,
+		`name="song_0_title" value="Title ChkJpnOgIwQ"`,
+		`name="song_0_country" value=""`, // oEmbed cannot supply country/year
+		`name="song_0_year" value=""`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("preview missing %q", want)
+		}
+	}
+	if got := hits.Load(); got != 1 {
+		t.Errorf("oEmbed hits = %d, want 1", got)
+	}
+}
+
+func TestPreviewDoesNotOverwriteParsedValues(t *testing.T) {
+	mock, hits := newOEmbedMock(t)
+	ts, _ := newTestServer(Config{OEmbedBaseURL: mock.URL})
+	defer ts.Close()
+
+	line := `1. Armenia 2014 - Aram MP3 "Not Alone" https://www.youtube.com/watch?v=ChkJpnOgIwQ`
+	code, body := postWizard(t, ts, "/create/preview", wizardValues("Test", line, "1234"))
+	if code != http.StatusOK {
+		t.Fatalf("preview status = %d", code)
+	}
+	for _, want := range []string{
+		`name="song_0_artist" value="Aram MP3"`,
+		`name="song_0_title" value="Not Alone"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("preview missing %q (parsed values must survive)", want)
+		}
+	}
+	if strings.Contains(body, "Nie udało się pobrać szczegółów z YouTube") {
+		t.Error("fully parsed row must not carry an oEmbed warning")
+	}
+	if got := hits.Load(); got != 0 {
+		t.Errorf("oEmbed hits = %d, want 0 (nothing to prefill)", got)
+	}
+}
+
+func TestPreviewPrefillsOnlyEmptyField(t *testing.T) {
+	mock, _ := newOEmbedMock(t)
+	ts, _ := newTestServer(Config{OEmbedBaseURL: mock.URL})
+	defer ts.Close()
+
+	// Only a quoted title was parsed: artist must come from oEmbed, the
+	// parsed title must survive untouched.
+	line := `"Mój tytuł" https://youtu.be/c0kP074Mw0k`
+	code, body := postWizard(t, ts, "/create/preview", wizardValues("Test", line, "1234"))
+	if code != http.StatusOK {
+		t.Fatalf("preview status = %d", code)
+	}
+	for _, want := range []string{
+		`name="song_0_artist" value="Artist c0kP074Mw0k"`,
+		`name="song_0_title" value="Mój tytuł"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("preview missing %q", want)
+		}
+	}
+}
+
+func TestPreviewOEmbedFailureIsGraceful(t *testing.T) {
+	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "boom", http.StatusInternalServerError)
+	}))
+	t.Cleanup(mock.Close)
+	ts, _ := newTestServer(Config{OEmbedBaseURL: mock.URL})
+	defer ts.Close()
+
+	code, body := postWizard(t, ts, "/create/preview", wizardValues("Test", "https://www.youtube.com/watch?v=ChkJpnOgIwQ", "1234"))
+	if code != http.StatusOK {
+		t.Fatalf("preview status = %d", code)
+	}
+	if !strings.Contains(body, "Nie udało się pobrać szczegółów z YouTube — uzupełnij ręcznie.") {
+		t.Error("preview missing the oEmbed failure warning")
+	}
+	for _, want := range []string{
+		`name="song_0_artist" value=""`,
+		`name="song_0_title" value=""`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("preview missing %q (fields should stay empty)", want)
+		}
+	}
+}
+
+func TestPreviewPrefillConcurrencyBound(t *testing.T) {
+	var inflight, maxInflight atomic.Int64
+	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cur := inflight.Add(1)
+		for {
+			old := maxInflight.Load()
+			if cur <= old || maxInflight.CompareAndSwap(old, cur) {
+				break
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+		inflight.Add(-1)
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"author_name": "A", "title": "T"}`))
+	}))
+	t.Cleanup(mock.Close)
+	ts, _ := newTestServer(Config{OEmbedBaseURL: mock.URL})
+	defer ts.Close()
+
+	var lines strings.Builder
+	for i := 0; i < 20; i++ {
+		id := strings.Repeat("a", 10) + string(rune('a'+i))
+		lines.WriteString("https://youtu.be/" + id + "\n")
+	}
+	code, body := postWizard(t, ts, "/create/preview", wizardValues("Test", lines.String(), "1234"))
+	if code != http.StatusOK {
+		t.Fatalf("preview status = %d", code)
+	}
+	if got := maxInflight.Load(); got > 8 {
+		t.Errorf("max concurrent oEmbed requests = %d, want <= 8", got)
+	}
+	if n := strings.Count(body, `name="song_`); n < 20*5 {
+		t.Errorf("expected all 20 song rows in the preview, got %d field mentions", n)
+	}
+}
+
+func TestOEmbedClientTimeout(t *testing.T) {
+	// The mock never answers; it is released before the server closes so
+	// httptest's Close (which waits for handlers) does not deadlock.
+	release := make(chan struct{})
+	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-release
+	}))
+	t.Cleanup(mock.Close)                // runs last (LIFO)
+	t.Cleanup(func() { close(release) }) // runs first
+
+	client := eurovision.NewOEmbedClient(mock.URL)
+	client.Timeout = 50 * time.Millisecond
+
+	start := time.Now()
+	_, _, err := client.SongDetails(context.Background(), "ChkJpnOgIwQ")
+	if err == nil {
+		t.Fatal("expected a timeout error")
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Errorf("timeout took %s, want a hard ~50ms cutoff", elapsed)
+	}
+}
+
+// newOEmbedFixedMock returns an oEmbed endpoint answering a fixed
+// author/title pair.
+func newOEmbedFixedMock(t *testing.T, author, title string) *httptest.Server {
+	t.Helper()
+	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"author_name": "` + author + `", "title": "` + title + `"}`))
+	}))
+	t.Cleanup(mock.Close)
+	return mock
+}
+
+func TestPreviewPrefillsFromOEmbedTitleShape(t *testing.T) {
+	mock := newOEmbedFixedMock(t,
+		"Eurovision Song Contest",
+		"Aram MP3 - Not Alone (Armenia) 2014 Eurovision Song Contest")
+	ts, _ := newTestServer(Config{OEmbedBaseURL: mock.URL})
+	defer ts.Close()
+
+	code, body := postWizard(t, ts, "/create/preview", wizardValues("Test", "https://www.youtube.com/watch?v=ChkJpnOgIwQ", "1234"))
+	if code != http.StatusOK {
+		t.Fatalf("preview status = %d, body = %s", code, body)
+	}
+	for _, want := range []string{
+		`name="song_0_artist" value="Aram MP3"`, // from the title shape, not the channel
+		`name="song_0_title" value="Not Alone"`, // from the title shape
+		`name="song_0_country" value="Armenia"`, // parsed from the parenthetical
+		`name="song_0_year" value="2014"`,       // parsed from the title
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("preview missing %q", want)
+		}
+	}
+}
+
+func TestPreviewPrefillFallsBackWhenTitleUnparsable(t *testing.T) {
+	// The title truncates to nothing (only a parenthetical + year), so the
+	// heuristic gives up and the raw oEmbed values are used.
+	mock := newOEmbedFixedMock(t, "Some Channel", "(2014)")
+	ts, _ := newTestServer(Config{OEmbedBaseURL: mock.URL})
+	defer ts.Close()
+
+	code, body := postWizard(t, ts, "/create/preview", wizardValues("Test", "https://youtu.be/c0kP074Mw0k", "1234"))
+	if code != http.StatusOK {
+		t.Fatalf("preview status = %d", code)
+	}
+	for _, want := range []string{
+		`name="song_0_artist" value="Some Channel"`,
+		`name="song_0_title" value="(2014)"`,
+		`name="song_0_country" value=""`,
+		`name="song_0_year" value=""`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("preview missing %q", want)
+		}
+	}
+}
+
+func TestPreviewPrefillKeepsParsedCountryYear(t *testing.T) {
+	// A line whose country/year/title were parsed (artist missing): oEmbed
+	// fills only the artist; the parsed country/year/title must survive.
+	mock := newOEmbedFixedMock(t,
+		"Eurovision Song Contest",
+		"Someone Else - Other Song (Serbia) 2015 Eurovision")
+	ts, _ := newTestServer(Config{OEmbedBaseURL: mock.URL})
+	defer ts.Close()
+
+	line := `Polska 2025 - "GAJA" https://youtu.be/c0kP074Mw0k`
+	code, body := postWizard(t, ts, "/create/preview", wizardValues("Test", line, "1234"))
+	if code != http.StatusOK {
+		t.Fatalf("preview status = %d, body = %s", code, body)
+	}
+	for _, want := range []string{
+		`name="song_0_artist" value="Someone Else"`, // the only empty field, filled
+		`name="song_0_title" value="GAJA"`,          // parsed line value kept
+		`name="song_0_country" value="Polska"`,      // parsed line value kept
+		`name="song_0_year" value="2025"`,           // parsed line value kept
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("preview missing %q", want)
+		}
+	}
+}

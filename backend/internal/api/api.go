@@ -40,6 +40,10 @@ type Config struct {
 	// and the dashboard's link column, e.g. "https://vote.example.com".
 	// When empty, the request's scheme and Host header are used.
 	PublicBaseURL string
+	// OEmbedBaseURL, when set, points the creation wizard's artist/title
+	// prefill at a different oEmbed host (tests use a mock server).
+	// Empty = https://www.youtube.com.
+	OEmbedBaseURL string
 }
 
 // Server wires the HTTP handlers to a Store.
@@ -49,6 +53,7 @@ type Server struct {
 	allowAnyOrigin bool
 	staticDir      string
 	publicBase     string
+	oembed         *eurovision.OEmbedClient
 }
 
 // New creates a Server serving the given store.
@@ -57,6 +62,7 @@ func New(st store.Store, cfg Config) *Server {
 		store:      st,
 		staticDir:  cfg.StaticDir,
 		publicBase: strings.TrimRight(cfg.PublicBaseURL, "/"),
+		oembed:     eurovision.NewOEmbedClient(cfg.OEmbedBaseURL),
 	}
 	if len(cfg.AllowedOrigins) > 0 {
 		s.allowedOrigins = make(map[string]bool, len(cfg.AllowedOrigins))
