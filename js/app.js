@@ -95,10 +95,12 @@ function init() {
     state.metadata = draft.metadata;
   }
 
-  ui.builderOpen = state.allIds.length === 0;
+  // The builder starts folded, also on the empty state (home page).
+  ui.builderOpen = false;
   ui.apiBase = parseApiParam(params.get('api'));
   ui.votingCode = parseVotingCode(params.get('c'));
   if (ui.apiBase) setupSendFeature();
+  if (state.allIds.length === 0) setupCreateVotingLink();
 
   bindEvents();
   render();
@@ -314,13 +316,10 @@ function renderSandbox() {
 /* ---------------------------------------------------------------- Events */
 
 function bindEvents() {
-  els.buildLinkBtn.addEventListener('click', () => {
-    if (ui.builderOpen) closeBuilder();
-    else openBuilder();
-  });
+  els.buildLinkBtn.addEventListener('click', toggleBuilder);
   els.builderClose.addEventListener('click', closeBuilder);
   els.emptyState.addEventListener('click', (event) => {
-    if (event.target.closest('[data-open-builder]')) openBuilder();
+    if (event.target.closest('[data-open-builder]')) toggleBuilder();
   });
   els.copyResultsBtn.addEventListener('click', openResults);
   els.resetBtn.addEventListener('click', resetVoting);
@@ -556,6 +555,11 @@ function syncBuilderVisibility() {
   els.buildLinkBtn.setAttribute('aria-expanded', String(ui.builderOpen));
 }
 
+function toggleBuilder() {
+  if (ui.builderOpen) closeBuilder();
+  else openBuilder();
+}
+
 function openBuilder() {
   ui.builderOpen = true;
   if (!els.builderInput.value.trim() && state.allIds.length > 0) {
@@ -651,6 +655,62 @@ async function copyLink() {
 function openVoting() {
   const url = els.votingUrl.value;
   if (url) window.location.assign(url);
+}
+
+/* --------------------------------------------------------- Server voting */
+
+/**
+ * Show the "Utwórz głosowanie na serwerze" link in the empty state. With a
+ * valid ?api= it points at that backend right away; without it, the
+ * same-origin backend (if any) is probed once, non-blocking, and the link
+ * appears only when /healthz answers OK. Nothing is probed on voting pages.
+ */
+function setupCreateVotingLink() {
+  if (ui.apiBase) {
+    // parseApiParam already validated ?api= as an http(s) URL, so the href
+    // cannot smuggle in a javascript: or other dangerous scheme.
+    showCreateVotingLink(`${ui.apiBase}/create`);
+    return;
+  }
+  probeSameOriginBackend().then((healthy) => {
+    if (healthy) showCreateVotingLink(`${window.location.origin}/create`);
+  });
+}
+
+/** One non-blocking /healthz probe of the same origin, ~1500 ms timeout. */
+async function probeSameOriginBackend() {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 1500);
+  try {
+    const response = await fetch(`${window.location.origin}/healthz`, {
+      signal: controller.signal,
+    });
+    return response.ok;
+  } catch {
+    return false;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+function showCreateVotingLink(href) {
+  const description = els.emptyState.querySelector('p');
+  const openBuilderBtn = els.emptyState.querySelector('[data-open-builder]');
+  if (!description || !openBuilderBtn) return;
+
+  const hint = document.createElement('p');
+  hint.className = 'hint';
+  hint.textContent =
+    'Z linków lokalnych albo z głosowaniem zbierającym wyniki na serwerze.';
+
+  const link = document.createElement('a');
+  link.className = 'btn btn-primary';
+  link.id = 'create-server-voting-btn';
+  link.href = href;
+  link.textContent = 'Utwórz głosowanie na serwerze';
+
+  description.after(hint);
+  openBuilderBtn.after(link);
 }
 
 /* --------------------------------------------------------------- Results */
