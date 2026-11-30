@@ -478,6 +478,11 @@ func newTestServer(cfg Config) (*httptest.Server, *memStore) {
 		catalogs:  map[string][]store.VotingSong{},
 		songVotes: map[int64][]fakeSongVote{},
 	}
+	if cfg.OEmbedBaseURL == "" {
+		// Keep wizard tests hermetic: prefill lookups fail fast (connection
+		// refused) instead of reaching the real YouTube from unit tests.
+		cfg.OEmbedBaseURL = "http://127.0.0.1:1"
+	}
 	srv := New(st, cfg)
 	ts := httptest.NewServer(srv.Handler())
 	return ts, st

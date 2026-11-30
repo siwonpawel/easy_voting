@@ -47,7 +47,15 @@ env vars are gone and `/dashboard` returns 404. The organizer side is:
   2. `POST /create/preview` — every line is parsed; the review step shows a
      table of **editable** rows (YouTube id, kraj, rok, artysta, tytuł), the
      per-line warnings, and clearly lists dropped lines (no link /
-     duplicates). "Wróć do edycji" returns to step 1 with the original
+     duplicates). Before rendering, the server **prefills empty
+     artysta/tytuł fields from YouTube's public oEmbed endpoint**
+     (`https://www.youtube.com/oembed`) — organizer-time only, once per song
+     at creation, with bounded concurrency and timeouts; parsed values are
+     never overwritten. When the video title itself matches the common
+     Eurovision-upload shape "Artist - Title (Country) … Year …", the
+     country/year are parsed out of it too. This needs outbound internet;
+     offline every failure is graceful (fields stay empty, the row gets a
+     "uzupełnij ręcznie" warning). "Wróć do edycji" returns to step 1 with the original
      textarea; "Zapisz głosowanie" proceeds. The PIN fields are carried
      between the same-origin steps in hidden inputs (serve the app over
      HTTPS or keep it on a trusted home network).

@@ -1,12 +1,14 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"html/template"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -17,6 +19,19 @@ import (
 )
 
 const maxWizardTitleLength = 200
+
+// oEmbed prefill tuning: at most 8 concurrent lookups, each bounded by the
+// client's ~3s per-request timeout, inside an ~8s overall budget.
+const (
+	oembedPrefillWorkers = 8
+	oembedPrefillBudget  = 8 * time.Second
+)
+
+// maxSongFieldLength is the shared cap for artist/title inputs.
+const maxSongFieldLength = 300
+
+// maxWizardCountryLength is the cap for the country input.
+const maxWizardCountryLength = 80
 
 // wizardForm is the state of the create-voting wizard's fields.
 type wizardForm struct {
@@ -256,10 +271,91 @@ func (s *Server) handleCreatePreview(w http.ResponseWriter, r *http.Request) {
 	if len(data.Dropped) > 0 {
 		data.Warning = fmt.Sprintf("Pominięto %d wiersz(e) — głosowanie powstanie z %d utworu/ów poniżej.", len(data.Dropped), len(data.Rows))
 	}
+	s.prefillSongDetails(r.Context(), data.Rows)
 	data.SongCount = len(data.Rows)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
 	wizardStep2Template.Execute(w, data)
+}
+
+// prefillSongDetails fills the artist/title fields of the review rows from
+// YouTube's public oEmbed endpoint (organizer-time only, once per song at
+// creation). Parsed values are never overwritten; rows whose fields are
+// already complete are not fetched at all. Lookups run with bounded
+// concurrency inside an overall budget so a huge paste cannot hang the
+// preview; failures are graceful — the fields stay empty and the row gets
+// a warning asking the organizer to fill them in by hand.
+func (s *Server) prefillSongDetails(ctx context.Context, rows []wizardRow) {
+	needed := 0
+	for i := range rows {
+		if rows[i].Artist == "" || rows[i].Title == "" {
+			needed++
+		}
+	}
+	if needed == 0 {
+		return
+	}
+
+	budget, cancel := context.WithTimeout(ctx, oembedPrefillBudget)
+	defer cancel()
+
+	workers := oembedPrefillWorkers
+	if workers > needed {
+		workers = needed
+	}
+	jobs := make(chan int)
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range jobs {
+				// The budget bounds the whole prefill; the client adds its
+				// own hard per-request timeout on top.
+				author, videoTitle, err := s.oembed.SongDetails(budget, rows[i].VideoID)
+				if err != nil {
+					rows[i].Warnings = append(rows[i].Warnings,
+						"Nie udało się pobrać szczegółów z YouTube — uzupełnij ręcznie.")
+					continue
+				}
+				// Prefer values derived from the video title's
+				// "Artist - Title (Country) … Year …" shape; fall back to
+				// the channel name / raw title for whatever it did not
+				// produce. Line-parsed values are never touched (each
+				// assignment below only fills empty fields).
+				artistVal, titleVal := author, videoTitle
+				countryVal, yearVal := "", 0
+				if info, ok := eurovision.ParseOEmbedTitle(videoTitle); ok {
+					if info.Artist != "" {
+						artistVal = info.Artist
+					}
+					if info.Title != "" {
+						titleVal = info.Title
+					}
+					countryVal, yearVal = info.Country, info.Year
+				}
+				if rows[i].Artist == "" {
+					rows[i].Artist = truncateField(artistVal, maxSongFieldLength)
+				}
+				if rows[i].Title == "" {
+					rows[i].Title = truncateField(titleVal, maxSongFieldLength)
+				}
+				if rows[i].Country == "" {
+					rows[i].Country = truncateField(countryVal, maxWizardCountryLength)
+				}
+				if rows[i].Year == "" && yearVal != 0 {
+					rows[i].Year = strconv.Itoa(yearVal)
+				}
+			}
+		}()
+	}
+	for i := range rows {
+		if rows[i].Artist == "" || rows[i].Title == "" {
+			jobs <- i
+		}
+	}
+	close(jobs)
+	wg.Wait()
 }
 
 // handleCreatePersist validates the reviewed rows and stores the voting.

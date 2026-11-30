@@ -108,7 +108,13 @@ JavaScript), Polish, in the app's dark style:
    before anything is stored: a table of **editable** rows (YouTube id,
    kraj, rok, artysta, tytuł) where misparses can be fixed by hand, the
    per-line warnings, and a clear list of dropped lines (no YouTube link or
-   duplicates — the valid rows still persist). "Wróć do edycji" returns to
+   duplicates — the valid rows still persist). Rows whose artysta/tytuł
+   came out empty (e.g. a bare link) are **prefilled from YouTube's public
+   oEmbed endpoint** server-side — organizer-time only, once per song at
+   creation, never overwriting parsed values; video titles in the common
+   "Artist - Title (Country) … Year …" upload shape are parsed into
+   artist/title/country/year. Offline the fields simply stay empty with a
+   "uzupełnij ręcznie" hint. "Wróć do edycji" returns to
    step 1 with the original textarea; "Zapisz głosowanie" proceeds. The PIN
    travels between these same-origin steps in hidden inputs — run the app
    over HTTPS or keep it on a trusted home network.
