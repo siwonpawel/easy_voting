@@ -1,4 +1,4 @@
-package eurovision
+package voting
 
 import (
 	"context"
@@ -19,7 +19,7 @@ const DefaultOEmbedBaseURL = "https://www.youtube.com"
 const DefaultOEmbedTimeout = 3 * time.Second
 
 // oembedUserAgent identifies the wizard's one-off organizer-time lookups.
-const oembedUserAgent = "eurovision-easy-voting/1.0 (create wizard)"
+const oembedUserAgent = "easy-voting/1.0 (create wizard)"
 
 // OEmbedClient fetches song metadata (channel name and video title) from
 // YouTube's public oEmbed endpoint. It is used only by the creation

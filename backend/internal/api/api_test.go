@@ -18,8 +18,8 @@ import (
 
 	"golang.org/x/crypto/bcrypt"
 
-	"eurovision-voting/backend/internal/eurovision"
-	"eurovision-voting/backend/internal/store"
+	"easy-voting/backend/internal/store"
+	"easy-voting/backend/internal/voting"
 )
 
 // fakeSongVote is the fake's song_votes row shape.
@@ -104,7 +104,7 @@ func (m *memStore) resolveCatalogRow(s fakeCatalogSong) store.VotingSong {
 	return out
 }
 
-func (m *memStore) CreateSubmission(_ context.Context, votingKey, code string, acct *store.Account, payload eurovision.SubmissionPayload) (int64, time.Time, error) {
+func (m *memStore) CreateSubmission(_ context.Context, votingKey, code string, acct *store.Account, payload voting.SubmissionPayload) (int64, time.Time, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.failErr != nil {
@@ -162,7 +162,7 @@ func (m *memStore) CreateSubmission(_ context.Context, votingKey, code string, a
 	// their canonical record.
 	if attached != "" {
 		catalog := m.catalogs[attached]
-		names := map[string]eurovision.Song{}
+		names := map[string]voting.Song{}
 		for _, rs := range payload.Ranked {
 			names[rs.ID] = rs.Song
 		}
@@ -307,7 +307,7 @@ func (m *memStore) CreateVotingWithSongs(_ context.Context, title string, songs 
 	videoIDs := strings.Join(ids, ",")
 	v := store.Voting{
 		Code: code, Title: title, VideoIDs: videoIDs,
-		VotingKey: eurovision.VotingKeyFromIDs(ids), PinHash: pinHash, Deadline: deadline, CreatedAt: createdAt,
+		VotingKey: voting.VotingKeyFromIDs(ids), PinHash: pinHash, Deadline: deadline, CreatedAt: createdAt,
 	}
 	m.votings[code] = v
 	m.votingOrder = append(m.votingOrder, code)
@@ -700,7 +700,7 @@ func TestCreateSubmissionPointsOverTenSongs(t *testing.T) {
 	_, listBody, _ := get(t, ts, "/api/votings/"+key+"/submissions")
 	var list struct {
 		Submissions []struct {
-			Ranked []eurovision.RankedSong `json:"ranked"`
+			Ranked []voting.RankedSong `json:"ranked"`
 		} `json:"submissions"`
 	}
 	if err := json.Unmarshal([]byte(listBody), &list); err != nil {

@@ -85,7 +85,7 @@ The exact endpoint reference is documented in
 ## Aggregated results (totals)
 
 Submitted rankings are aggregated server-side. The API exposes the running
-totals per voting, computed from the classic Eurovision points scale the SPA
+totals per voting, computed from the classic points scale the SPA
 already uses (12, 10, 8, 7, 6, 5, 4, 3, 2, 1, then 0):
 
 ```

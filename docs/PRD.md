@@ -1,8 +1,8 @@
-# Eurovision Easy Voting — Product Requirements Document
+# Easy Voting — Product Requirements Document
 
 ## 1. Overview
 
-A single-user web application for ranking Eurovision songs. The user opens a voting page
+A single-user web application for ranking song contest songs. The user opens a voting page
 that contains the songs of the current voting (defined only by YouTube video IDs passed
 in the URL), ranks them from best to worst, and copies the finished ranking as text when
 done. The app is **fully frontend**: no backend, no accounts, no database. All state lives
@@ -15,7 +15,7 @@ in the URL and the browser's local storage (draft cache).
   Netlify drop, or a local static file server).
 - Voting content defined by a URL query parameter containing **YouTube video IDs only**.
 - An in-app helper panel that builds such voting URLs from pasted YouTube links/IDs.
-- Ranking table with fixed positions, movable song rows, and Eurovision points.
+- Ranking table with fixed positions, movable song rows, and song contest points.
 - Sandbox containing all songs of the current voting that are not yet ranked.
 - Automatic draft saving to browser cache (localStorage) after every change; reopening
   the page restores the user's votes in progress.
@@ -81,7 +81,7 @@ in the URL and the browser's local storage (draft cache).
   - **Middle: artist and song title** — with the song thumbnail and a YouTube link
     (and optionally an inline player preview).
   - **Right: points** — points derived from the current position.
-- **Classic Eurovision points scale** (confirmed): position 1 → 12 pts, 2 → 10, 3 → 8,
+- **Classic song contest points scale** (confirmed): position 1 → 12 pts, 2 → 10, 3 → 8,
   4 → 7, 5 → 6, 6 → 5, 7 → 4, 8 → 3, 9 → 2, 10 → 1; positions 11 and below → 0 pts.
 - When the voting contains 10 or fewer songs, the scale is simply 12, 10, 8, …, 1 down to
   the last position (no zeros).
@@ -130,7 +130,7 @@ in the URL and the browser's local storage (draft cache).
 - A prominent **Copy results** button produces the finished ranking as plain text, e.g.:
 
   ```
-  My Eurovision voting results
+  My song contest voting results
   1. 12 pts — Artist – Song Title (https://youtu.be/<id>)
   2. 10 pts — Artist – Song Title (https://youtu.be/<id>)
   ...
@@ -164,7 +164,7 @@ in the URL and the browser's local storage (draft cache).
 1. Opening `index.html?v=<ids>` shows a sandbox with all songs; the ranking starts empty.
 2. Moving songs into the ranking and reordering them via up/down and drag updates
    positions and points instantly; the left column numbers never move.
-3. Points follow the classic Eurovision scale (12, 10, 8, 7, 6, 5, 4, 3, 2, 1, then 0).
+3. Points follow the classic song contest scale (12, 10, 8, 7, 6, 5, 4, 3, 2, 1, then 0).
 4. Reloading the page after any change restores the exact draft (ranking order, sandbox,
    edited names) without user action.
 5. Two different `v` ID sets produce two independent drafts; "Clear voting" resets the

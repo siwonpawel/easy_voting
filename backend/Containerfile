@@ -1,5 +1,5 @@
-# Multi-stage build for the Eurovision Easy Voting backend.
-# Build (from the backend/ directory):   podman build -t eurovision-backend .
+# Multi-stage build for the Easy Voting backend.
+# Build (from the backend/ directory):   podman build -t easy-voting-backend .
 
 FROM golang:1.27-alpine AS build
 WORKDIR /src

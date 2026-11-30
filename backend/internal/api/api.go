@@ -1,4 +1,4 @@
-// Package api implements the HTTP API of the Eurovision Easy Voting backend.
+// Package api implements the HTTP API of the Easy Voting backend.
 package api
 
 import (
@@ -13,8 +13,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"eurovision-voting/backend/internal/eurovision"
-	"eurovision-voting/backend/internal/store"
+	"easy-voting/backend/internal/store"
+	"easy-voting/backend/internal/voting"
 )
 
 const (
@@ -53,7 +53,7 @@ type Server struct {
 	allowAnyOrigin bool
 	staticDir      string
 	publicBase     string
-	oembed         *eurovision.OEmbedClient
+	oembed         *voting.OEmbedClient
 }
 
 // New creates a Server serving the given store.
@@ -62,7 +62,7 @@ func New(st store.Store, cfg Config) *Server {
 		store:      st,
 		staticDir:  cfg.StaticDir,
 		publicBase: strings.TrimRight(cfg.PublicBaseURL, "/"),
-		oembed:     eurovision.NewOEmbedClient(cfg.OEmbedBaseURL),
+		oembed:     voting.NewOEmbedClient(cfg.OEmbedBaseURL),
 	}
 	if len(cfg.AllowedOrigins) > 0 {
 		s.allowedOrigins = make(map[string]bool, len(cfg.AllowedOrigins))
@@ -128,11 +128,11 @@ type createSubmissionResponse struct {
 }
 
 type submissionResponse struct {
-	ID        int64                   `json:"id"`
-	Voter     string                  `json:"voter"`
-	CreatedAt string                  `json:"createdAt"`
-	Ranked    []eurovision.RankedSong `json:"ranked"`
-	Unranked  []eurovision.Song       `json:"unranked"`
+	ID        int64               `json:"id"`
+	Voter     string              `json:"voter"`
+	CreatedAt string              `json:"createdAt"`
+	Ranked    []voting.RankedSong `json:"ranked"`
+	Unranked  []voting.Song       `json:"unranked"`
 }
 
 type listSubmissionsResponse struct {
@@ -214,12 +214,12 @@ func songLabel(song store.VotingSong, payloadArtist, payloadTitle string) string
 	if song.Year != nil {
 		year = *song.Year
 	}
-	return eurovision.FormatSongLabel(song.Country, year, artist, title, song.VideoID)
+	return voting.FormatSongLabel(song.Country, year, artist, title, song.VideoID)
 }
 
 // payloadLabel renders the label when no catalog record exists.
 func payloadLabel(videoID, artist, title string) string {
-	return eurovision.FormatSongLabel("", 0, artist, title, videoID)
+	return voting.FormatSongLabel("", 0, artist, title, videoID)
 }
 
 // --- handlers ---------------------------------------------------------------
@@ -230,7 +230,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleCreateSubmission(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("votingKey")
-	ids, err := eurovision.ValidateVotingKey(key)
+	ids, err := voting.ValidateVotingKey(key)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -287,7 +287,7 @@ func (s *Server) handleCreateSubmission(w http.ResponseWriter, r *http.Request) 
 // newest first (at most 50), with the total matching count.
 func (s *Server) handleVoterHistory(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("votingKey")
-	if _, err := eurovision.ValidateVotingKey(key); err != nil {
+	if _, err := voting.ValidateVotingKey(key); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -340,7 +340,7 @@ func catalogRow(catalog catalogIndex, videoID string) (string, *int) {
 
 func (s *Server) handleListSubmissions(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("votingKey")
-	if _, err := eurovision.ValidateVotingKey(key); err != nil {
+	if _, err := voting.ValidateVotingKey(key); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -364,7 +364,7 @@ func (s *Server) handleListSubmissions(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleTotals(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("votingKey")
-	if _, err := eurovision.ValidateVotingKey(key); err != nil {
+	if _, err := voting.ValidateVotingKey(key); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -428,12 +428,12 @@ func aggregateTotals(subs []store.Submission) []totalEntry {
 
 // buildPayload validates the request and computes the stored payload.
 // It returns an empty message on success, or an English error message.
-func buildPayload(ids []string, req submissionRequest) (eurovision.SubmissionPayload, string) {
+func buildPayload(ids []string, req submissionRequest) (voting.SubmissionPayload, string) {
 	if utf8.RuneCountInString(req.Voter) > maxVoterLength {
-		return eurovision.SubmissionPayload{}, "voter must be at most 200 characters"
+		return voting.SubmissionPayload{}, "voter must be at most 200 characters"
 	}
 	if len(req.Ranked) == 0 {
-		return eurovision.SubmissionPayload{}, "ranked must not be empty"
+		return voting.SubmissionPayload{}, "ranked must not be empty"
 	}
 	idSet := make(map[string]bool, len(ids))
 	for _, id := range ids {
@@ -442,7 +442,7 @@ func buildPayload(ids []string, req submissionRequest) (eurovision.SubmissionPay
 	seen := make(map[string]bool, len(req.Ranked)+len(req.Unranked))
 	check := func(list []songInput, where string) (string, bool) {
 		for i, song := range list {
-			if !eurovision.ValidSongID(song.ID) {
+			if !voting.ValidSongID(song.ID) {
 				return fmt.Sprintf("%s[%d]: invalid song id", where, i), false
 			}
 			if !idSet[song.ID] {
@@ -462,27 +462,27 @@ func buildPayload(ids []string, req submissionRequest) (eurovision.SubmissionPay
 		return "", true
 	}
 	if msg, ok := check(req.Ranked, "ranked"); !ok {
-		return eurovision.SubmissionPayload{}, msg
+		return voting.SubmissionPayload{}, msg
 	}
 	if msg, ok := check(req.Unranked, "unranked"); !ok {
-		return eurovision.SubmissionPayload{}, msg
+		return voting.SubmissionPayload{}, msg
 	}
 
 	total := len(req.Ranked) + len(req.Unranked)
-	payload := eurovision.SubmissionPayload{
+	payload := voting.SubmissionPayload{
 		Voter:    req.Voter,
 		Total:    total,
-		Ranked:   make([]eurovision.RankedSong, 0, len(req.Ranked)),
-		Unranked: make([]eurovision.Song, 0, len(req.Unranked)),
+		Ranked:   make([]voting.RankedSong, 0, len(req.Ranked)),
+		Unranked: make([]voting.Song, 0, len(req.Unranked)),
 	}
 	for i, song := range req.Ranked {
-		payload.Ranked = append(payload.Ranked, eurovision.RankedSong{
-			Song:   eurovision.Song{ID: song.ID, Artist: song.Artist, Title: song.Title},
-			Points: eurovision.PointsForPosition(i+1, total),
+		payload.Ranked = append(payload.Ranked, voting.RankedSong{
+			Song:   voting.Song{ID: song.ID, Artist: song.Artist, Title: song.Title},
+			Points: voting.PointsForPosition(i+1, total),
 		})
 	}
 	for _, song := range req.Unranked {
-		payload.Unranked = append(payload.Unranked, eurovision.Song{ID: song.ID, Artist: song.Artist, Title: song.Title})
+		payload.Unranked = append(payload.Unranked, voting.Song{ID: song.ID, Artist: song.Artist, Title: song.Title})
 	}
 	return payload, ""
 }

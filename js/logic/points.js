@@ -1,5 +1,5 @@
 /**
- * Eurovision points scale. Pure and DOM-free.
+ * Classic song contest points scale. Pure and DOM-free.
  *
  * Position 1 → 12, 2 → 10, 3 → 8, then 7, 6, 5, 4, 3, 2, 1.
  * With more than ten songs every position from 11 onwards receives 0.
@@ -7,7 +7,7 @@
  * there are no zero-point rows.
  */
 
-export const EUROVISION_POINTS = Object.freeze([12, 10, 8, 7, 6, 5, 4, 3, 2, 1]);
+export const CLASSIC_POINTS = Object.freeze([12, 10, 8, 7, 6, 5, 4, 3, 2, 1]);
 
 /**
  * Full points scale for a voting of `totalSongs` songs.
@@ -20,8 +20,8 @@ export function pointsScale(totalSongs) {
   if (total === 0) return [];
 
   return Array.from({ length: total }, (_, index) => {
-    if (total <= 10) return EUROVISION_POINTS[index] ?? 0;
-    return index < EUROVISION_POINTS.length ? EUROVISION_POINTS[index] : 0;
+    if (total <= 10) return CLASSIC_POINTS[index] ?? 0;
+    return index < CLASSIC_POINTS.length ? CLASSIC_POINTS[index] : 0;
   });
 }
 

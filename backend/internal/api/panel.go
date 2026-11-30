@@ -12,12 +12,12 @@ import (
 
 	"golang.org/x/crypto/bcrypt"
 
-	"eurovision-voting/backend/internal/eurovision"
-	"eurovision-voting/backend/internal/store"
+	"easy-voting/backend/internal/store"
+	"easy-voting/backend/internal/voting"
 )
 
 // statsRealm is the Basic auth challenge for a voting's statistics panel.
-const statsRealm = `Basic realm="eurovision-stats"`
+const statsRealm = `Basic realm="easy-voting-stats"`
 
 // panelStyle is the shared dark inline CSS of the organizer pages.
 const panelStyle = `
@@ -76,7 +76,7 @@ var panelTemplate = template.Must(template.New("panel").Parse(`<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Statystyki — Eurovision Easy Voting</title>
+<title>Statystyki — Easy Voting</title>
 <style>` + panelStyle + `</style>
 </head>
 <body>
@@ -176,7 +176,7 @@ var confirmTemplate = template.Must(template.New("confirm").Parse(`<!DOCTYPE htm
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Usunąć głosowanie? — Eurovision Easy Voting</title>
+<title>Usunąć głosowanie? — Easy Voting</title>
 <style>` + panelStyle + `</style>
 </head>
 <body>
@@ -197,7 +197,7 @@ var deletedTemplate = template.Must(template.New("deleted").Parse(`<!DOCTYPE htm
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Usunięto — Eurovision Easy Voting</title>
+<title>Usunięto — Easy Voting</title>
 <style>` + panelStyle + `</style>
 </head>
 <body>
@@ -384,7 +384,7 @@ func (s *Server) buildPanel(r *http.Request, v store.Voting) (panelData, error) 
 			}
 		}
 		for i, st := range stats {
-			label := eurovision.FormatSongLabel(st.Country, nullYear(st.Year), st.Artist, st.Title, st.VideoID)
+			label := voting.FormatSongLabel(st.Country, nullYear(st.Year), st.Artist, st.Title, st.VideoID)
 			data.Stats = append(data.Stats, panelStatsRow{
 				Place:         i + 1,
 				VideoID:       st.VideoID,

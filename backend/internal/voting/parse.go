@@ -1,4 +1,4 @@
-package eurovision
+package voting
 
 import (
 	"net/url"

@@ -1,4 +1,4 @@
-# Eurovision Easy Voting — backend
+# Easy Voting — backend
 
 A small, dependency-light Go HTTP service that stores voting submissions in
 PostgreSQL. Designed to be self-hosted on a home server with podman. Stdlib
@@ -18,7 +18,7 @@ backend/
 │   └── sqlc.yaml             # sqlc config -> internal/db
 ├── internal/api/             # HTTP handlers, CORS, static file serving
 ├── internal/db/              # sqlc-generated code (committed; no codegen at deploy time)
-├── internal/eurovision/      # points scale + voting key logic (mirrors js/logic)
+├── internal/voting/      # points scale + voting key logic (mirrors js/logic)
 ├── internal/store/           # Store interface + sqlc-backed PostgreSQL implementation
 ├── Containerfile             # multi-stage podman build
 └── compose.yaml              # app + postgres:17-alpine stack
@@ -52,7 +52,7 @@ env vars are gone and `/dashboard` returns 404. The organizer side is:
      (`https://www.youtube.com/oembed`) — organizer-time only, once per song
      at creation, with bounded concurrency and timeouts; parsed values are
      never overwritten. When the video title itself matches the common
-     Eurovision-upload shape "Artist - Title (Country) … Year …", the
+     contest-upload shape "Artist - Title (Country) … Year …", the
      country/year are parsed out of it too. This needs outbound internet;
      offline every failure is graceful (fields stay empty, the row gets a
      "uzupełnij ręcznie" warning). "Wróć do edycji" returns to step 1 with the original
@@ -66,7 +66,7 @@ env vars are gone and `/dashboard` returns 404. The organizer side is:
 - **`GET /stats/{code}`** — a voting's **own statistics panel** behind its
   PIN: browser-native Basic auth where the username is ignored (enter
   anything) and the password is the voting's PIN. No PIN, wrong PIN → 401
-  with `WWW-Authenticate: Basic realm="eurovision-stats"`. Unknown code → 404.
+  with `WWW-Authenticate: Basic realm="easy-voting-stats"`. Unknown code → 404.
   Votings created before the PIN existed (empty `pin_hash`) → 404 until a
   PIN is set. The panel shows the vote count, Top 3 podium, "Statystyki
   utworów", the "Rozkład punktów" histogram and every submission (with the
@@ -110,7 +110,7 @@ through the canonical label built from the normalized record:
 
 - `POST /api/votings/{votingKey}/submissions` — store a submission;
   `votingKey` is the voting's YouTube IDs, **unique, sorted lexicographically,
-  comma-joined** (e.g. `abcdEFGH123,zyxwVUTS987`). Server computes Eurovision
+  comma-joined** (e.g. `abcdEFGH123,zyxwVUTS987`). Server computes the
   points (12,10,8,7,6,5,4,3,2,1; 0 from position 11 in votings with more than
   10 songs). `201 {"id":1,"received":3}`; validation errors are
   `400 {"error":"..."}`. Optional `"code"` field: when it names a voting whose
@@ -137,7 +137,7 @@ through the canonical label built from the normalized record:
   Basic auth (`username:pin`): every submission the user ever sent, newest
   first, across all votings, with the voting title and the ranked songs.
   Wrong/missing credentials → 401 with
-  `WWW-Authenticate: Basic realm="eurovision-user"`. Example:
+  `WWW-Authenticate: Basic realm="easy-voting-user"`. Example:
   `curl -u ola.n:1234 http://localhost:8080/me`.
 
 ## Running locally (Go only)
@@ -145,7 +145,7 @@ through the canonical label built from the normalized record:
 ```sh
 # against any reachable PostgreSQL:
 cd backend
-DATABASE_URL="postgres://user:pass@localhost:5432/eurovision?sslmode=disable" \
+DATABASE_URL="postgres://user:pass@localhost:5432/easyvoting?sslmode=disable" \
 ALLOWED_ORIGINS="*" \
 go run ./cmd/server
 ```
@@ -154,12 +154,12 @@ go run ./cmd/server
 
 ```sh
 cd backend
-podman build -t eurovision-backend .
+podman build -t easy-voting-backend .
 
-podman run -d --name eurovision-backend -p 8080:8080 \
-  -e DATABASE_URL="postgres://user:pass@10.0.0.5:5432/eurovision?sslmode=disable" \
+podman run -d --name easy-voting-backend -p 8080:8080 \
+  -e DATABASE_URL="postgres://user:pass@10.0.0.5:5432/easyvoting?sslmode=disable" \
   -e ALLOWED_ORIGINS="*" \
-  eurovision-backend
+  easy-voting-backend
 ```
 
 To point `DATABASE_URL` at an existing PostgreSQL on the *host machine*, use
@@ -167,7 +167,7 @@ To point `DATABASE_URL` at an existing PostgreSQL on the *host machine*, use
 is not your host):
 
 ```sh
--e DATABASE_URL="postgres://user:pass@host.containers.internal:5432/eurovision?sslmode=disable"
+-e DATABASE_URL="postgres://user:pass@host.containers.internal:5432/easyvoting?sslmode=disable"
 ```
 
 ## Running with podman-compose (app + fresh PostgreSQL)
@@ -177,12 +177,12 @@ cd backend
 podman-compose up -d --build   # or: podman compose up -d --build
 
 # app on http://localhost:8080, postgres not published to the host
-podman logs -f eurovision-app
+podman logs -f easy-voting-app
 ```
 
 `compose.yaml` runs `postgres:17-alpine` with a named volume
-(`eurovision-pgdata`) for persistence, and the app with
-`DATABASE_URL=postgres://eurovision:eurovision@postgres:5432/eurovision?sslmode=disable`.
+(`easy-voting-pgdata`) for persistence, and the app with
+`DATABASE_URL=postgres://easyvoting:easyvoting@postgres:5432/easyvoting?sslmode=disable`.
 The app waits for the `pg_isready` healthcheck. Postgres data survives
 `podman-compose down` and is removed only with `podman-compose down -v`.
 

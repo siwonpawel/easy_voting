@@ -19,9 +19,9 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/crypto/bcrypt"
 
-	"eurovision-voting/backend/db"
-	db "eurovision-voting/backend/internal/db"
-	"eurovision-voting/backend/internal/eurovision"
+	"easy-voting/backend/db"
+	db "easy-voting/backend/internal/db"
+	"easy-voting/backend/internal/voting"
 )
 
 // maxCodeAttempts bounds short-code generation retries on collision.
@@ -83,7 +83,7 @@ func Migrate(databaseURL string) error {
 // the user's PIN is verified (user created on first use) in the same
 // transaction and the submission is linked via user_id; a wrong PIN
 // aborts with ErrInvalidPin and stores nothing.
-func (s *PostgresStore) CreateSubmission(ctx context.Context, votingKey, code string, acct *Account, payload eurovision.SubmissionPayload) (int64, time.Time, error) {
+func (s *PostgresStore) CreateSubmission(ctx context.Context, votingKey, code string, acct *Account, payload voting.SubmissionPayload) (int64, time.Time, error) {
 	raw, err := json.Marshal(payload)
 	if err != nil {
 		return 0, time.Time{}, fmt.Errorf("encode payload: %w", err)
@@ -201,7 +201,7 @@ func (s *PostgresStore) CreateSubmission(ctx context.Context, votingKey, code st
 	// unlinked rows via their fallback columns, linked rows through
 	// their canonical songs record.
 	if votingCode != nil {
-		songs := make([]eurovision.Song, 0, len(payload.Ranked)+len(payload.Unranked))
+		songs := make([]voting.Song, 0, len(payload.Ranked)+len(payload.Unranked))
 		for _, rs := range payload.Ranked {
 			songs = append(songs, rs.Song)
 		}
@@ -312,7 +312,7 @@ func (s *PostgresStore) CreateVotingWithSongs(ctx context.Context, title string,
 		ids = append(ids, song.VideoID)
 	}
 	videoIDs := strings.Join(ids, ",")
-	votingKey := eurovision.VotingKeyFromIDs(ids)
+	votingKey := voting.VotingKeyFromIDs(ids)
 
 	var lastErr error
 	for attempt := 0; attempt < maxCodeAttempts; attempt++ {
@@ -532,7 +532,7 @@ func (s *PostgresStore) ListUserSubmissions(ctx context.Context, username string
 }
 
 // decodePayload decodes a stored JSONB payload.
-func decodePayload(raw []byte, payload *eurovision.SubmissionPayload) error {
+func decodePayload(raw []byte, payload *voting.SubmissionPayload) error {
 	if err := json.Unmarshal(raw, payload); err != nil {
 		return fmt.Errorf("decode payload: %w", err)
 	}

@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"eurovision-voting/backend/internal/eurovision"
-	"eurovision-voting/backend/internal/store"
+	"easy-voting/backend/internal/store"
+	"easy-voting/backend/internal/voting"
 )
 
 // createViaForm posts the dashboard create form and returns the response.
@@ -52,7 +52,7 @@ func TestTotalsAndHistoryIncludeCountryYear(t *testing.T) {
 	lines := strings.Split(strings.TrimSpace(videos), "\n")
 	songs := []store.NewSong{}
 	for _, line := range lines {
-		parsed := eurovision.ParseSongLine(line)
+		parsed := voting.ParseSongLine(line)
 		songs = append(songs, store.NewSong{
 			VideoID: parsed.VideoID, Country: parsed.Country, Year: parsed.Year,
 			Artist: parsed.Artist, Title: parsed.Title,
@@ -126,7 +126,7 @@ func TestMeRendersNormalizedLabels(t *testing.T) {
 			"Polska 2025 - Justyna Steczkowska - GAJA eg5RtEX1zJ0"), "\n")
 	songs := []store.NewSong{}
 	for _, line := range lines {
-		parsed := eurovision.ParseSongLine(line)
+		parsed := voting.ParseSongLine(line)
 		songs = append(songs, store.NewSong{
 			VideoID: parsed.VideoID, Country: parsed.Country, Year: parsed.Year,
 			Artist: parsed.Artist, Title: parsed.Title,

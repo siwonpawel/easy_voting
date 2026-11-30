@@ -19,7 +19,7 @@
  * @returns {string}
  */
 export function formatResults(ranked, unranked = []) {
-  const lines = ['Moje wyniki głosowania na Eurowizję'];
+  const lines = ['Moje wyniki głosowania'];
 
   ranked.forEach((song, index) => {
     const points = Number.isFinite(song.points) ? song.points : 0;

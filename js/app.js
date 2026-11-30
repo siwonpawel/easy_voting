@@ -1,5 +1,5 @@
 /**
- * Eurovision Easy Voting — UI layer.
+ * Easy Voting — UI layer.
  *
  * All parsing, points, draft and result formatting lives in ./logic/*.js and is
  * DOM-free. This file wires that logic to the page, localStorage, the YouTube
@@ -705,8 +705,8 @@ function setupSendFeature() {
   sendEls.historyBtn.addEventListener('click', loadHistory);
 }
 
-const VOTER_STORAGE_KEY = 'eurovision-easy-voting:voter';
-const USERNAME_STORAGE_KEY = 'eurovision-easy-voting:username';
+const VOTER_STORAGE_KEY = 'easy-voting:voter';
+const USERNAME_STORAGE_KEY = 'easy-voting:username';
 
 /** The remembered voter name; storage failures never break the app. */
 function readVoterName() {

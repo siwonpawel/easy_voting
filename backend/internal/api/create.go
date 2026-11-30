@@ -14,8 +14,8 @@ import (
 
 	"golang.org/x/crypto/bcrypt"
 
-	"eurovision-voting/backend/internal/eurovision"
-	"eurovision-voting/backend/internal/store"
+	"easy-voting/backend/internal/store"
+	"easy-voting/backend/internal/voting"
 )
 
 const maxWizardTitleLength = 200
@@ -87,7 +87,7 @@ var wizardStep1Template = template.Must(template.New("create1").Parse(`<!DOCTYPE
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Nowe głosowanie — Eurovision Easy Voting</title>
+<title>Nowe głosowanie — Easy Voting</title>
 <style>` + panelStyle + `
   form.wizard { display: grid; gap: .7rem; max-width: 40rem; margin-top: .5rem; }
   textarea { font-family: ui-monospace, monospace; font-size: .85em; }
@@ -132,7 +132,7 @@ var wizardStep2Template = template.Must(template.New("create2").Parse(`<!DOCTYPE
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Sprawdź utwory — Eurovision Easy Voting</title>
+<title>Sprawdź utwory — Easy Voting</title>
 <style>` + panelStyle + `
   input.cell { width: 100%; box-sizing: border-box; }
   .actions { display: flex; gap: .6rem; margin-top: 1rem; }
@@ -196,7 +196,7 @@ var wizardSuccessTemplate = template.Must(template.New("create3").Parse(`<!DOCTY
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Głosowanie utworzone — Eurovision Easy Voting</title>
+<title>Głosowanie utworzone — Easy Voting</title>
 <style>` + panelStyle + `
   .bigcode { font-size: 2.2rem; font-weight: 700; color: #ffd76e; letter-spacing: .08em; }
 </style>
@@ -251,7 +251,7 @@ func (s *Server) handleCreatePreview(w http.ResponseWriter, r *http.Request) {
 		if line == "" {
 			continue
 		}
-		parsed := eurovision.ParseSongLine(line)
+		parsed := voting.ParseSongLine(line)
 		if parsed.VideoID == "" {
 			data.Dropped = append(data.Dropped, wizardDropped{Line: line, Warning: "brak linku do YouTube"})
 			continue
@@ -343,7 +343,7 @@ func (s *Server) prefillSongDetails(ctx context.Context, rows []wizardRow) {
 				// assignment below only fills empty fields).
 				artistVal, titleVal := author, videoTitle
 				countryVal, yearVal := "", 0
-				if info, ok := eurovision.ParseOEmbedTitle(videoTitle); ok {
+				if info, ok := voting.ParseOEmbedTitle(videoTitle); ok {
 					if info.Artist != "" {
 						artistVal = info.Artist
 					}
@@ -395,7 +395,7 @@ func (s *Server) handleCreatePersist(w http.ResponseWriter, r *http.Request) {
 	for i := 0; i < count; i++ {
 		prefix := "song_" + strconv.Itoa(i) + "_"
 		id := strings.TrimSpace(r.PostFormValue(prefix + "id"))
-		if !eurovision.ValidSongID(id) {
+		if !voting.ValidSongID(id) {
 			s.renderWizardStep2(w, r, http.StatusBadRequest, form, "Nieprawidłowy identyfikator utworu: "+id)
 			return
 		}

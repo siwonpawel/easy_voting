@@ -7,7 +7,7 @@
  * while different votings stay independent.
  */
 
-export const DRAFT_PREFIX = 'eurovision-easy-voting:draft:v1:';
+export const DRAFT_PREFIX = 'easy-voting:draft:v1:';
 export const DRAFT_VERSION = 1;
 
 /**
