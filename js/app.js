@@ -3,10 +3,10 @@
  *
  * All parsing, points, draft and result formatting lives in ./logic/*.js and is
  * DOM-free. This file wires that logic to the page, localStorage, the YouTube
- * oEmbed endpoint and the clipboard.
+ * oEmbed endpoint and the voting backend.
  */
 
-import { extractVideoIds, parseVParamDetailed } from './logic/parse.js';
+import { parseVParamDetailed } from './logic/parse.js';
 import { pointsForPosition } from './logic/points.js';
 import {
   createDraft,
@@ -21,10 +21,6 @@ const $ = (selector, root = document) => root.querySelector(selector);
 
 const els = {
   notice: $('#notice'),
-  builderPanel: $('#builder-panel'),
-  buildLinkBtn: $('#build-link-btn'),
-  builderClose: $('#builder-close'),
-  copyResultsBtn: $('#copy-results-btn'),
   resetBtn: $('#reset-btn'),
   emptyState: $('#empty-state'),
   voting: $('#voting'),
@@ -33,21 +29,6 @@ const els = {
   sandboxPanel: $('#sandbox-panel'),
   sandboxList: $('#sandbox-list'),
   sandboxSummary: $('#sandbox-summary'),
-  builderInput: $('#builder-input'),
-  builderCount: $('#builder-count'),
-  builderNotes: $('#builder-notes'),
-  builderChips: $('#builder-chips'),
-  builderClear: $('#builder-clear'),
-  votingUrl: $('#voting-url'),
-  copyLinkBtn: $('#copy-link-btn'),
-  openVotingBtn: $('#open-voting-btn'),
-  resultsDialog: $('#results-dialog'),
-  resultsText: $('#results-text'),
-  resultsNote: $('#results-note'),
-  copyResultsAgain: $('#copy-results-again'),
-  closeResults: $('#close-results'),
-  closeResultsX: $('#close-results-x'),
-  copyStatus: $('#copy-status'),
   toast: $('#toast'),
 };
 
@@ -63,10 +44,8 @@ const state = {
 };
 
 const ui = {
-  builderOpen: false,
-  builderIds: [],
   storageWarned: false,
-  /** Base URL of the optional results API (`?api=…`); null when absent or unparseable. */
+  /** Base URL of the voting backend (`?api=…`); null when absent or unparseable. */
   apiBase: null,
   /** Opaque voting code from short links (`?c=…`); null when absent or empty. */
   votingCode: null,
@@ -83,30 +62,30 @@ let sendEls = null;
 
 function init() {
   const params = new URLSearchParams(window.location.search);
-  const hasV = params.has('v');
   const rawV = params.getAll('v').join(',');
   const parsed = parseVParamDetailed(rawV);
   state.allIds = parsed.ids;
 
-  if (state.allIds.length > 0) {
+  ui.apiBase = parseApiParam(params.get('api'));
+  ui.votingCode = parseVotingCode(params.get('c'));
+
+  // Voting only works together with a backend (?v=…&api=…). Without a valid
+  // api the app renders the server-required empty state, whatever ?v= says.
+  const hasVoting = state.allIds.length > 0 && !!ui.apiBase;
+  if (hasVoting) {
     const draft = readDraft(state.allIds) ?? createDraft(state.allIds);
     state.ranked = draft.ranked;
     state.sandbox = draft.sandbox;
     state.metadata = draft.metadata;
+    setupSendFeature();
+  } else {
+    setupCreateVotingLink();
   }
-
-  // The builder starts folded, also on the empty state (home page).
-  ui.builderOpen = false;
-  ui.apiBase = parseApiParam(params.get('api'));
-  ui.votingCode = parseVotingCode(params.get('c'));
-  if (ui.apiBase) setupSendFeature();
-  if (state.allIds.length === 0) setupCreateVotingLink();
 
   bindEvents();
   render();
-  updateBuilder();
 
-  if (state.allIds.length > 0) {
+  if (hasVoting) {
     if (parsed.invalid.length > 0) {
       announce(
         `Pominięto ${parsed.invalid.length} ${polishPlural(parsed.invalid.length, [
@@ -125,25 +104,18 @@ function init() {
       );
     }
     loadMetadata(state.allIds);
-  } else if (hasV) {
-    announce(
-      'Ten link nie zawiera żadnych poprawnych 11-znakowych identyfikatorów YouTube. Zbuduj nowy link poniżej.',
-    );
   }
 }
 
 /* ---------------------------------------------------------------- Render */
 
 function render() {
-  const hasVoting = state.allIds.length > 0;
+  const hasVoting = state.allIds.length > 0 && !!ui.apiBase;
 
   els.voting.hidden = !hasVoting;
   els.emptyState.hidden = hasVoting;
-  els.copyResultsBtn.disabled = !hasVoting;
   els.resetBtn.disabled = !hasVoting;
   if (sendEls) sendEls.button.disabled = !hasVoting;
-
-  syncBuilderVisibility();
 
   if (hasVoting) {
     renderRanking();
@@ -316,36 +288,13 @@ function renderSandbox() {
 /* ---------------------------------------------------------------- Events */
 
 function bindEvents() {
-  els.buildLinkBtn.addEventListener('click', toggleBuilder);
-  els.builderClose.addEventListener('click', closeBuilder);
-  els.emptyState.addEventListener('click', (event) => {
-    if (event.target.closest('[data-open-builder]')) toggleBuilder();
-  });
-  els.copyResultsBtn.addEventListener('click', openResults);
   els.resetBtn.addEventListener('click', resetVoting);
-
-  els.builderInput.addEventListener('input', updateBuilder);
-  els.builderClear.addEventListener('click', () => {
-    els.builderInput.value = '';
-    updateBuilder();
-    els.builderInput.focus();
-  });
-  els.builderChips.addEventListener('click', onChipClick);
-  els.copyLinkBtn.addEventListener('click', copyLink);
-  els.openVotingBtn.addEventListener('click', openVoting);
 
   els.rankingList.addEventListener('click', onRankingClick);
   els.sandboxList.addEventListener('click', onSandboxClick);
 
   els.notice.addEventListener('click', (event) => {
     if (event.target.closest('.banner-close')) els.notice.hidden = true;
-  });
-
-  els.copyResultsAgain.addEventListener('click', onCopyAgain);
-  els.closeResults.addEventListener('click', () => closeModal(els.resultsDialog));
-  els.closeResultsX.addEventListener('click', () => closeModal(els.resultsDialog));
-  els.resultsDialog.addEventListener('click', (event) => {
-    if (event.target === els.resultsDialog) closeModal(els.resultsDialog);
   });
 
   document.addEventListener('dragstart', onDragStart);
@@ -548,115 +497,6 @@ function resetVoting() {
   announce('Głosowanie wyczyszczone. Wszystkie piosenki wróciły do piaskownicy.');
 }
 
-/* --------------------------------------------------------------- Builder */
-
-function syncBuilderVisibility() {
-  els.builderPanel.hidden = !ui.builderOpen;
-  els.buildLinkBtn.setAttribute('aria-expanded', String(ui.builderOpen));
-}
-
-function toggleBuilder() {
-  if (ui.builderOpen) closeBuilder();
-  else openBuilder();
-}
-
-function openBuilder() {
-  ui.builderOpen = true;
-  if (!els.builderInput.value.trim() && state.allIds.length > 0) {
-    els.builderInput.value = state.allIds.join('\n');
-    updateBuilder();
-  }
-  syncBuilderVisibility();
-  els.builderInput.focus();
-}
-
-function closeBuilder() {
-  ui.builderOpen = false;
-  syncBuilderVisibility();
-  els.buildLinkBtn.focus();
-}
-
-function updateBuilder() {
-  const result = extractVideoIds(els.builderInput.value);
-  ui.builderIds = result.ids;
-
-  const count = result.ids.length;
-  els.builderCount.textContent = count
-    ? `Gotowe piosenki: ${count}`
-    : 'Brak piosenek';
-
-  const notes = [];
-  if (result.duplicates.length > 0) {
-    notes.push(
-      `Pominięte duplikaty: ${result.duplicates.join(', ')}`,
-    );
-  }
-  if (result.invalid.length > 0) {
-    const shown = result.invalid.slice(0, 5).join(', ');
-    const more =
-      result.invalid.length > 5 ? ` …oraz ${result.invalid.length - 5} kolejnych` : '';
-    notes.push(`Nierozpoznane: ${shown}${more}`);
-  }
-  els.builderNotes.innerHTML = notes.map((note) => `<p>${esc(note)}</p>`).join('');
-
-  renderChips();
-  updateBuilderUrl();
-}
-
-function renderChips() {
-  els.builderChips.innerHTML = ui.builderIds
-    .map(
-      (id, index) => `
-      <li class="chip">
-        <span class="chip-index">${index + 1}</span>
-        <span class="chip-id">${id}</span>
-        <button type="button" class="chip-remove" data-remove-chip="${id}" aria-label="Usuń ${id} z linku do głosowania">×</button>
-      </li>`,
-    )
-    .join('');
-}
-
-function updateBuilderUrl() {
-  const url = ui.builderIds.length > 0 ? buildVotingUrl(ui.builderIds) : '';
-  els.votingUrl.value = url;
-  els.copyLinkBtn.disabled = !url;
-  els.openVotingBtn.disabled = !url;
-}
-
-function buildVotingUrl(ids) {
-  const base = window.location.href.split(/[?#]/)[0];
-  return `${base}?v=${ids.join(',')}`;
-}
-
-function onChipClick(event) {
-  const button = event.target.closest('[data-remove-chip]');
-  if (!button) return;
-
-  const id = button.dataset.removeChip;
-  ui.builderIds = ui.builderIds.filter((value) => value !== id);
-  els.builderInput.value = ui.builderIds.join('\n');
-  updateBuilder();
-  els.builderInput.focus();
-}
-
-async function copyLink() {
-  const url = els.votingUrl.value;
-  if (!url) return;
-
-  const ok = await copyText(url);
-  announce(
-    ok
-      ? 'Link do głosowania skopiowany do schowka.'
-      : 'Nie udało się skopiować automatycznie — zaznacz link i skopiuj go ręcznie.',
-  );
-  if (ok) flashButton(els.copyLinkBtn, 'Skopiowano!');
-}
-
-function openVoting() {
-  const url = els.votingUrl.value;
-  if (url) window.location.assign(url);
-}
-
 /* --------------------------------------------------------- Server voting */
 
 /**
@@ -695,13 +535,7 @@ async function probeSameOriginBackend() {
 
 function showCreateVotingLink(href) {
   const description = els.emptyState.querySelector('p');
-  const openBuilderBtn = els.emptyState.querySelector('[data-open-builder]');
-  if (!description || !openBuilderBtn) return;
-
-  const hint = document.createElement('p');
-  hint.className = 'hint';
-  hint.textContent =
-    'Z linków lokalnych albo z głosowaniem zbierającym wyniki na serwerze.';
+  if (!description) return;
 
   const link = document.createElement('a');
   link.className = 'btn btn-primary';
@@ -709,8 +543,7 @@ function showCreateVotingLink(href) {
   link.href = href;
   link.textContent = 'Utwórz głosowanie na serwerze';
 
-  description.after(hint);
-  openBuilderBtn.after(link);
+  description.after(link);
 }
 
 /* --------------------------------------------------------------- Results */
@@ -731,50 +564,6 @@ function buildResultsText() {
     return { id, artist: meta.artist, title: meta.title };
   });
   return formatResults(ranked, unranked);
-}
-
-function openResults() {
-  if (state.allIds.length === 0) return;
-
-  const text = buildResultsText();
-  els.resultsText.value = text;
-
-  const unranked = state.sandbox.length;
-  els.resultsNote.textContent = unranked
-    ? `Nie oceniono ${unranked} ${
-        unranked === 1 ? 'piosenki' : 'piosenek'
-      } — dołączono je na końcu z 0 pkt.`
-    : 'Wszystkie piosenki są w rankingu.';
-  els.copyStatus.textContent = '';
-
-  openModal(els.resultsDialog);
-  els.resultsText.focus();
-  els.resultsText.select();
-
-  copyText(text).then((ok) => {
-    els.copyStatus.textContent = ok
-      ? 'Skopiowano do schowka.'
-      : 'Automatyczna kopia nie powiodła się — naciśnij Ctrl/Cmd+C, aby skopiować zaznaczony tekst.';
-    if (!ok) {
-      els.resultsText.focus();
-      els.resultsText.select();
-    }
-  });
-}
-
-function onCopyAgain() {
-  const text = els.resultsText.value;
-  if (!text) return;
-
-  copyText(text).then((ok) => {
-    els.copyStatus.textContent = ok
-      ? 'Skopiowano do schowka.'
-      : 'Automatyczna kopia nie powiodła się — naciśnij Ctrl/Cmd+C, aby skopiować zaznaczony tekst.';
-    if (!ok) {
-      els.resultsText.focus();
-      els.resultsText.select();
-    }
-  });
 }
 
 function openModal(dialog) {
@@ -840,14 +629,14 @@ function setupSendFeature() {
   button.className = 'btn btn-ghost';
   button.id = 'send-results-btn';
   button.textContent = 'Wyślij wyniki';
-  els.copyResultsBtn.after(button);
+  els.resetBtn.before(button);
   button.addEventListener('click', openSendDialog);
 
   // ui.apiBase is a validated http(s) URL, so its origin always parses.
   const meOrigin = new URL(ui.apiBase).origin;
   const dialog = document.createElement('dialog');
   dialog.id = 'send-dialog';
-  dialog.className = 'results-dialog';
+  dialog.className = 'send-dialog';
   dialog.setAttribute('aria-labelledby', 'send-title');
   dialog.innerHTML = `
     <div class="dialog-head">
@@ -1182,41 +971,6 @@ function formatHistoryDate(iso) {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
-/* ------------------------------------------------------------- Clipboard */
-
-async function copyText(text) {
-  if (navigator.clipboard?.writeText && window.isSecureContext) {
-    try {
-      await navigator.clipboard.writeText(text);
-      return true;
-    } catch {
-      /* fall through to the manual fallback */
-    }
-  }
-  return legacyCopy(text);
-}
-
-function legacyCopy(text) {
-  const textarea = document.createElement('textarea');
-  textarea.value = text;
-  textarea.setAttribute('readonly', '');
-  textarea.style.position = 'fixed';
-  textarea.style.top = '-1000px';
-  textarea.style.opacity = '0';
-  document.body.appendChild(textarea);
-  textarea.select();
-  textarea.setSelectionRange(0, text.length);
-
-  let ok = false;
-  try {
-    ok = document.execCommand('copy');
-  } catch {
-    ok = false;
-  }
-  textarea.remove();
-  return ok;
-}
-
 /* ------------------------------------------------------------ Metadata */
 
 function loadMetadata(ids) {
@@ -1530,14 +1284,6 @@ function announce(message) {
   toastTimer = window.setTimeout(() => {
     els.toast.hidden = true;
   }, 4200);
-}
-
-function flashButton(button, text) {
-  const original = button.textContent;
-  button.textContent = text;
-  window.setTimeout(() => {
-    button.textContent = original;
-  }, 1600);
 }
 
 function esc(value) {
