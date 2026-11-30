@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta
       name="description"
-      content="Oceniaj piosenki eurowizyjne i kopiuj lub wysyłaj swoje głosy. Bez kont, bez śledzenia."
+      content="Oceniaj piosenki eurowizyjne i wysyłaj swoje głosy na serwer organizatora. Bez kont, bez śledzenia."
     />
     <meta name="theme-color" content="#080814" />
     <title>Eurovision Easy Voting</title>
@@ -29,16 +29,6 @@
           </div>
         </div>
         <div class="header-actions">
-          <button
-            class="btn btn-ghost"
-            id="build-link-btn"
-            type="button"
-            aria-expanded="false"
-            aria-controls="builder-panel"
-          >
-            Zbuduj link do głosowania
-          </button>
-          <button class="btn btn-primary" id="copy-results-btn" type="button">Kopiuj wyniki</button>
           <button class="btn btn-ghost btn-danger" id="reset-btn" type="button">
             Wyczyść / zacznij od nowa
           </button>
@@ -51,61 +41,13 @@
     </div>
 
     <main id="main" class="wrap">
-      <section id="builder-panel" class="panel builder" aria-labelledby="builder-title" hidden>
-        <div class="builder-head">
-          <div>
-            <h2 id="builder-title">Zbuduj link do głosowania</h2>
-            <p class="panel-sub">
-              Wklej linki YouTube lub 11-znakowe identyfikatory filmów — po jednym w wierszu lub oddzielone przecinkami.
-            </p>
-          </div>
-          <button class="btn btn-small btn-ghost" id="builder-close" type="button">Zamknij</button>
-        </div>
-
-        <label class="sr-only" for="builder-input">Linki YouTube lub identyfikatory filmów</label>
-        <textarea
-          id="builder-input"
-          rows="5"
-          spellcheck="false"
-          placeholder="https://www.youtube.com/watch?v=dQw4w9WgXcQ&#10;https://youtu.be/abcdEFGH123&#10;kJQP7kiw5Fk"
-        ></textarea>
-
-        <div class="builder-status">
-          <p id="builder-count" class="muted">Brak piosenek</p>
-          <button class="btn btn-small btn-ghost" id="builder-clear" type="button">Wyczyść</button>
-        </div>
-
-        <div id="builder-notes" class="builder-notes" role="status" aria-live="polite"></div>
-        <ul id="builder-chips" class="chips" aria-label="Piosenki w linku do głosowania"></ul>
-
-        <div class="url-row">
-          <label class="sr-only" for="voting-url">Wygenerowany link do głosowania</label>
-          <input
-            id="voting-url"
-            class="url-output"
-            type="text"
-            readonly
-            placeholder="Dodaj co najmniej jeden poprawny link YouTube, aby wygenerować link do głosowania"
-          />
-          <div class="url-actions">
-            <button class="btn btn-primary" id="copy-link-btn" type="button" disabled>Kopiuj link</button>
-            <button class="btn btn-ghost" id="open-voting-btn" type="button" disabled>Otwórz głosowanie</button>
-          </div>
-        </div>
-        <p class="hint">
-          Link do głosowania zawiera wyłącznie 11-znakowe identyfikatory filmów, więc jest krótki
-          i działa na każdym statycznym serwerze.
-        </p>
-      </section>
-
       <section id="empty-state" class="panel empty-state" hidden>
         <div class="empty-illustration" aria-hidden="true">★</div>
-        <h2>Nie wczytano głosowania</h2>
+        <h2>Wymagany serwer głosowania</h2>
         <p>
-          Otwórz link do głosowania albo zbuduj go z linków YouTube. Link do głosowania wygląda
-          tak: <code>?v=dQw4w9WgXcQ,abcdEFGH123</code>.
+          Głosowania są tworzone na serwerze organizatora. Otwórz link do głosowania, który
+          otrzymałeś, albo utwórz nowe głosowanie na serwerze.
         </p>
-        <button class="btn btn-primary" type="button" data-open-builder>Zbuduj link do głosowania</button>
       </section>
 
       <section id="voting" class="voting-layout" hidden>
@@ -136,27 +78,11 @@
       <div class="wrap footer-inner">
         <p>Wersja robocza zapisywana w tej przeglądarce.</p>
         <p>
-          Bez kont i bez śledzenia. Aplikacja działa w całości w przeglądarce — z parametrem
-          api wysyła wyniki na serwer organizatora. Pobierane są tylko miniatury i dane oEmbed z
-          YouTube.
+          Bez kont i bez śledzenia. Głosowanie działa razem z serwerem organizatora — wyniki
+          wysyłasz bezpośrednio na serwer. Pobierane są tylko miniatury i dane oEmbed z YouTube.
         </p>
       </div>
     </footer>
-
-    <dialog id="results-dialog" class="results-dialog" aria-labelledby="results-title">
-      <div class="dialog-head">
-        <h2 id="results-title">Twoje wyniki</h2>
-        <button class="icon-btn" id="close-results-x" type="button" aria-label="Zamknij wyniki">×</button>
-      </div>
-      <p id="results-note" class="muted"></p>
-      <label class="sr-only" for="results-text">Tekst wyników głosowania</label>
-      <textarea id="results-text" readonly rows="14" spellcheck="false"></textarea>
-      <div class="dialog-actions">
-        <button class="btn btn-primary" id="copy-results-again" type="button">Kopiuj ponownie</button>
-        <button class="btn btn-ghost" id="close-results" type="button">Zamknij</button>
-        <span id="copy-status" class="copy-status" role="status" aria-live="polite"></span>
-      </div>
-    </dialog>
 
     <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
   </body>
