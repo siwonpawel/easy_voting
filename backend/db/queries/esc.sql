@@ -117,6 +117,54 @@ WHERE (sqlc.narg('year')::int IS NULL OR e.year = sqlc.narg('year')::int)
 ORDER BY e.year DESC, e.place_final ASC NULLS LAST, e.place_contest ASC NULLS LAST, e.performer
 LIMIT sqlc.arg('limit');
 
+-- name: SearchESCEntriesFuzzy :many
+-- Fallback of SearchESCEntries for queries the strict substring match cannot
+-- answer (typos: "alcja" for "Alicja"). Same columns, same aliases, same year
+-- handling and same ORDER BY as the strict query, so the store maps both with
+-- one row mapper and results never change order depending on which ran; it is
+-- deliberately NOT ranked by similarity, which would make a second query's
+-- ordering differ from the first. A token now matches an entry when any
+-- normalized column contains it OR when pg_trgm's word_similarity of the
+-- token against that column reaches 'threshold'. word_similarity's first
+-- argument is the query token, the second the haystack; both sides are the
+-- already-folded *_norm forms because Go folds the tokens before the call.
+SELECT
+  e.year,
+  e.country_code,
+  c.name_en,
+  c.name_pl,
+  e.performer,
+  e.song,
+  e.place_contest,
+  e.place_final,
+  e.points_final,
+  e.points_tele_final,
+  e.points_jury_final,
+  e.sf_num,
+  e.place_sf,
+  e.points_sf,
+  e.running_final,
+  e.youtube_url,
+  (e.youtube_url IS NOT NULL AND e.youtube_url <> '')::bool AS has_youtube
+FROM esc_entries e
+JOIN esc_countries c ON c.code = e.country_code
+WHERE (sqlc.narg('year')::int IS NULL OR e.year = sqlc.narg('year')::int)
+  AND COALESCE((
+    SELECT bool_and(
+      c.name_en_norm LIKE '%' || t || '%'
+      OR c.name_pl_norm LIKE '%' || t || '%'
+      OR e.performer_norm LIKE '%' || t || '%'
+      OR e.song_norm LIKE '%' || t || '%'
+      OR word_similarity(t, e.performer_norm) >= sqlc.arg('threshold')::float8
+      OR word_similarity(t, e.song_norm) >= sqlc.arg('threshold')::float8
+      OR word_similarity(t, c.name_en_norm) >= sqlc.arg('threshold')::float8
+      OR word_similarity(t, c.name_pl_norm) >= sqlc.arg('threshold')::float8
+    )
+    FROM unnest(sqlc.arg('tokens')::text[]) AS t
+  ), true)
+ORDER BY e.year DESC, e.place_final ASC NULLS LAST, e.place_contest ASC NULLS LAST, e.performer
+LIMIT sqlc.arg('limit');
+
 -- name: ListESCContests :many
 -- The /esc year index: one row per edition with its entry count.
 SELECT

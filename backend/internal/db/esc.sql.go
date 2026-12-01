@@ -462,6 +462,125 @@ func (q *Queries) SearchESCEntries(ctx context.Context, arg SearchESCEntriesPara
 	return items, nil
 }
 
+const searchESCEntriesFuzzy = `-- name: SearchESCEntriesFuzzy :many
+SELECT
+  e.year,
+  e.country_code,
+  c.name_en,
+  c.name_pl,
+  e.performer,
+  e.song,
+  e.place_contest,
+  e.place_final,
+  e.points_final,
+  e.points_tele_final,
+  e.points_jury_final,
+  e.sf_num,
+  e.place_sf,
+  e.points_sf,
+  e.running_final,
+  e.youtube_url,
+  (e.youtube_url IS NOT NULL AND e.youtube_url <> '')::bool AS has_youtube
+FROM esc_entries e
+JOIN esc_countries c ON c.code = e.country_code
+WHERE ($1::int IS NULL OR e.year = $1::int)
+  AND COALESCE((
+    SELECT bool_and(
+      c.name_en_norm LIKE '%' || t || '%'
+      OR c.name_pl_norm LIKE '%' || t || '%'
+      OR e.performer_norm LIKE '%' || t || '%'
+      OR e.song_norm LIKE '%' || t || '%'
+      OR word_similarity(t, e.performer_norm) >= $2::float8
+      OR word_similarity(t, e.song_norm) >= $2::float8
+      OR word_similarity(t, c.name_en_norm) >= $2::float8
+      OR word_similarity(t, c.name_pl_norm) >= $2::float8
+    )
+    FROM unnest($3::text[]) AS t
+  ), true)
+ORDER BY e.year DESC, e.place_final ASC NULLS LAST, e.place_contest ASC NULLS LAST, e.performer
+LIMIT $4
+`
+
+type SearchESCEntriesFuzzyParams struct {
+	Year      *int32
+	Threshold float64
+	Tokens    []string
+	Limit     int32
+}
+
+type SearchESCEntriesFuzzyRow struct {
+	Year            int32
+	CountryCode     string
+	NameEn          string
+	NamePl          string
+	Performer       string
+	Song            string
+	PlaceContest    *int32
+	PlaceFinal      *int32
+	PointsFinal     *int32
+	PointsTeleFinal *int32
+	PointsJuryFinal *int32
+	SfNum           *int32
+	PlaceSf         *int32
+	PointsSf        *int32
+	RunningFinal    *int32
+	YoutubeUrl      *string
+	HasYoutube      bool
+}
+
+// Fallback of SearchESCEntries for queries the strict substring match cannot
+// answer (typos: "alcja" for "Alicja"). Same columns, same aliases, same year
+// handling and same ORDER BY as the strict query, so the store maps both with
+// one row mapper and results never change order depending on which ran; it is
+// deliberately NOT ranked by similarity, which would make a second query's
+// ordering differ from the first. A token now matches an entry when any
+// normalized column contains it OR when pg_trgm's word_similarity of the
+// token against that column reaches 'threshold'. word_similarity's first
+// argument is the query token, the second the haystack; both sides are the
+// already-folded *_norm forms because Go folds the tokens before the call.
+func (q *Queries) SearchESCEntriesFuzzy(ctx context.Context, arg SearchESCEntriesFuzzyParams) ([]SearchESCEntriesFuzzyRow, error) {
+	rows, err := q.db.Query(ctx, searchESCEntriesFuzzy,
+		arg.Year,
+		arg.Threshold,
+		arg.Tokens,
+		arg.Limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []SearchESCEntriesFuzzyRow
+	for rows.Next() {
+		var i SearchESCEntriesFuzzyRow
+		if err := rows.Scan(
+			&i.Year,
+			&i.CountryCode,
+			&i.NameEn,
+			&i.NamePl,
+			&i.Performer,
+			&i.Song,
+			&i.PlaceContest,
+			&i.PlaceFinal,
+			&i.PointsFinal,
+			&i.PointsTeleFinal,
+			&i.PointsJuryFinal,
+			&i.SfNum,
+			&i.PlaceSf,
+			&i.PointsSf,
+			&i.RunningFinal,
+			&i.YoutubeUrl,
+			&i.HasYoutube,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const upsertESCContest = `-- name: UpsertESCContest :exec
 INSERT INTO esc_contests (year, host_country, host_city)
 VALUES ($1, $2, $3)
