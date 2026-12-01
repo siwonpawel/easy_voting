@@ -429,6 +429,20 @@ func (m *memStore) DeleteVoting(_ context.Context, code string) error {
 	return nil
 }
 
+// SetVotingDeadline mirrors the postgres implementation: only the deadline of
+// the voting changes (nil clears it).
+func (m *memStore) SetVotingDeadline(_ context.Context, code string, deadline *time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	v, ok := m.votings[code]
+	if !ok {
+		return fmt.Errorf("voting %q: %w", code, store.ErrNotFound)
+	}
+	v.Deadline = deadline
+	m.votings[code] = v
+	return nil
+}
+
 // VoterSubmissions mirrors the postgres implementation: newest first,
 // capped at limit, with the total matching count.
 func (m *memStore) VoterSubmissions(_ context.Context, votingKey, voter string, limit int) ([]store.Submission, int, error) {

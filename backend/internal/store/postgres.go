@@ -548,6 +548,20 @@ func (s *PostgresStore) DeleteVoting(ctx context.Context, code string) error {
 	return nil
 }
 
+// SetVotingDeadline implements Store: the query behind it is a single
+// UPDATE of the deadline column, so nothing else about the voting can change
+// through this path. The panel checks the code exists beforehand; a row that
+// disappears in between keeps the update a no-op.
+func (s *PostgresStore) SetVotingDeadline(ctx context.Context, code string, deadline *time.Time) error {
+	if err := s.q.SetVotingDeadline(ctx, db.SetVotingDeadlineParams{
+		Deadline: toTimestamptz(deadline),
+		Code:     code,
+	}); err != nil {
+		return fmt.Errorf("update voting deadline: %w", err)
+	}
+	return nil
+}
+
 // VotingStats implements Store: the per-song aggregate is computed entirely
 // in SQL (see db/queries/stats.sql); rows map onto SongStats here. The
 // nullable fields (max/min points, positions) are reconstructed from

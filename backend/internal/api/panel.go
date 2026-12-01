@@ -75,6 +75,20 @@ const panelStyle = `
   .hint { color: #a6a6c3; font-size: .85em; font-weight: 400; }
   .error { background: #4a1d1d; border: 1px solid #7a2e2e; color: #ffb3b3;
            border-radius: .3rem; padding: .5rem .7rem; margin: .6rem 0; }
+  .ok { background: #1d3a24; border: 1px solid #2e7a45; color: #b6ffcf;
+        border-radius: .3rem; padding: .5rem .7rem; margin: .6rem 0; }
+  /* The 24-hour deadline control (see deadline.go): a date input next to a
+     time select, side by side where there is room. */
+  fieldset.deadline { border: 1px solid #2c2c44; border-radius: .4rem; margin: 0;
+                      padding: .45rem .8rem .6rem; display: grid; gap: .4rem; }
+  fieldset.deadline legend { padding: 0 .3rem; font-weight: 600; }
+  .deadline-fields { display: flex; flex-wrap: wrap; align-items: end; gap: .7rem; }
+  .deadline-form { display: flex; flex-wrap: wrap; align-items: end; gap: .7rem;
+                   margin: .5rem 0 .3rem; }
+  .deadline-form .actions { display: flex; gap: .5rem; }
+  a.button { display: inline-block; background: #37375a; color: #e8e8ef; border: 1px solid #4c4c7a;
+             border-radius: .3rem; padding: .35rem .9rem; text-decoration: none; }
+  a.button:hover { background: #4c4c7a; }
   .warn { background: #3d3118; border: 1px solid #7a6a2e; color: #ffe6a6;
           border-radius: .3rem; padding: .4rem .7rem; margin: .6rem 0; }
   .warn p { margin: .15rem 0; }
@@ -227,6 +241,32 @@ var panelTemplate = template.Must(template.New("panel").Parse(`<!DOCTYPE html>
 
 <section>
   <h3>Zarządzanie</h3>
+  <p class="hint">Utworów działającego głosowania nie da się już zmienić — skopiuj je do nowego,
+    popraw, co trzeba, i zapisz (nowe głosowanie dostanie własny kod).</p>
+  <p><a class="button" href="/create?from={{.Code}}">Skopiuj do nowego głosowania</a></p>
+  {{if .CanManage}}
+  <h3>Termin głosowania</h3>
+  <p class="count">Obecny termin: {{if .HasDeadline}}{{.Deadline}}{{else}}brak{{end}}</p>
+  {{if .DeadlineError}}<p class="error">{{.DeadlineError}}</p>{{end}}
+  {{if .Note}}<p class="ok">{{.Note}}</p>{{end}}
+  <form class="deadline-form" method="post" action="/stats/{{.Code}}/deadline">
+    <label>Data
+      <input type="date" name="deadline_date" value="{{.DeadlineForm.Date}}">
+    </label>
+    <label>Godzina (24h)
+      <select name="deadline_time">
+        <option value="">—</option>
+        {{range .DeadlineForm.Times}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Value}}</option>{{end}}
+      </select>
+    </label>
+    <div class="actions">
+      <button type="submit" name="action" value="save">Zapisz termin</button>
+      <button type="submit" name="action" value="clear" class="danger">Usuń termin</button>
+    </div>
+  </form>
+  <p class="hint">Zmiana terminu nie rusza niczego innego. Wydłużenie terminu po jego upływie
+    otwiera głosowanie ponownie.</p>
+  {{end}}
   <form method="post" action="/stats/{{.Code}}/delete">
     <button class="danger" type="submit">Usuń głosowanie</button>
   </form>
@@ -363,6 +403,20 @@ type panelData struct {
 	DistHeader  [11]int
 	DistRows    []panelDistRow
 	Submissions []panelSubmission
+
+	// CanManage is true when the request carries this voting's panel
+	// cookie: only then does the panel offer the deadline form (a closed
+	// voting's panel is public, but editing it is not).
+	CanManage bool
+	// HasDeadline reports whether the voting has a deadline at all; the
+	// deadline section renders "brak" otherwise.
+	HasDeadline bool
+	// DeadlineForm is the 24-hour date + time pair of the deadline editor.
+	DeadlineForm deadlineFields
+	// Note and DeadlineError are the outcome of the last panel action: a
+	// success note in Polish, or the reason the submitted term was rejected.
+	Note          string
+	DeadlineError string
 }
 
 // --- auth --------------------------------------------------------------------
@@ -480,8 +534,8 @@ func (s *Server) statsCookieValid(r *http.Request, v store.Voting) bool {
 
 // handleStatsPanel renders one voting's statistics panel. It is readable with
 // the panel cookie, and — once the voting's deadline has passed — without it:
-// results become public when voting closes. Everything else (the delete flow)
-// stays behind the PIN.
+// results become public when voting closes. Everything else (the delete flow
+// and the deadline editor) stays behind the PIN.
 func (s *Server) handleStatsPanel(w http.ResponseWriter, r *http.Request) {
 	v, ok := s.statsVoting(w, r)
 	if !ok {
@@ -491,13 +545,69 @@ func (s *Server) handleStatsPanel(w http.ResponseWriter, r *http.Request) {
 		s.writeStatsPIN(w, v, "", http.StatusOK)
 		return
 	}
+	s.renderPanel(w, r, v, http.StatusOK, "", "")
+}
+
+// renderPanel writes the panel of v, with an optional success note or deadline
+// error from the action that led here.
+func (s *Server) renderPanel(w http.ResponseWriter, r *http.Request, v store.Voting, status int, note, deadlineErr string) {
 	data, err := s.buildPanel(r, v)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	data.Note = note
+	data.DeadlineError = deadlineErr
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(status)
 	panelTemplate.Execute(w, data)
+}
+
+// handleStatsDeadline saves or clears the voting's deadline through the 24-hour
+// date + time controls. Like the delete flow it requires the panel cookie (a
+// closed voting's panel is public, its deadline is not), and it accepts a
+// closed voting on purpose: extending the deadline is how an organizer reopens
+// one. The form posts one action value — "save" (the default) or "clear" — so
+// clearing needs no second route; everything happens through the single
+// deadline-column UPDATE behind s.store.SetVotingDeadline.
+func (s *Server) handleStatsDeadline(w http.ResponseWriter, r *http.Request) {
+	v, ok := s.statsAuth(w, r)
+	if !ok {
+		return
+	}
+	const invalidTerm = "Nieprawidłowy termin — wybierz datę i godzinę (24h)."
+	var (
+		deadline *time.Time
+		note     = "Termin zapisany."
+		err      error
+	)
+	if r.PostFormValue("action") == "clear" {
+		note = "Termin usunięty."
+	} else {
+		combined, err := combineDeadline(r.PostFormValue("deadline_date"), r.PostFormValue("deadline_time"))
+		if err != nil || combined == "" {
+			s.renderPanel(w, r, v, http.StatusBadRequest, "",
+				"Nieprawidłowy termin — wybierz datę i godzinę (24h) albo użyj „Usuń termin”.")
+			return
+		}
+		if deadline, err = parseDeadline(combined); err != nil {
+			s.renderPanel(w, r, v, http.StatusBadRequest, "", invalidTerm)
+			return
+		}
+	}
+	if err := s.store.SetVotingDeadline(r.Context(), v.Code, deadline); err != nil {
+		http.Error(w, "failed to update the deadline", http.StatusInternalServerError)
+		return
+	}
+	// Re-read the voting so the panel header shows the deadline the edit
+	// just produced (the delete rule, the closed flag and the votes follow
+	// from it).
+	updated, err := s.store.GetVoting(r.Context(), v.Code)
+	if err != nil {
+		http.Error(w, "failed to load voting", http.StatusInternalServerError)
+		return
+	}
+	s.renderPanel(w, r, updated, http.StatusOK, note, "")
 }
 
 // votingClosed reports whether a voting's deadline has passed. From then on
@@ -539,6 +649,17 @@ func (s *Server) buildPanel(r *http.Request, v store.Voting) (panelData, error) 
 		VotingLink: s.publicBaseURL(r) + "/v/" + v.Code,
 		Deadline:   formatDeadline(v.Deadline),
 		DistHeader: store.DistPoints,
+		CanManage:  s.statsCookieValid(r, v),
+	}
+
+	// The deadline editor starts from the voting's current deadline (or
+	// empty fields when it has none).
+	data.HasDeadline = v.Deadline != nil
+	data.DeadlineForm = deadlineFieldsFor("", "")
+	if v.Deadline != nil {
+		data.DeadlineForm = deadlineFieldsFor(
+			v.Deadline.Format(deadlineDateLayout),
+			v.Deadline.Format(deadlineClockLayout))
 	}
 
 	stats, err := s.store.VotingStats(r.Context(), v.Code)

@@ -41,6 +41,22 @@ test('index.html ships the button hidden, styled like the other header buttons',
   assert.match(match[0], /Wyniki organizatora/);
 });
 
+test('the header brand is the home link (clean URL, plain header look)', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const html = await readFile(new URL('../index.html', import.meta.url), 'utf8');
+  const brand = html.match(/<a class="brand" href="\/"[^>]*>/);
+  assert.ok(brand, 'the header brand is not a link to /');
+  assert.match(brand[0], /aria-label="Easy Voting — strona główna"/);
+  // The title and its tagline stay inside the link, so nothing moved on screen.
+  assert.match(html, /<a class="brand" href="\/"(?s:[\s\S])*<h1>Easy Voting<\/h1>[\s\S]*<p class="tagline">/);
+  // No ?v=/?api=/?c= survives: "/" is the clean main page.
+  assert.ok(!html.includes('class="brand" href="/?'));
+
+  const css = await readFile(new URL('../css/styles.css', import.meta.url), 'utf8');
+  assert.match(css, /\.brand \{[^}]*color: inherit;/);
+  assert.match(css, /\.brand \{[^}]*text-decoration: none;/);
+});
+
 test('app.js reveals it only through statsPanelHref', async () => {
   const { readFile } = await import('node:fs/promises');
   const app = await readFile(new URL('../js/app.js', import.meta.url), 'utf8');

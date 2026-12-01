@@ -233,3 +233,20 @@ func (q *Queries) ListRecentVotings(ctx context.Context) ([]ListRecentVotingsRow
 	}
 	return items, nil
 }
+
+const setVotingDeadline = `-- name: SetVotingDeadline :exec
+UPDATE votings SET deadline = $1 WHERE code = $2
+`
+
+type SetVotingDeadlineParams struct {
+	Deadline pgtype.Timestamptz
+	Code     string
+}
+
+// The panel's deadline editor. It touches the deadline column only, so no
+// other field of the voting can change through it; NULL clears the deadline
+// (the voting then never closes).
+func (q *Queries) SetVotingDeadline(ctx context.Context, arg SetVotingDeadlineParams) error {
+	_, err := q.db.Exec(ctx, setVotingDeadline, arg.Deadline, arg.Code)
+	return err
+}

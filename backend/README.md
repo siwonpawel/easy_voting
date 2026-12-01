@@ -48,8 +48,14 @@ env vars are gone and `/dashboard` returns 404. The organizer side is:
 - **`GET /create`** — a public, guided creation wizard (no client-side
   JavaScript):
   1. Tytuł, Filmy (bulk paste, one song per line with optional metadata —
-     see the line format below), optional Deadline and a required **PIN**
-     (4–8 digits, entered twice).
+     see the line format below), an optional termin głosowania and a required
+     **PIN** (4–8 digits, entered twice). The deadline is a `date` input plus a
+     **24-hour** time select (`deadline_date` + `deadline_time`,
+     `00:00`–`23:45` in 15-minute steps) instead of one
+     `<input type="datetime-local">`, which renders 12-hour AM/PM times under
+     an en-US browser locale; the server assembles the pair into the voting's
+     `deadline` and rejects a date without a time (or vice versa) with
+     "Nieprawidłowy termin…".
   2. `POST /create/preview` — every line is parsed; the review step shows each
      song as **two rows**: the video's thumbnail with its raw YouTube title and
      link, then the **editable** kraj/rok/artysta/tytuł fields (country as a
@@ -74,6 +80,14 @@ env vars are gone and `/dashboard` returns 404. The organizer side is:
   3. `POST /create/persist` — the voting is stored (songs + normalized
      records + bcrypt PIN hash in one transaction) and a success page shows
      the code, the voting link `/v/{code}` and the stats link `/stats/{code}`.
+- **`GET /create?from={code}`** — the copy flow: the wizard opens with that
+  voting's song catalog prefilled into the Filmy textarea, one canonical line
+  per song (country/year/artist/title taken from the `songs` record, omitted
+  when unknown). The title and the PIN are **not** copied — the new voting
+  needs its own — and saving creates a **new** voting with a new code, leaving
+  the original untouched. Only a URL-safe code reaches the store; an unknown
+  or malformed one renders an empty wizard. The panel links here
+  ("Skopiuj do nowego głosowania").
 
 - **`GET /stats/{code}`** — a voting's **own statistics panel**, unlocked by an
   **in-page PIN form** (no HTTP Basic auth, so no browser user/password
@@ -106,6 +120,16 @@ env vars are gone and `/dashboard` returns 404. The organizer side is:
   page (`POST /stats/{code}/delete` → "Czy na pewno…" → `/delete/confirm`;
   deleting removes the voting and its short link, but never the votes —
   they stay, anonymously).
+  The panel also carries the **"Termin głosowania"** section (only while the
+  panel cookie is valid — a closed voting's panel is public, its deadline is
+  not): the current deadline or "brak", the same 24-hour date + time controls,
+  and `POST /stats/{code}/deadline` with `action=save` ("Zapisz termin") or
+  `action=clear` ("Usuń termin"). It answers with the re-rendered panel and a
+  short note ("Termin zapisany." / "Termin usunięty."); invalid values
+  re-render it with "Nieprawidłowy termin…" (status 400) and write nothing.
+  The update is a single `UPDATE votings SET deadline = $1` — no other column
+  can change through it — and a **closed voting accepts a new deadline too**,
+  which is how an organizer reopens one by extending it.
 
 - **`/create` is public by design.** On anything other than a trusted home
   network, put it behind a reverse proxy / network restriction — anyone who
@@ -212,12 +236,13 @@ through the canonical label built from the normalized record:
   revalidation cheap (`304 Not Modified`). Every other file in the directory
   keeps the default caching, and the route handlers above never go through
   that path.
-- `GET /create` (+ `POST /create/preview`, `POST /create/persist`) — the
-  public creation wizard; see "Organizer side" above.
-- `GET /stats/{code}` (+ the `POST /stats/{code}` PIN form and
-  `POST /stats/{code}/delete[/confirm]`) — a voting's statistics panel behind
-  its in-page PIN form / panel cookie; open without the PIN once the deadline
-  passed. See above.
+- `GET /create` (+ `POST /create/preview`, `POST /create/persist`, and
+  `?from={code}` to prefill a copy) — the public creation wizard; see
+  "Organizer side" above.
+- `GET /stats/{code}` (+ the `POST /stats/{code}` PIN form,
+  `POST /stats/{code}/deadline` and `POST /stats/{code}/delete[/confirm]`) — a
+  voting's statistics panel behind its in-page PIN form / panel cookie; open
+  without the PIN once the deadline passed. See above.
 - `GET /v/{code}` — public short link → 303 to
   `/?v=<videoIds>&api=<base>&c=<code>`; unknown code → 404. `<base>` is
   `PUBLIC_BASE_URL` when set, else the request's scheme+host.
