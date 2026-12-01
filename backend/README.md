@@ -86,7 +86,8 @@ plus the ESC search picker that appends lines to it — while **"Eurowizja"**
 hides the textarea and replaces it with a list builder whose songs can only come
 from `/api/esc/search` (entries without a YouTube link are disabled, clicking a
 suggestion appends the usual line to the hidden textarea, duplicates of the same
-country and year are refused, and every row can be removed again). Both modes
+country and year are refused, and every row can be dragged into a different
+order or removed again). Both modes
 post the same `videos` field, so preview and persist are untouched, and the
 radios carry no `name` at all — the server never learns (or cares) which mode
 was used. Without JavaScript the second mode is inert: it shows only a hint

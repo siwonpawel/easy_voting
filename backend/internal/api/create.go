@@ -113,7 +113,9 @@ var wizardStep1Template = template.Must(template.New("create1").Parse(`<!DOCTYPE
   .esc-list { list-style: none; display: grid; gap: .25rem; margin: 0; padding: 0; }
   .esc-row { display: flex; justify-content: space-between; align-items: center; gap: .5rem;
              background: #14141c; border: 1px solid #2c2c44; border-radius: .3rem;
-             padding: .3rem .5rem; font-weight: 400; }
+             padding: .3rem .5rem; font-weight: 400; cursor: grab; }
+  .esc-row.is-dragging { opacity: .45; cursor: grabbing; }
+  .esc-row.is-drop-target { border-color: #6c6cb0; box-shadow: inset 0 2px 0 #6c6cb0; }
   .esc-remove { background: transparent; border: 1px solid #7a2e2e; color: #ffb3b3;
                 padding: .1rem .45rem; font-size: .85em; }
   .esc-remove:hover { background: #4a1d1d; }
@@ -172,6 +174,7 @@ var wizardStep1Template = template.Must(template.New("create1").Parse(`<!DOCTYPE
         <span class="esc-title">Lista utworów</span>
         <span class="hint" id="esc-mode-count">0 utworów</span>
       </div>
+      <span class="hint">Przeciągnij wiersz w górę lub w dół, aby zmienić kolejność utworów.</span>
       <ul id="esc-mode-list" class="esc-list" aria-label="Utwory w głosowaniu"></ul>
     </div>
   </div>
@@ -339,6 +342,9 @@ var wizardStep1Template = template.Must(template.New("create1").Parse(`<!DOCTYPE
     if (!form || !textarea || !custom || !panel || !radioCustom || !radioEsc ||
         !input || !box || !list || !count) { return; }
 
+    // Row being dragged, as an index into the textarea's lines.
+    var dragIndex = null;
+
     // The builder is a live view of the textarea's non-empty lines.
     function lines() {
       var out = [];
@@ -405,6 +411,7 @@ var wizardStep1Template = template.Must(template.New("create1").Parse(`<!DOCTYPE
     function row(line, index) {
       var item = document.createElement('li');
       item.className = 'esc-row';
+      item.draggable = true;
       var label = document.createElement('span');
       label.className = 'esc-row-label';
       label.textContent = rowLabel(line);
@@ -412,6 +419,7 @@ var wizardStep1Template = template.Must(template.New("create1").Parse(`<!DOCTYPE
       remove.type = 'button';
       remove.className = 'esc-remove';
       remove.textContent = 'Usuń';
+      remove.draggable = false;
       remove.addEventListener('click', function () {
         var items = lines();
         items.splice(index, 1);
@@ -421,7 +429,53 @@ var wizardStep1Template = template.Must(template.New("create1").Parse(`<!DOCTYPE
       });
       item.appendChild(label);
       item.appendChild(remove);
+      wireDrag(item, index);
       return item;
+    }
+
+    // move reorders the list; the textarea stays the single source of truth,
+    // so dragging a row is nothing but a rewrite of its lines.
+    function move(from, to) {
+      var items = lines();
+      if (from === to || from < 0 || to < 0 || from >= items.length || to >= items.length) { return; }
+      var moved = items.splice(from, 1)[0];
+      items.splice(to, 0, moved);
+      setLines(items);
+      renderList();
+      showNotice('');
+    }
+
+    // wireDrag makes one row draggable up and down within the list.
+    function wireDrag(item, index) {
+      item.addEventListener('dragstart', function (event) {
+        dragIndex = index;
+        item.className = 'esc-row is-dragging';
+        if (event.dataTransfer) {
+          event.dataTransfer.effectAllowed = 'move';
+          event.dataTransfer.setData('text/plain', String(index));
+        }
+      });
+      item.addEventListener('dragover', function (event) {
+        if (dragIndex === null || dragIndex === index) { return; }
+        event.preventDefault();
+        if (event.dataTransfer) { event.dataTransfer.dropEffect = 'move'; }
+        item.className = 'esc-row is-drop-target';
+      });
+      item.addEventListener('dragleave', function () {
+        if (dragIndex !== null && dragIndex !== index) { item.className = 'esc-row'; }
+      });
+      item.addEventListener('drop', function (event) {
+        event.preventDefault();
+        var from = dragIndex;
+        dragIndex = null;
+        item.className = 'esc-row';
+        if (from === null) { return; }
+        move(from, index);
+      });
+      item.addEventListener('dragend', function () {
+        dragIndex = null;
+        item.className = 'esc-row';
+      });
     }
 
     // add is the only way songs enter the list in this mode.

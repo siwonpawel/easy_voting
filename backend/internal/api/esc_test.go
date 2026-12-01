@@ -1108,6 +1108,8 @@ func TestCreatePageModes(t *testing.T) {
 		`id="esc-mode-count"`,
 		`id="esc-mode-error"`,
 		"Dodaj co najmniej jeden utwór",
+		"Przeciągnij wiersz w górę lub w dół",
+		"'dragstart'",
 		"Tryb Eurowizja wymaga JavaScriptu — użyj trybu zwykłego.",
 		`name="videos"`,
 	} {
