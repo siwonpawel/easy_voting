@@ -69,6 +69,16 @@ ON CONFLICT (year, round, from_country, to_country) DO UPDATE SET
   tele_points  = EXCLUDED.tele_points,
   jury_points  = EXCLUDED.jury_points;
 
+-- name: DeleteESCYearVotes :exec
+-- The EurovisionAPI refresh (-escapi) owns every edition from 2023 on and
+-- replaces it wholesale, so the year it is about to write is cleared first.
+DELETE FROM esc_votes WHERE year = $1;
+
+-- name: DeleteESCYearEntries :exec
+-- See DeleteESCYearVotes: the entries of a refreshed edition go too, so a
+-- country the new source dropped cannot leave a stale row behind.
+DELETE FROM esc_entries WHERE year = $1;
+
 -- name: SearchESCEntries :many
 -- year NULL = every edition; tokens empty = every entry. Every token must
 -- match at least one of the normalized columns (country EN/PL, performer,

@@ -9,6 +9,28 @@ import (
 	"context"
 )
 
+const deleteESCYearEntries = `-- name: DeleteESCYearEntries :exec
+DELETE FROM esc_entries WHERE year = $1
+`
+
+// See DeleteESCYearVotes: the entries of a refreshed edition go too, so a
+// country the new source dropped cannot leave a stale row behind.
+func (q *Queries) DeleteESCYearEntries(ctx context.Context, year int32) error {
+	_, err := q.db.Exec(ctx, deleteESCYearEntries, year)
+	return err
+}
+
+const deleteESCYearVotes = `-- name: DeleteESCYearVotes :exec
+DELETE FROM esc_votes WHERE year = $1
+`
+
+// The EurovisionAPI refresh (-escapi) owns every edition from 2023 on and
+// replaces it wholesale, so the year it is about to write is cleared first.
+func (q *Queries) DeleteESCYearVotes(ctx context.Context, year int32) error {
+	_, err := q.db.Exec(ctx, deleteESCYearVotes, year)
+	return err
+}
+
 const eSCPointsVerification = `-- name: ESCPointsVerification :many
 SELECT
   e.year,

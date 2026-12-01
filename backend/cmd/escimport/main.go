@@ -1,11 +1,18 @@
-// Command escimport loads the Eurovision Song Contest reference dataset (the
-// esc_data CSV export) into the ESC tables of migration 000002.
+// Command escimport loads the Eurovision Song Contest reference data into the
+// ESC tables of migration 000002 from two sources:
 //
-// It is a one-shot maintenance tool, not part of the server: it applies the
-// pending migrations itself, upserts countries, contests, entries and votes in
-// one transaction through batched pgx pipelines, then reads the result back and
-// verifies it against the dataset's own point totals. Every write is an upsert,
-// so re-running it against the same export is safe.
+//   - the esc_data CSV export (-data), which covers 1956-2023, and
+//   - the EurovisionAPI dataset (-escapi, senior.json), which covers 1956-2026
+//     and is authoritative from 2023 on.
+//
+// Either flag may be given alone; with both, the CSV import runs first and the
+// JSON refresh replaces the 2023+ editions afterwards. It is a one-shot
+// maintenance tool, not part of the server: it applies the pending migrations
+// itself, writes the dataset in one transaction through batched pgx pipelines,
+// then reads the result back and verifies it against the sources' own point
+// totals. Every CSV write is an upsert and the refresh deletes the editions it
+// owns before inserting them, so re-running it against the same sources is
+// safe.
 package main
 
 import (
@@ -32,14 +39,11 @@ import (
 	"easy-voting/backend/internal/store"
 )
 
-// defaultDataDir is the working copy of the esc_data export on the maintainer's
-// machine; -data overrides it.
-const defaultDataDir = "/Users/pawelsiwon/Documents/git/python/esc_data"
-
-// Expected size of a full import. The importer fails when the dataset drifts
-// outside these bounds, because a changed export needs a human look before it
-// lands in the reference tables (1719 = the export's 1734 rows with the 15
-// split 2023 rows merged).
+// Expected size of the CSV-only import. The importer fails when the export
+// drifts outside these bounds, because a changed export needs a human look
+// before it lands in the reference tables (1719 = the export's 1734 rows with
+// the 15 split 2023 rows merged). With -escapi the counts are not hard-coded:
+// they are the rows the refresh leaves alone plus the rows the JSON carries.
 const (
 	wantCountries  = 53
 	wantContests   = 68
@@ -73,17 +77,21 @@ var countryAliases = map[string]string{"deu": "de"}
 
 func main() {
 	dsn := flag.String("db", os.Getenv("DATABASE_URL"), "PostgreSQL DSN (defaults to $DATABASE_URL)")
-	dataDir := flag.String("data", defaultDataDir, "directory holding the esc_data CSV export")
+	dataDir := flag.String("data", "", "directory holding the esc_data CSV export (1956-2023)")
+	escapiPath := flag.String("escapi", "", "path to the EurovisionAPI senior.json (1956-2026, authoritative from 2023)")
 	flag.Parse()
 	if *dsn == "" {
 		log.Fatal(`-db is required (or set DATABASE_URL), e.g. -db "$DATABASE_URL"`)
 	}
-	if err := run(context.Background(), *dsn, *dataDir); err != nil {
+	if *dataDir == "" && *escapiPath == "" {
+		log.Fatal(`nothing to import: give -data <esc_data dir> (CSV, 1956-2023), -escapi <senior.json> (1956-2026), or both`)
+	}
+	if err := run(context.Background(), *dsn, *dataDir, *escapiPath); err != nil {
 		log.Fatalf("escimport: %v", err)
 	}
 }
 
-func run(ctx context.Context, dsn, dataDir string) error {
+func run(ctx context.Context, dsn, dataDir, escapiPath string) error {
 	pool, err := pgxpool.New(ctx, dsn)
 	if err != nil {
 		return fmt.Errorf("connect: %w", err)
@@ -99,17 +107,39 @@ func run(ctx context.Context, dsn, dataDir string) error {
 		return fmt.Errorf("migrate: %w", err)
 	}
 
-	data, err := loadDataset(dataDir)
-	if err != nil {
-		return err
+	// Documented order: the CSV export, which owns every edition before
+	// minRefreshYear and carries the hosts, then the JSON, which replaces the
+	// editions from minRefreshYear on.
+	var data *dataset
+	var hosts map[int]db.UpsertESCContestParams
+	if dataDir != "" {
+		data, err = loadDataset(dataDir)
+		if err != nil {
+			return err
+		}
+		hosts = data.hosts
+		log.Printf("escimport: importing %d countries, %d contests, %d entries, %d votes from %s",
+			len(data.countries), len(data.contests), len(data.entries), len(data.votes), dataDir)
+		if err := importAll(ctx, pool, data); err != nil {
+			return err
+		}
 	}
-	log.Printf("escimport: importing %d countries, %d contests, %d entries, %d votes from %s",
-		len(data.countries), len(data.contests), len(data.entries), len(data.votes), dataDir)
 
-	if err := importAll(ctx, pool, data); err != nil {
-		return err
+	var refresh *escapiRefresh
+	var pre preRefreshState
+	if escapiPath != "" {
+		if refresh, err = loadESCAPI(escapiPath, hosts); err != nil {
+			return err
+		}
+		if pre, err = snapshotPreRefresh(ctx, pool); err != nil {
+			return err
+		}
+		refresh.prepareCountries(pre.countryCodes)
+		if err := refreshAll(ctx, pool, refresh); err != nil {
+			return err
+		}
 	}
-	return verifyImport(ctx, pool, data)
+	return verifyImport(ctx, pool, verifyInput{data: data, refresh: refresh, pre: pre})
 }
 
 // dataset is everything to write, in the order it has to be written.
@@ -118,6 +148,10 @@ type dataset struct {
 	contests  []db.UpsertESCContestParams
 	entries   []db.UpsertESCEntryParams
 	votes     []db.UpsertESCVoteParams
+
+	// hosts is esc_hosts.csv read as contest rows; the -escapi refresh takes the
+	// host of a refreshed edition from it.
+	hosts map[int]db.UpsertESCContestParams
 
 	skippedVotes []string // one description per dropped vote row
 }
@@ -165,10 +199,12 @@ func loadDataset(dataDir string) (*dataset, error) {
 		countrySet[country.Code] = true
 	}
 	data.votes, data.skippedVotes = buildVotes(rawVotes, rawSkipped, countrySet)
-	data.contests, err = buildContests(hosts, nameToCode, years)
+	var hostYears []int
+	data.hosts, hostYears, err = loadHosts(hosts, nameToCode)
 	if err != nil {
 		return nil, err
 	}
+	data.contests = buildContests(data.hosts, hostYears, years)
 	return data, nil
 }
 
@@ -444,15 +480,16 @@ func buildVotes(rows []rawVote, skipped []string, countrySet map[string]bool) ([
 	return votes, skipped
 }
 
-// buildContests pairs every edition the dataset covers with the host
-// information of esc_hosts.csv.
-func buildContests(hosts *csvTable, nameToCode map[string]string, years map[int]bool) ([]db.UpsertESCContestParams, error) {
+// loadHosts reads esc_hosts.csv into the contest row of every edition it lists.
+// Both the CSV import and the -escapi refresh take host information from here,
+// so a refreshed edition keeps the host the export knows about.
+func loadHosts(hosts *csvTable, nameToCode map[string]string) (map[int]db.UpsertESCContestParams, []int, error) {
 	col, err := hosts.columnIndex("Year", "Host Country", "Host City")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	hostByYear := make(map[int]csvRow, len(hosts.rows))
-	hostYears := make([]int, 0, len(hosts.rows))
+	byYear := make(map[int]db.UpsertESCContestParams, len(hosts.rows))
+	years := make([]int, 0, len(hosts.rows))
 	for _, row := range hosts.rows {
 		yearText := strings.TrimSpace(row.get(col, "Year"))
 		if !yearPattern.MatchString(yearText) {
@@ -460,28 +497,9 @@ func buildContests(hosts *csvTable, nameToCode map[string]string, years map[int]
 		}
 		year, convErr := strconv.Atoi(yearText)
 		if convErr != nil {
-			return nil, fmt.Errorf("esc_hosts.csv: year %q: %w", yearText, convErr)
+			return nil, nil, fmt.Errorf("esc_hosts.csv: year %q: %w", yearText, convErr)
 		}
-		hostByYear[year] = row
-		hostYears = append(hostYears, year)
-	}
-	sort.Ints(hostYears)
-
-	editionYears := make([]int, 0, len(years))
-	for year := range years {
-		editionYears = append(editionYears, year)
-	}
-	sort.Ints(editionYears)
-
-	contests := make([]db.UpsertESCContestParams, 0, len(editionYears))
-	for _, year := range editionYears {
 		contest := db.UpsertESCContestParams{Year: int32(year)}
-		row, ok := hostByYear[year]
-		if !ok {
-			log.Printf("escimport: warning: no host row for %d, host country and city left NULL", year)
-			contests = append(contests, contest)
-			continue
-		}
 		if city := strings.TrimSpace(row.get(col, "Host City")); city != "" {
 			contest.HostCity = &city
 		}
@@ -492,6 +510,28 @@ func buildContests(hosts *csvTable, nameToCode map[string]string, years map[int]
 				log.Printf("escimport: warning: %d: unmapped host country %q, left NULL", year, name)
 			}
 		}
+		byYear[year] = contest
+		years = append(years, year)
+	}
+	sort.Ints(years)
+	return byYear, years, nil
+}
+
+// buildContests pairs every edition the dataset covers with its host row.
+func buildContests(hosts map[int]db.UpsertESCContestParams, hostYears []int, years map[int]bool) []db.UpsertESCContestParams {
+	editionYears := make([]int, 0, len(years))
+	for year := range years {
+		editionYears = append(editionYears, year)
+	}
+	sort.Ints(editionYears)
+
+	contests := make([]db.UpsertESCContestParams, 0, len(editionYears))
+	for _, year := range editionYears {
+		contest, ok := hosts[year]
+		if !ok {
+			log.Printf("escimport: warning: no host row for %d, host country and city left NULL", year)
+			contest = db.UpsertESCContestParams{Year: int32(year)}
+		}
 		contests = append(contests, contest)
 	}
 
@@ -500,7 +540,7 @@ func buildContests(hosts *csvTable, nameToCode map[string]string, years map[int]
 			log.Printf("escimport: warning: esc_hosts.csv lists %d, which the dataset has no entries or votes for; skipped", year)
 		}
 	}
-	return contests, nil
+	return contests
 }
 
 // importAll writes the whole dataset in one transaction, in foreign-key order,
@@ -544,6 +584,106 @@ func importAll(ctx context.Context, pool *pgxpool.Pool, data *dataset) error {
 	}
 	log.Printf("escimport: committed %d statements", b.queued)
 	return nil
+}
+
+// refreshAll replaces the editions the JSON owns in one transaction: the new
+// countries it needs, the contest rows, then the delete + insert of every
+// refreshed year. Any error rolls everything back, so a failed refresh leaves
+// the previous data untouched.
+func refreshAll(ctx context.Context, pool *pgxpool.Pool, refresh *escapiRefresh) error {
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	b := &batcher{tx: tx, batch: &pgx.Batch{}}
+	q := db.New(b)
+
+	for _, country := range refresh.newCountries {
+		if err := q.UpsertESCCountry(ctx, country); err != nil {
+			return fmt.Errorf("upsert country %s: %w", country.Code, err)
+		}
+	}
+	for _, contest := range refresh.contests {
+		if err := q.UpsertESCContest(ctx, contest); err != nil {
+			return fmt.Errorf("upsert contest %d: %w", contest.Year, err)
+		}
+	}
+	for _, year := range refresh.editions {
+		if err := q.DeleteESCYearVotes(ctx, int32(year)); err != nil {
+			return fmt.Errorf("delete votes %d: %w", year, err)
+		}
+		if err := q.DeleteESCYearEntries(ctx, int32(year)); err != nil {
+			return fmt.Errorf("delete entries %d: %w", year, err)
+		}
+	}
+	for _, entry := range refresh.entries {
+		if err := q.UpsertESCEntry(ctx, entry); err != nil {
+			return fmt.Errorf("insert entry %d %s: %w", entry.Year, entry.CountryCode, err)
+		}
+	}
+	for _, vote := range refresh.votes {
+		if err := q.UpsertESCVote(ctx, vote); err != nil {
+			return fmt.Errorf("insert vote %d %s→%s: %w", vote.Year, vote.FromCountry, vote.ToCountry, err)
+		}
+	}
+	if err := b.flush(ctx); err != nil {
+		return fmt.Errorf("write: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit: %w", err)
+	}
+	log.Printf("escimport: replaced editions %d-%d with %d entries and %d votes through %d statements",
+		refresh.editions[0], refresh.editions[len(refresh.editions)-1],
+		len(refresh.entries), len(refresh.votes), b.queued)
+	return nil
+}
+
+// preRefreshState is what the database holds outside the editions the JSON
+// owns, read before the refresh deletes them. The refresh leaves those rows
+// untouched, so the verification's expected totals are this plus the JSON.
+type preRefreshState struct {
+	countryCodes map[string]bool // esc_countries codes before the refresh
+	contests     int             // esc_contests rows of the editions before minRefreshYear
+	entries      int             // esc_entries rows of the editions before minRefreshYear
+	votes        int             // esc_votes rows of the editions before minRefreshYear
+}
+
+// snapshotPreRefresh reads the counts above, so a refresh onto an empty
+// database and one onto a full CSV import are both checked exactly.
+func snapshotPreRefresh(ctx context.Context, pool *pgxpool.Pool) (preRefreshState, error) {
+	state := preRefreshState{countryCodes: make(map[string]bool)}
+	rows, err := pool.Query(ctx, "SELECT code FROM esc_countries")
+	if err != nil {
+		return state, fmt.Errorf("read esc_countries: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var code string
+		if err := rows.Scan(&code); err != nil {
+			return state, fmt.Errorf("read esc_countries: %w", err)
+		}
+		state.countryCodes[code] = true
+	}
+	if err := rows.Err(); err != nil {
+		return state, fmt.Errorf("read esc_countries: %w", err)
+	}
+	counts := []struct {
+		label string
+		query string
+		dest  *int
+	}{
+		{"esc_contests", "SELECT count(*) FROM esc_contests WHERE year < $1", &state.contests},
+		{"esc_entries", "SELECT count(*) FROM esc_entries WHERE year < $1", &state.entries},
+		{"esc_votes", "SELECT count(*) FROM esc_votes WHERE year < $1", &state.votes},
+	}
+	for _, count := range counts {
+		if err := pool.QueryRow(ctx, count.query, int32(minRefreshYear)).Scan(count.dest); err != nil {
+			return state, fmt.Errorf("count %s: %w", count.label, err)
+		}
+	}
+	return state, nil
 }
 
 // batcher is a db.DBTX that queues the generated statements into a pgx batch
@@ -595,11 +735,64 @@ type errRow struct{}
 
 func (errRow) Scan(...interface{}) error { return errBatchRead }
 
-// verifyImport reads the imported data back: the row counts and the point
-// totals of every entry that has a final result. It returns an error (so the
-// process exits non-zero) when a count is off, a vote row was skipped or an
-// entry's points disagree with its final-round votes.
-func verifyImport(ctx context.Context, pool *pgxpool.Pool, data *dataset) error {
+// verifyInput is what this run wrote: a nil data or refresh means that source
+// was not used.
+type verifyInput struct {
+	data    *dataset
+	refresh *escapiRefresh
+	pre     preRefreshState
+}
+
+// countCheck is one row of the summary table: a count query, the size it is
+// expected to have, and how to tell whether the two agree.
+type countCheck struct {
+	label  string
+	query  string
+	expect string
+	ok     func(int) bool
+}
+
+// exactCheck expects exactly want rows.
+func exactCheck(label, query string, want int) countCheck {
+	return countCheck{
+		label:  label,
+		query:  query,
+		expect: strconv.Itoa(want),
+		ok:     func(n int) bool { return n == want },
+	}
+}
+
+// countChecks builds the expected sizes of the four tables. Without -escapi
+// they are the known size of the export; with it they are the rows the refresh
+// leaves alone plus the rows the JSON carries, so a growing edition cannot make
+// the check silently stale.
+func countChecks(in verifyInput) []countCheck {
+	if in.refresh == nil {
+		return []countCheck{
+			exactCheck("esc_countries", "SELECT count(*) FROM esc_countries", wantCountries),
+			exactCheck("esc_contests", "SELECT count(*) FROM esc_contests", wantContests),
+			{
+				label:  "esc_entries",
+				query:  "SELECT count(*) FROM esc_entries",
+				expect: fmt.Sprintf("%d-%d", wantEntriesMin, wantEntriesMax),
+				ok:     func(n int) bool { return n >= wantEntriesMin && n <= wantEntriesMax },
+			},
+			exactCheck("esc_votes", "SELECT count(*) FROM esc_votes", wantVotes),
+		}
+	}
+	return []countCheck{
+		exactCheck("esc_countries", "SELECT count(*) FROM esc_countries", len(in.pre.countryCodes)+len(in.refresh.newCountries)),
+		exactCheck("esc_contests", "SELECT count(*) FROM esc_contests", in.pre.contests+len(in.refresh.editions)),
+		exactCheck("esc_entries", "SELECT count(*) FROM esc_entries", in.pre.entries+len(in.refresh.entries)),
+		exactCheck("esc_votes", "SELECT count(*) FROM esc_votes", in.pre.votes+len(in.refresh.votes)),
+	}
+}
+
+// verifyImport reads the data back: the row counts and the point totals of
+// every entry that has a final result. It returns an error (so the process
+// exits non-zero) when a count is off, a vote row was skipped or an entry's
+// points disagree with its final-round votes.
+func verifyImport(ctx context.Context, pool *pgxpool.Pool, in verifyInput) error {
 	q := db.New(pool)
 	rows, err := q.ESCPointsVerification(ctx)
 	if err != nil {
@@ -613,26 +806,10 @@ func verifyImport(ctx context.Context, pool *pgxpool.Pool, data *dataset) error 
 		}
 	}
 
-	checks := []struct {
-		label  string
-		query  string
-		expect string
-		ok     func(int) bool
-	}{
-		{"esc_countries", "SELECT count(*) FROM esc_countries", fmt.Sprint(wantCountries),
-			func(n int) bool { return n == wantCountries }},
-		{"esc_contests", "SELECT count(*) FROM esc_contests", fmt.Sprint(wantContests),
-			func(n int) bool { return n == wantContests }},
-		{"esc_entries", "SELECT count(*) FROM esc_entries", fmt.Sprintf("%d-%d", wantEntriesMin, wantEntriesMax),
-			func(n int) bool { return n >= wantEntriesMin && n <= wantEntriesMax }},
-		{"esc_votes", "SELECT count(*) FROM esc_votes", fmt.Sprint(wantVotes),
-			func(n int) bool { return n == wantVotes }},
-	}
-
 	var problems []string
 	fmt.Printf("\nESC reference import summary\n")
 	fmt.Printf("%-22s %8s  %-10s %s\n", "count", "rows", "expected", "status")
-	for _, check := range checks {
+	for _, check := range countChecks(in) {
 		var n int
 		if err := pool.QueryRow(ctx, check.query).Scan(&n); err != nil {
 			return fmt.Errorf("count %s: %w", check.label, err)
@@ -646,10 +823,21 @@ func verifyImport(ctx context.Context, pool *pgxpool.Pool, data *dataset) error 
 	}
 	fmt.Printf("%-22s %8d  %-10s %s\n", "entries verified", len(rows), "—", "points_final non-NULL")
 	fmt.Printf("%-22s %8d  %-10s %s\n", "point mismatches", len(mismatches), "0", "entry vs final votes")
-	fmt.Printf("%-22s %8d  %-10s %s\n", "votes skipped", len(data.skippedVotes), "0", "invalid rows")
+	if in.data != nil {
+		fmt.Printf("%-22s %8d  %-10s %s\n", "votes skipped", len(in.data.skippedVotes), "0", "invalid CSV rows")
+	}
+	if in.refresh != nil {
+		refreshProblems, err := verifyRefresh(ctx, pool, in.refresh)
+		if err != nil {
+			return err
+		}
+		problems = append(problems, refreshProblems...)
+	}
 
-	for _, detail := range data.skippedVotes {
-		log.Printf("escimport: warning: votes.csv %s", detail)
+	if in.data != nil {
+		for _, detail := range in.data.skippedVotes {
+			log.Printf("escimport: warning: votes.csv %s", detail)
+		}
 	}
 	for _, detail := range mismatches {
 		log.Printf("escimport: points mismatch: %s", detail)
@@ -657,14 +845,90 @@ func verifyImport(ctx context.Context, pool *pgxpool.Pool, data *dataset) error 
 	if len(mismatches) > 0 {
 		problems = append(problems, fmt.Sprintf("%d entries disagree with their final-round votes", len(mismatches)))
 	}
-	if len(data.skippedVotes) > 0 {
-		problems = append(problems, fmt.Sprintf("%d vote rows were skipped", len(data.skippedVotes)))
+	if in.data != nil && len(in.data.skippedVotes) > 0 {
+		problems = append(problems, fmt.Sprintf("%d vote rows were skipped", len(in.data.skippedVotes)))
 	}
 	if len(problems) > 0 {
 		return fmt.Errorf("verification failed:\n  - %s", strings.Join(problems, "\n  - "))
 	}
 	fmt.Println("\nimport verified")
 	return nil
+}
+
+// verifyRefresh prints the per-edition summary of the refreshed years and
+// checks every one of them against the JSON it came from.
+func verifyRefresh(ctx context.Context, pool *pgxpool.Pool, refresh *escapiRefresh) ([]string, error) {
+	entriesPerYear, err := countByKey(ctx, pool, "SELECT year, count(*) FROM esc_entries WHERE year >= $1 GROUP BY year")
+	if err != nil {
+		return nil, err
+	}
+	votesPerRound, err := countByRound(ctx, pool, "SELECT year, round, count(*) FROM esc_votes WHERE year >= $1 GROUP BY year, round")
+	if err != nil {
+		return nil, err
+	}
+
+	var problems []string
+	fmt.Printf("\nrefreshed editions (-escapi)\n")
+	fmt.Printf("%-6s %8s %10s %13s %13s\n", "year", "entries", "final", "semi-final-1", "semi-final-2")
+	for _, year := range refresh.editions {
+		if got, want := entriesPerYear[year], refresh.entryCount[year]; got != want {
+			problems = append(problems, fmt.Sprintf("%d has %d entries, the JSON has %d", year, got, want))
+		}
+		for _, round := range []string{"final", "semi-final-1", "semi-final-2"} {
+			if got, want := votesPerRound[year][round], refresh.roundVotes[year][round]; got != want {
+				problems = append(problems, fmt.Sprintf("%d %s has %d votes, the JSON has %d", year, round, got, want))
+			}
+		}
+		fmt.Printf("%-6d %8d %10d %13d %13d\n", year, entriesPerYear[year],
+			votesPerRound[year]["final"], votesPerRound[year]["semi-final-1"], votesPerRound[year]["semi-final-2"])
+	}
+	return problems, nil
+}
+
+// countByKey runs a "SELECT <int>, count(*)" query into a map.
+func countByKey(ctx context.Context, pool *pgxpool.Pool, query string) (map[int]int, error) {
+	rows, err := pool.Query(ctx, query, int32(minRefreshYear))
+	if err != nil {
+		return nil, fmt.Errorf("count refreshed editions: %w", err)
+	}
+	defer rows.Close()
+	counts := make(map[int]int)
+	for rows.Next() {
+		var key, n int
+		if err := rows.Scan(&key, &n); err != nil {
+			return nil, fmt.Errorf("count refreshed editions: %w", err)
+		}
+		counts[key] = n
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("count refreshed editions: %w", err)
+	}
+	return counts, nil
+}
+
+// countByRound runs a "SELECT <year>, <round>, count(*)" query into a nested map.
+func countByRound(ctx context.Context, pool *pgxpool.Pool, query string) (map[int]map[string]int, error) {
+	rows, err := pool.Query(ctx, query, int32(minRefreshYear))
+	if err != nil {
+		return nil, fmt.Errorf("count refreshed votes: %w", err)
+	}
+	defer rows.Close()
+	counts := make(map[int]map[string]int)
+	for rows.Next() {
+		var year, n int
+		var round string
+		if err := rows.Scan(&year, &round, &n); err != nil {
+			return nil, fmt.Errorf("count refreshed votes: %w", err)
+		}
+		if counts[year] == nil {
+			counts[year] = make(map[string]int, 3)
+		}
+		counts[year][round] = n
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("count refreshed votes: %w", err)
+	}
+	return counts, nil
 }
 
 // entryKey identifies one esc_entries row: the table's unique key.
