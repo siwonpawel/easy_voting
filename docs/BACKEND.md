@@ -92,13 +92,15 @@ migrations' data** — after the first deploy, populate it once with:
 ```bash
 cd backend
 DATABASE_URL='postgres://…' go run ./cmd/escimport \
-    -data /path/to/esc_data -escapi /path/to/senior.json
+    -data ./escdata -escapi ./escdata/senior.json
 ```
 
-`-data` is the `esc_data` CSV export (1956–2023); `-escapi` is the
-EurovisionAPI `senior.json`, which is authoritative from 2023 on (it replaces
-those editions wholesale, filling the 2023 semi-finals and the 2024–2026
-editions the CSV export lacks). Either flag works alone.
+The dataset itself is committed in `backend/escdata/`, so a fresh clone needs no
+downloads ([provenance](../backend/escdata/README.md)). `-data` is the Spijkervet
+CSV export bundled there (1956–2023); `-escapi` is the EurovisionAPI
+`senior.json`, which is authoritative from 2023 on (it replaces those editions
+wholesale, filling the 2023 semi-finals and the 2024–2026 editions the CSV
+export lacks). Either flag works alone, and both accept your own export instead.
 
 The importer is idempotent and self-verifying (it re-checks that every
 entry's `points_final` equals the sum of its final-round votes). On top of

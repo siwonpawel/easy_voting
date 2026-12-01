@@ -21,6 +21,7 @@ backend/
 ├── internal/db/              # sqlc-generated code (committed; no codegen at deploy time)
 ├── internal/voting/      # points scale + voting key logic (mirrors js/logic)
 ├── internal/store/           # Store interface + sqlc-backed PostgreSQL implementation
+├── escdata/                  # the bundled ESC dataset (snapshot) + its provenance README
 ├── Containerfile             # multi-stage podman build
 └── compose.yaml              # app + postgres:17-alpine stack
 ```
@@ -288,25 +289,30 @@ round (`ESCCountryYearVotes` behind `/api/esc/votes`), split by voting
 country, with the televote/jury halves offered only for rounds that publish
 them.
 
-The importer has two sources, each behind its own flag:
+The dataset is **committed to this repository** in `backend/escdata/` (snapshot
+2026-11-30: the CSVs plus `senior.json`, ~24 MB), so a fresh clone imports
+without any external files — see [`escdata/README.md`](escdata/README.md) for
+provenance and licensing. The importer has two sources, each behind its own flag:
 
 | Flag | Source | Covers | Role |
 |------|--------|--------|------|
-| `-data <dir>` | the `esc_data` CSV export (`esc_hosts_cc.csv`, `esc_hosts.csv`, `contestants.csv`, `votes.csv`) | 1956-2023 | every edition before 2023, and the hosts of all editions |
-| `-escapi <path>` | the [EurovisionAPI dataset](https://github.com/EurovisionAPI/dataset) release `2026.6`, `senior.json` ([download](https://github.com/EurovisionAPI/dataset/releases/download/2026.6/senior.json)) | 1956-2026 | authoritative from 2023 on |
+| `-data <dir>` | the bundled `escdata` CSV snapshot (`esc_hosts_cc.csv`, `esc_hosts.csv`, `contestants.csv`, `votes.csv`) — the Spijkervet export | 1956-2023 | every edition before 2023, and the hosts of all editions |
+| `-escapi <path>` | the [EurovisionAPI dataset](https://github.com/EurovisionAPI/dataset) release `2026.6`, `escdata/senior.json` | 1956-2026 | authoritative from 2023 on |
 
 `-db` falls back to `$DATABASE_URL` when omitted; give `-data`, `-escapi`, or
-both (with both, the CSV import runs first and the JSON refresh follows):
+both (with both, the CSV import runs first and the JSON refresh follows). The
+paths below point at the bundled `backend/escdata` snapshot (or your own export
+via the flags):
 
 ```sh
 cd backend
 # both sources: the full catalogue, current through 2026
 go run ./cmd/escimport -db "$DATABASE_URL" \
-    -data /path/to/esc_data -escapi /path/to/senior.json
+    -data ./escdata -escapi ./escdata/senior.json
 # CSV only (as before the JSON source existed)
-go run ./cmd/escimport -db "$DATABASE_URL" -data /path/to/esc_data
+go run ./cmd/escimport -db "$DATABASE_URL" -data ./escdata
 # JSON only: migrations + the 2023-2026 editions
-go run ./cmd/escimport -db "$DATABASE_URL" -escapi /path/to/senior.json
+go run ./cmd/escimport -db "$DATABASE_URL" -escapi ./escdata/senior.json
 ```
 
 The CSV export has no 2023 semi-final votes, no 2023 SF2 entry results and no
@@ -369,7 +375,8 @@ older editions does not change:
   `WLD` as the `wld` country;
 - country ids are the dataset's ISO codes lowercased (`SE` → `se`, `WLD` →
   `wld`); a code `esc_countries` does not know yet is inserted with its English
-  name from `countries.json` (same directory as `senior.json`, optional) and a
+  name from `countries.json` (same directory as `senior.json`, optional — not
+  part of the bundled snapshot, so the import logs one warning about it) and a
   Polish name from the importer's table, and an id that is no 2-letter code at
   all fails the import instead of being dropped;
 - quirks are kept as the source has them: 2024 Netherlands performed in SF2 and
