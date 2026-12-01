@@ -41,7 +41,10 @@ the exposed port).
 ## The voting flow
 
 1. **Create** — the organizer opens the **`/create` wizard** on the backend and
-   defines a voting (a set of YouTube songs).
+   defines a voting (a set of YouTube songs). **Only links to Eurovision songs
+   are allowed**: each pasted video is verified against YouTube's oEmbed
+   metadata at the review step, and lines whose title/channel carry no
+   "Eurovision"/"Eurowizja" marker are dropped.
 2. **Share** — the backend hands out a short link **`/v/{code}`**, which
    redirects to the app with the `v` (song IDs), `api` (backend base URL) and
    `c` (voting code) query parameters. A full link looks like:

@@ -13,8 +13,9 @@ import (
 	"eurovision-voting/backend/internal/eurovision"
 )
 
-// newOEmbedMock returns an oEmbed endpoint that reports
-// {"author_name": "Artist <id>", "title": "Title <id>"} for any video id.
+// newOEmbedMock returns an oEmbed endpoint that reports a Eurovision-marked
+// {"author_name": "Artist <id>", "title": "Artist <id> - Title <id> | Eurovision"}
+// for any video id, so the wizard's verification keeps the rows.
 func newOEmbedMock(t *testing.T) (*httptest.Server, *atomic.Int64) {
 	t.Helper()
 	var hits atomic.Int64
@@ -26,7 +27,7 @@ func newOEmbedMock(t *testing.T) (*httptest.Server, *atomic.Int64) {
 			id = id[i+2:]
 		}
 		w.Header().Set("Content-Type", "application/json")
-		w.Write([]byte(`{"author_name": "Artist ` + id + `", "title": "Title ` + id + `"}`))
+		w.Write([]byte(`{"author_name": "Artist ` + id + `", "title": "Artist ` + id + ` - Title ` + id + ` | Eurovision"}`))
 	})
 	ts := httptest.NewServer(mux)
 	t.Cleanup(ts.Close)
@@ -78,8 +79,9 @@ func TestPreviewDoesNotOverwriteParsedValues(t *testing.T) {
 	if strings.Contains(body, "Nie udało się pobrać szczegółów z YouTube") {
 		t.Error("fully parsed row must not carry an oEmbed warning")
 	}
-	if got := hits.Load(); got != 0 {
-		t.Errorf("oEmbed hits = %d, want 0 (nothing to prefill)", got)
+	// Verification looks up every pasted video, even fully parsed rows.
+	if got := hits.Load(); got != 1 {
+		t.Errorf("oEmbed hits = %d, want 1 (verification lookup)", got)
 	}
 }
 
@@ -117,8 +119,10 @@ func TestPreviewOEmbedFailureIsGraceful(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("preview status = %d", code)
 	}
-	if !strings.Contains(body, "Nie udało się pobrać szczegółów z YouTube — uzupełnij ręcznie.") {
-		t.Error("preview missing the oEmbed failure warning")
+	// The lookup failed, so the song could not be verified: the row stays
+	// (graceful, like the prefill) but carries an explicit warning.
+	if !strings.Contains(body, "Nie udało się pobrać szczegółów z YouTube — utwór nie został zweryfikowany") {
+		t.Error("preview missing the unverified-song warning")
 	}
 	for _, want := range []string{
 		`name="song_0_artist" value=""`,
@@ -143,7 +147,7 @@ func TestPreviewPrefillConcurrencyBound(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 		inflight.Add(-1)
 		w.Header().Set("Content-Type", "application/json")
-		w.Write([]byte(`{"author_name": "A", "title": "T"}`))
+		w.Write([]byte(`{"author_name": "A", "title": "T | Eurovision"}`))
 	}))
 	t.Cleanup(mock.Close)
 	ts, _ := newTestServer(Config{OEmbedBaseURL: mock.URL})
@@ -226,8 +230,9 @@ func TestPreviewPrefillsFromOEmbedTitleShape(t *testing.T) {
 
 func TestPreviewPrefillFallsBackWhenTitleUnparsable(t *testing.T) {
 	// The title truncates to nothing (only a parenthetical + year), so the
-	// heuristic gives up and the raw oEmbed values are used.
-	mock := newOEmbedFixedMock(t, "Some Channel", "(2014)")
+	// heuristic gives up and the raw oEmbed values are used. The Eurovision
+	// marker lives in the channel name, so verification still passes.
+	mock := newOEmbedFixedMock(t, "Some Eurovision Channel", "(2014)")
 	ts, _ := newTestServer(Config{OEmbedBaseURL: mock.URL})
 	defer ts.Close()
 
@@ -236,7 +241,7 @@ func TestPreviewPrefillFallsBackWhenTitleUnparsable(t *testing.T) {
 		t.Fatalf("preview status = %d", code)
 	}
 	for _, want := range []string{
-		`name="song_0_artist" value="Some Channel"`,
+		`name="song_0_artist" value="Some Eurovision Channel"`,
 		`name="song_0_title" value="(2014)"`,
 		`name="song_0_country" value=""`,
 		`name="song_0_year" value=""`,
@@ -270,5 +275,125 @@ func TestPreviewPrefillKeepsParsedCountryYear(t *testing.T) {
 		if !strings.Contains(body, want) {
 			t.Errorf("preview missing %q", want)
 		}
+	}
+}
+
+// newOEmbedPerIDMock answers per video id: ids mapped to true get a
+// Eurovision-marked title, the rest a plain music-video title.
+func newOEmbedPerIDMock(t *testing.T, eurovision map[string]bool) *httptest.Server {
+	t.Helper()
+	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id := r.URL.Query().Get("url")
+		if i := strings.LastIndex(id, "v="); i >= 0 {
+			id = id[i+2:]
+		}
+		title := "Artist - Song (Official Video)"
+		if eurovision[id] {
+			title = "Artist - Song (Eurovision 2025)"
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"author_name": "Artist", "title": "` + title + `"}`))
+	}))
+	t.Cleanup(mock.Close)
+	return mock
+}
+
+func TestPreviewDropsNonEurovisionSongs(t *testing.T) {
+	// aaaaaaaaaaa is a Eurovision upload, bbbbbbbbbbb is not.
+	mock := newOEmbedPerIDMock(t, map[string]bool{"aaaaaaaaaaa": true, "bbbbbbbbbbb": false})
+	ts, _ := newTestServer(Config{OEmbedBaseURL: mock.URL})
+	defer ts.Close()
+
+	videos := "https://youtu.be/aaaaaaaaaaa\nKotek https://youtu.be/bbbbbbbbbbb\n"
+	code, body := postWizard(t, ts, "/create/preview", wizardValues("Test", videos, "1234"))
+	if code != http.StatusOK {
+		t.Fatalf("preview status = %d, body = %s", code, body)
+	}
+	for _, want := range []string{
+		`name="song_0_id" value="aaaaaaaaaaa"`,
+		"Pominięte wiersze",
+		"Kotek https://youtu.be/bbbbbbbbbbb", // the original line shown
+		"to nie wygląda na utwór z Eurowizji",
+		"Pominięto 1 wiersz",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("preview missing %q", want)
+		}
+	}
+	if strings.Contains(body, "song_1_id") {
+		t.Error("the non-Eurovision song must not appear as a review row")
+	}
+}
+
+func TestPreviewAllNonEurovisionIsRejected(t *testing.T) {
+	mock := newOEmbedFixedMock(t, "Artist", "Artist - Song (Official Video)")
+	ts, _ := newTestServer(Config{OEmbedBaseURL: mock.URL})
+	defer ts.Close()
+
+	code, body := postWizard(t, ts, "/create/preview", wizardValues("Test", "https://youtu.be/bbbbbbbbbbb", "1234"))
+	if code != http.StatusBadRequest {
+		t.Fatalf("preview status = %d, body = %s", code, body)
+	}
+	if !strings.Contains(body, "Żaden wiersz nie jest potwierdzonym utworem z Eurowizji.") {
+		t.Error("preview missing the all-dropped error")
+	}
+}
+
+func TestPersistRejectsNonEurovisionSong(t *testing.T) {
+	ctx := context.Background()
+	mock := newOEmbedFixedMock(t, "Artist", "Artist - Song (Official Video)")
+	ts, st := newTestServer(Config{OEmbedBaseURL: mock.URL})
+	defer ts.Close()
+
+	vals := wizardValues("Test", "https://youtu.be/bbbbbbbbbbb", "1234")
+	vals.Set("songcount", "1")
+	vals.Set("song_0_id", "bbbbbbbbbbb")
+	vals.Set("song_0_country", "Polska")
+	vals.Set("song_0_year", "2025")
+	vals.Set("song_0_artist", "Artist")
+	vals.Set("song_0_title", "Song")
+
+	code, body := postWizard(t, ts, "/create/persist", vals)
+	if code != http.StatusBadRequest {
+		t.Fatalf("persist status = %d, body = %s", code, body)
+	}
+	if !strings.Contains(body, "nie wygląda na utwór z Eurowizji") {
+		t.Error("persist missing the non-Eurovision rejection")
+	}
+	votings, _ := st.ListAllVotings(ctx)
+	if len(votings) != 0 {
+		t.Errorf("votings = %d, want 0", len(votings))
+	}
+}
+
+func TestPersistAcceptsVerifiedEurovisionSong(t *testing.T) {
+	mock := newOEmbedFixedMock(t,
+		"Eurovision Song Contest",
+		"Justyna Steczkowska - GAJA (Polska) Eurowizja 2025")
+	ts, st := newTestServer(Config{OEmbedBaseURL: mock.URL})
+	defer ts.Close()
+
+	vals := wizardValues("Test", "https://youtu.be/eg5RtEX1zJ0", "1234")
+	vals.Set("songcount", "1")
+	vals.Set("song_0_id", "eg5RtEX1zJ0")
+	vals.Set("song_0_country", "Polska")
+	vals.Set("song_0_year", "2025")
+	vals.Set("song_0_artist", "Justyna Steczkowska")
+	vals.Set("song_0_title", "GAJA")
+
+	code, body := postWizard(t, ts, "/create/persist", vals)
+	if code != http.StatusOK {
+		t.Fatalf("persist status = %d, body = %s", code, body)
+	}
+	if !strings.Contains(body, "Głosowanie utworzone") {
+		t.Error("success page missing")
+	}
+	ctx := context.Background()
+	votings, _ := st.ListAllVotings(ctx)
+	if len(votings) != 1 {
+		t.Fatalf("votings = %d, want 1", len(votings))
+	}
+	if votings[0].VideoIDs != "eg5RtEX1zJ0" {
+		t.Errorf("created voting songs = %q, want eg5RtEX1zJ0", votings[0].VideoIDs)
 	}
 }
