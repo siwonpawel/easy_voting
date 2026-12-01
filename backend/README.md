@@ -13,6 +13,7 @@ backend/
 ├── .air.toml                 # air live-reload config (watches *.go and *.sql)
 ├── .env.example              # copy to .env (gitignored); air loads it
 ├── cmd/server/main.go        # env config, startup, DB connect with retries, migrations
+├── cmd/escimport/main.go     # one-shot importer for the ESC reference data (see below)
 ├── db/
 │   ├── migrations/           # golang-migrate sequential files (embedded into the binary)
 │   ├── schema.sql            # canonical full schema (source of truth for sqlc)
@@ -89,6 +90,19 @@ env vars are gone and `/dashboard` returns 404. The organizer side is:
   network, put it behind a reverse proxy / network restriction — anyone who
   can reach it can create votings.
 
+Step 1 offers **two creation modes**, picked with a radio pair at the top of the
+form: **"Zwykłe"** (the default) is exactly the flow above — the Filmy textarea
+plus the ESC search picker that appends lines to it — while **"Eurowizja"**
+hides the textarea and replaces it with a list builder whose songs can only come
+from `/api/esc/search` (entries without a YouTube link are disabled, clicking a
+suggestion appends the usual line to the hidden textarea, duplicates of the same
+country and year are refused, and every row can be dragged into a different
+order or removed again). Both modes
+post the same `videos` field, so preview and persist are untouched, and the
+radios carry no `name` at all — the server never learns (or cares) which mode
+was used. Without JavaScript the second mode is inert: it shows only a hint
+that it needs JavaScript and the wizard keeps working in the ordinary way.
+
 ### Line format (Filmy textarea)
 
 ```
@@ -149,6 +163,29 @@ through the canonical label built from the normalized record:
   Wrong/missing credentials → 401 with
   `WWW-Authenticate: Basic realm="easy-voting-user"`. Example:
   `curl -u ola.n:1234 http://localhost:8080/me`.
+- `GET /api/esc/search?q=…&limit=…` — Eurovision reference data search behind
+  the create-wizard picker: every whitespace token must match (accent-folded)
+  a country name, performer or song, and a 4-digit token inside 1956–2030
+  restricts the search to that edition. `limit` defaults to 20 and is clamped
+  to 1–50. `200` JSON array (`year`, `country_code`, `country`, `country_en`,
+  `performer`, `song`, the place/points fields as `null` when the dataset has
+  no value, `youtube_url`, `has_youtube`); `400 {"error":"missing query"}`
+  without `q`; `503 {"error":"esc data unavailable"}` when the deployment has
+  no imported data.
+- `GET /api/esc/votes?year=…&country=…` — every vote one country received in
+  one edition, behind the year page's vote pie: `200` JSON
+  `{"year", "country", "country_pl", "rounds": {"final": [{"from", "name",
+  "points", "tele", "jury"}]}}`, rounds keyed as stored (`final`,
+  `semi-final`, `semi-final-1`, `semi-final-2`), an empty `rounds` object when
+  the country got no vote, `tele`/`jury` `null` when that half of the vote is
+  not published. `400 {"error":…}` for a missing/invalid 4-digit year
+  (1956–2030) or a country that is not exactly two lowercase letters; `503
+  {"error":"esc data unavailable"}` without imported data.
+- `GET /esc` (+ `GET /esc/{year}`) — server-rendered browse pages: every
+  edition newest first with its host and entry count, then one edition's
+  final table, its semi-final tables, its charts, the vote-split pie and — for
+  editions without results — the plain line-up; unknown year → 404, missing
+  data → a short notice.
 
 ## Running locally (Go only)
 
@@ -253,6 +290,125 @@ No database needed — handlers are tested against an in-memory store:
 ```sh
 cd backend && go test ./...
 ```
+
+## ESC reference data
+
+The `/esc` browse pages, `/api/esc/search` and the create-wizard ESC picker read
+four reference tables (`esc_countries`, `esc_contests`, `esc_entries`,
+`esc_votes` — migration `000002_esc`) filled by a one-shot importer. It is not
+part of the server: it applies the pending migrations itself, writes the
+dataset in one transaction through batched `pgx` pipelines, then verifies what
+it wrote. `/esc/{year}` also charts those numbers (`escYearCharts` → Chart.js
+v4, vendored at `js/vendor/chart.umd.js`): the finalists' points against their
+countries' final average over the editions before the viewed one — 10 by
+default, picked from the chart's own 2–20 `?avg=` control
+(`ESCCountryRecentAverages`) — the televote/jury split and the difference
+between the two, the points by final running order (`running_final`) and the
+jury × televote scatter — each chart is dropped when the edition lacks the data
+it needs (no final in 1956/2020, no split before 2016, no running order where
+the export has none). The "Rozkład głosów" section below the charts picks one
+of the edition's countries and draws a pie of the points it received in one
+round (`ESCCountryYearVotes` behind `/api/esc/votes`), split by voting
+country, with the televote/jury halves offered only for rounds that publish
+them.
+
+The importer has two sources, each behind its own flag:
+
+| Flag | Source | Covers | Role |
+|------|--------|--------|------|
+| `-data <dir>` | the `esc_data` CSV export (`esc_hosts_cc.csv`, `esc_hosts.csv`, `contestants.csv`, `votes.csv`) | 1956-2023 | every edition before 2023, and the hosts of all editions |
+| `-escapi <path>` | the [EurovisionAPI dataset](https://github.com/EurovisionAPI/dataset) release `2026.6`, `senior.json` ([download](https://github.com/EurovisionAPI/dataset/releases/download/2026.6/senior.json)) | 1956-2026 | authoritative from 2023 on |
+
+`-db` falls back to `$DATABASE_URL` when omitted; give `-data`, `-escapi`, or
+both (with both, the CSV import runs first and the JSON refresh follows):
+
+```sh
+cd backend
+# both sources: the full catalogue, current through 2026
+go run ./cmd/escimport -db "$DATABASE_URL" \
+    -data /path/to/esc_data -escapi /path/to/senior.json
+# CSV only (as before the JSON source existed)
+go run ./cmd/escimport -db "$DATABASE_URL" -data /path/to/esc_data
+# JSON only: migrations + the 2023-2026 editions
+go run ./cmd/escimport -db "$DATABASE_URL" -escapi /path/to/senior.json
+```
+
+The CSV export has no 2023 semi-final votes, no 2023 SF2 entry results and no
+2024-2026 editions at all; `senior.json` fills exactly those gaps, so a run
+with both flags is what the reference tables are expected to hold.
+
+On the CSV side every write is an upsert (nullable columns keep a value an
+earlier import already knew, the free-text and `*_norm` columns only overwrite
+when non-empty), so re-running it is safe. A run that fails while importing
+rolls back as a whole; a failed verification step (run after the commit) exits
+non-zero but leaves the already-idempotent data in place. Input files:
+`esc_hosts_cc.csv` → countries (English names from the export, Polish names from
+the table in the importer, ASCII-folded `*_norm` duplicates for search),
+`esc_hosts.csv` → contests (year, host country code, host city),
+`contestants.csv` → entries, `votes.csv` → country-to-country points.
+
+The export needs cleaning up on the way in, and the importer does it:
+
+| Quirk in the export | Handling |
+|---------------------|----------|
+| Notebook debug lines appended to `contestants.csv` (`"(Lys Assia, 'pl', ''),"`) | records whose `year` cell is not `^\d{4}$` are skipped; the reader tolerates lazy quotes and records shorter than the header |
+| ~260 rows carry the country *name* in `to_country_id` | mapped through the name → code table built from the export's own 2-letter rows plus `esc_hosts_cc.csv` |
+| 15 entries (all 2023) are split over two rows — one carries the final result, the other the semi-final | merged on `(year, country, performer, song)`; the row with the 2-letter id wins each column and the other fills its blanks (1734 rows → 1719 entries) |
+| `North MacedoniaN.Macedonia` (2021, 2022) | normalised to `North Macedonia` |
+| numbers as floats (`"19.0"`), empty cells, `nan` | parsed into nullable integers |
+| 1956 (two entries per country, no vote rows), 1969 (four winners), 2020 (41 entries, no results at all) | imported as the export has them, nothing is invented |
+| host rows for 2024-2026 | the export has no entries or votes for those editions, so they are skipped with a warning; the `-escapi` refresh then creates those contests with the host from `esc_hosts.csv` |
+| vote rows naming an unknown country or round | skipped and reported |
+
+### `-escapi`: the 2023+ refresh
+
+`senior.json` is a JSON array of editions (`Year`, `Contestants[]`,
+`Rounds[]` → `Performances[]` → `Scores[]` with `total`/`public`/`jury`, each
+carrying a per-country `Votes` dict). From 2023 on it replaces the CSV rows
+wholesale; before 2023 it is read and ignored, so the CSV behaviour of the
+older editions does not change:
+
+- every edition from 2023 on that the JSON carries (`DeleteESCYearVotes` /
+  `DeleteESCYearEntries`) is cleared and re-inserted, deletions and inserts in
+  one transaction — no cross-source drift, and re-running an import is
+  idempotent;
+- contests are upserted, keeping the host from `esc_hosts.csv` when `-data` is
+  given, and never clearing a host the table already knows;
+- entries map the final round onto `place_final`, `points_final` (`total`),
+  `points_tele_final` (`public`) and `points_jury_final` (`jury`),
+  `semifinal1`/`semifinal2` onto `sf_num` 1/2 with `place_sf`/`points_sf`,
+  `running` from the performance's `Running`, and `place_contest` = the final
+  place for finalists, NULL for semi-finalists only. `performer`/`song` come
+  from `Artist`/`Song` (folded by `store.FoldSearchToken` for the `*_norm`
+  columns), `composers`/`lyricists` from `Composers`/`Lyricists` (the dataset
+  leaves those empty for many modern entries — they are then NULL, unlike the
+  CSV rows they replace), `lyrics` from the original-language lyrics version,
+  `youtube_url` from the first `VideoUrls` embed;
+- 2023-2025 semi-finals carry only the combined `total` score, so
+  `points_tele_sf`/`points_jury_sf` stay NULL there; 2026 semis do carry the
+  split and get it;
+- votes mirror the source faithfully: one row per voter listed in
+  `total.votes`, including the zeros it recorded, `tele_points`/`jury_points`
+  from `public`/`jury` where the round has them (finals, and 2026 semis),
+  `WLD` as the `wld` country;
+- country ids are the dataset's ISO codes lowercased (`SE` → `se`, `WLD` →
+  `wld`); a code `esc_countries` does not know yet is inserted with its English
+  name from `countries.json` (same directory as `senior.json`, optional) and a
+  Polish name from the importer's table, and an id that is no 2-letter code at
+  all fails the import instead of being dropped;
+- quirks are kept as the source has them: 2024 Netherlands performed in SF2 and
+  was disqualified before the final, so it has a semi-final result and no final
+  one.
+
+After the import it reads the data back — `ESCPointsVerification` plus row counts
+— and exits non-zero when something does not add up: an entry whose
+`points_final` differs from the sum of the final-round votes cast for it, any
+skipped vote row, or a count that is not what the sources say. Without
+`-escapi` the counts are the known size of the export (53 countries, 68
+contests, entries in 1700-1734, 51354 votes); with it they are the rows the
+refresh leaves alone plus the rows the JSON carries, and a per-edition table
+(entries, votes by round for 2023-2026) is checked against the JSON as well. The
+summary ends with `import verified` on success.
 
 ## Database schema
 

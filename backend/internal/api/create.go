@@ -98,26 +98,95 @@ var wizardStep1Template = template.Must(template.New("create1").Parse(`<!DOCTYPE
 <style>` + panelStyle + `
   form.wizard { display: grid; gap: .7rem; max-width: 40rem; margin-top: .5rem; }
   textarea { font-family: ui-monospace, monospace; font-size: .85em; }
+  .esc-picker { display: grid; gap: .35rem; }
+  .esc-picker .esc-title { font-weight: 600; }
+  .esc-results { display: grid; gap: .25rem; }
+  .esc-results:empty { display: none; }
+  .esc-hit { display: block; width: 100%; text-align: left; background: #1d1d29;
+             border: 1px solid #2c2c44; border-radius: .3rem; padding: .35rem .5rem;
+             font: inherit; color: #e8e8ef; cursor: pointer; }
+  .esc-hit:hover, .esc-hit:focus { background: #2c2c44; }
+  .esc-hit[disabled] { color: #7a7a94; cursor: not-allowed; }
+  .esc-hit[disabled]:hover { background: #1d1d29; }
+  .esc-meta { color: #a6a6c3; font-size: .8em; }
+  .mode-switch { border: 1px solid #2c2c44; border-radius: .4rem; padding: .45rem .8rem .6rem;
+                 display: grid; gap: .3rem; margin: 0; }
+  .mode-switch legend { padding: 0 .3rem; font-weight: 600; }
+  .mode-switch label { display: inline-flex; align-items: center; gap: .4rem; font-weight: 600; }
+  .mode-panel { display: grid; gap: .7rem; }
+  .mode-panel[hidden] { display: none; }
+  .esc-builder .esc-list-head { display: flex; justify-content: space-between; align-items: baseline;
+                                gap: .5rem; }
+  .esc-list { list-style: none; display: grid; gap: .25rem; margin: 0; padding: 0; }
+  .esc-row { display: flex; justify-content: space-between; align-items: center; gap: .5rem;
+             background: #14141c; border: 1px solid #2c2c44; border-radius: .3rem;
+             padding: .3rem .5rem; font-weight: 400; cursor: grab; }
+  .esc-row.is-dragging { opacity: .45; cursor: grabbing; }
+  .esc-row.is-drop-target { border-color: #6c6cb0; box-shadow: inset 0 2px 0 #6c6cb0; }
+  .esc-remove { background: transparent; border: 1px solid #7a2e2e; color: #ffb3b3;
+                padding: .1rem .45rem; font-size: .85em; }
+  .esc-remove:hover { background: #4a1d1d; }
 </style>
+<noscript><style>
+  /* Bez JavaScriptu tryb Eurowizja tylko informuje, że wymaga JavaScriptu;
+     builder (szukanie + lista) zostaje ukryty, a radio jest nieszkodliwe. */
+  #esc-builder[hidden] { display: block; }
+  #esc-builder .esc-builder-ui { display: none; }
+</style></noscript>
 </head>
 <body>
 <h1>Nowe głosowanie</h1>
-<p class="hint">Krok 1 z 3 — wklej utwory, ustaw PIN statystyk, a potem sprawdź rozpoznane dane.</p>
+<p class="hint">Krok 1 z 3 — wybierz tryb, dodaj utwory, ustaw PIN statystyk, a potem sprawdź rozpoznane dane.</p>
 {{if .Error}}<p class="error">{{.Error}}</p>{{end}}
 <section>
 <form class="wizard" method="post" action="/create/preview">
+  <fieldset class="mode-switch">
+    <legend>Tryb tworzenia</legend>
+    <label><input type="radio" id="mode-custom" checked> Zwykłe</label>
+    <label><input type="radio" id="mode-esc"> Eurowizja</label>
+    <span class="hint">Zwykłe: wklej dowolną listę filmów. Eurowizja: zbuduj listę z zarejestrowanych
+      utworów eurowizyjnych (tylko te z linkiem YouTube).</span>
+  </fieldset>
   <label>Tytuł
     <input type="text" name="title" maxlength="200" required value="{{.Form.Title}}">
   </label>
-  <label>Filmy
-    <textarea name="videos" rows="8" required placeholder="https://www.youtube.com/watch?v=…&#10;Polska 2025 - Justyna Steczkowska - GAJA eg5RtEX1zJ0">{{.Form.Videos}}</textarea>
-    <span class="hint">Jeden utwór na linię: opcjonalny opis + link YouTube, np.<br>
-      <code>1. Armenia 2014 - Aram MP3 "Not Alone" https://www.youtube.com/watch?v=…</code><br>
-      <code>Polska 2025 - Justyna Steczkowska - GAJA eg5RtEX1zJ0</code><br>
-      Sam link też zadziała — opis (kraj, rok, artysta, tytuł) jest rozpoznawany automatycznie.<br>
-      Dozwolone są tylko utwory z Eurowizji: każdy wideo sprawdzamy po tytule i kanale YouTube
-      (musi zawierać „Eurovision”/„Eurowizja”), a wiersze z innymi filmami są pomijane.</span>
-  </label>
+  <div id="custom-fields" class="mode-panel">
+    <label>Filmy
+      <textarea name="videos" rows="8" required placeholder="https://www.youtube.com/watch?v=…&#10;Polska 2025 - Justyna Steczkowska - GAJA eg5RtEX1zJ0">{{.Form.Videos}}</textarea>
+      <span class="hint">Jeden utwór na linię: opcjonalny opis + link YouTube, np.<br>
+        <code>1. Armenia 2014 - Aram MP3 "Not Alone" https://www.youtube.com/watch?v=…</code><br>
+        <code>Polska 2025 - Justyna Steczkowska - GAJA eg5RtEX1zJ0</code><br>
+        Sam link też zadziała — opis (kraj, rok, artysta, tytuł) jest rozpoznawany automatycznie.<br>
+        Dozwolone są tylko utwory z Eurowizji: każdy wideo sprawdzamy po tytule i kanale YouTube
+        (musi zawierać „Eurovision”/„Eurowizja”), a wiersze z innymi filmami są pomijane.</span>
+    </label>
+    <div class="esc-picker">
+      <span class="esc-title">Dodaj utwory z Eurowizji</span>
+      <span class="hint">Wpisz np. Polska 2023 albo wykonawcę — i wybierz z listy.</span>
+      <input type="search" id="esc-query" autocomplete="off" placeholder="np. Polska 2023"
+             aria-label="Szukaj utworów Eurowizji" aria-controls="esc-results" aria-expanded="false">
+      <div id="esc-results" class="esc-results" role="listbox" aria-label="Wyniki wyszukiwania"></div>
+    </div>
+  </div>
+  <div id="esc-builder" class="mode-panel esc-builder" hidden>
+    <noscript><p class="hint">Tryb Eurowizja wymaga JavaScriptu — użyj trybu zwykłego.</p></noscript>
+    <div class="esc-builder-ui">
+      <span class="esc-title">Dodaj utwory z Eurowizji</span>
+      <span class="hint">Wpisz np. Polska 2023 albo wykonawcę — i dodaj utwór z listy.
+        Utwory spoza Eurowizji dodasz w trybie zwykłym.</span>
+      <input type="search" id="esc-mode-query" autocomplete="off" placeholder="np. Polska 2023"
+             aria-label="Szukaj utworów Eurowizji" aria-controls="esc-mode-results" aria-expanded="false">
+      <div id="esc-mode-results" class="esc-results" role="listbox" aria-label="Wyniki wyszukiwania"></div>
+      <p class="error" id="esc-mode-error" hidden>Dodaj co najmniej jeden utwór</p>
+      <p class="hint" id="esc-mode-notice" role="status" hidden></p>
+      <div class="esc-list-head">
+        <span class="esc-title">Lista utworów</span>
+        <span class="hint" id="esc-mode-count">0 utworów</span>
+      </div>
+      <span class="hint">Przeciągnij wiersz w górę lub w dół, aby zmienić kolejność utworów.</span>
+      <ul id="esc-mode-list" class="esc-list" aria-label="Utwory w głosowaniu"></ul>
+    </div>
+  </div>
   <label>Deadline (opcjonalnie)
     <input type="datetime-local" name="deadline" value="{{.Form.Deadline}}">
     <span class="hint">Po tym terminie głosy w tym głosowaniu będą odrzucane.</span>
@@ -132,6 +201,387 @@ var wizardStep1Template = template.Must(template.New("create1").Parse(`<!DOCTYPE
   <div><button type="submit">Dalej — sprawdź utwory</button></div>
 </form>
 </section>
+
+<script>
+// Wizard step 1: the two creation modes and the ESC search, progressive
+// enhancement only. Without JS the search fields stay plain, nameless inputs
+// that never submit, the radios do nothing and the wizard works as before.
+(function () {
+  'use strict';
+
+  // --- shared helpers -------------------------------------------------------
+
+  // appendLine appends one song line to the real Filmy textarea.
+  function appendLine(textarea, line) {
+    var value = textarea.value;
+    if (value !== '' && value.charAt(value.length - 1) !== '\n') { value += '\n'; }
+    textarea.value = value + line + '\n';
+  }
+
+  // escLine is the canonical line of an ESC entry, in the same shape the bulk
+  // paste uses: "Kraj Rok - wykonawca - tytuł <youtube_url>".
+  function escLine(hit) {
+    return hit.country + ' ' + hit.year + ' - ' + hit.performer + ' - ' + hit.song + ' ' + hit.youtube_url;
+  }
+
+  function hitLabel(hit) {
+    return hit.country + ' ' + hit.year + ' — ' + hit.performer + ' – ' + hit.song;
+  }
+
+  function noYouTube(hit) {
+    return hit.has_youtube ? '' : ' (brak linku YouTube)';
+  }
+
+  // makeSearcher returns a function(query) that fetches the ESC search and
+  // drops the response of any query that a newer one has superseded.
+  function makeSearcher(onHits, onFail) {
+    var requestId = 0;
+    return function (value) {
+      requestId += 1;
+      var id = requestId;
+      fetch('/api/esc/search?q=' + encodeURIComponent(value) + '&limit=20')
+        .then(function (resp) { return resp.ok ? resp.json() : []; })
+        .then(function (hits) { if (id === requestId) { onHits(hits); } })
+        .catch(function () { if (id === requestId) { onFail(); } });
+    };
+  }
+
+  // searchBox wires a debounced search input; an emptied field reports ''.
+  function searchBox(input, delay, onValue) {
+    var timer = null;
+    input.addEventListener('input', function () {
+      var value = input.value.trim();
+      if (timer) { window.clearTimeout(timer); }
+      if (value === '') { onValue(''); return; }
+      timer = window.setTimeout(function () { onValue(value); }, delay);
+    });
+    input.addEventListener('keydown', function (event) {
+      if (event.key === 'Escape') { onValue(''); }
+    });
+  }
+
+  // hitButton renders one suggestion; entries without a YouTube link are
+  // disabled and say so, while an empty meta text adds no line at all.
+  function hitButton(hit, metaText, onPick) {
+    var button = document.createElement('button');
+    button.type = 'button';
+    button.setAttribute('role', 'option');
+    button.className = 'esc-hit';
+    button.textContent = hitLabel(hit) + ' ';
+    if (metaText !== '') {
+      var meta = document.createElement('span');
+      meta.className = 'esc-meta';
+      meta.textContent = metaText;
+      button.appendChild(meta);
+    }
+    if (hit.has_youtube) {
+      button.addEventListener('click', function () { onPick(hit); });
+    } else {
+      button.disabled = true;
+      button.setAttribute('aria-disabled', 'true');
+    }
+    return button;
+  }
+
+  // --- custom mode: the Filmy textarea and its ESC picker --------------------
+
+  (function customPicker() {
+    var input = document.getElementById('esc-query');
+    var box = document.getElementById('esc-results');
+    var textarea = input && input.form ? input.form.querySelector('textarea[name="videos"]') : null;
+    if (!input || !box || !textarea) { return; }
+
+    function hide() {
+      box.textContent = '';
+      input.setAttribute('aria-expanded', 'false');
+    }
+
+    function placeInfo(hit) {
+      if (hit.place_final !== null && hit.place_final !== undefined) {
+        var points = hit.points_final === null || hit.points_final === undefined ? 0 : hit.points_final;
+        return '(' + hit.place_final + '. miejsce w finale, ' + points + ' pkt)' + noYouTube(hit);
+      }
+      if (hit.place_sf !== null && hit.place_sf !== undefined) {
+        return '(' + hit.place_sf + '. miejsce w półfinale)' + noYouTube(hit);
+      }
+      return '(bez wyników)' + noYouTube(hit);
+    }
+
+    function addLine(hit) {
+      appendLine(textarea, escLine(hit));
+      hide();
+      input.value = '';
+      textarea.focus();
+    }
+
+    function render(hits) {
+      hide();
+      if (!hits || !hits.length) { return; }
+      hits.forEach(function (hit) {
+        box.appendChild(hitButton(hit, placeInfo(hit), addLine));
+      });
+      input.setAttribute('aria-expanded', 'true');
+    }
+
+    var search = makeSearcher(render, hide);
+    searchBox(input, 300, function (value) {
+      if (value === '') { hide(); return; }
+      search(value);
+    });
+    document.addEventListener('click', function (event) {
+      if (event.target !== input && !box.contains(event.target)) { hide(); }
+    });
+  })();
+
+  // --- esc mode: search-driven list builder over the same textarea ----------
+
+  (function escBuilder() {
+    var form = document.querySelector('form.wizard');
+    var textarea = form ? form.querySelector('textarea[name="videos"]') : null;
+    var custom = document.getElementById('custom-fields');
+    var panel = document.getElementById('esc-builder');
+    var radioCustom = document.getElementById('mode-custom');
+    var radioEsc = document.getElementById('mode-esc');
+    var input = document.getElementById('esc-mode-query');
+    var box = document.getElementById('esc-mode-results');
+    var list = document.getElementById('esc-mode-list');
+    var count = document.getElementById('esc-mode-count');
+    var notice = document.getElementById('esc-mode-notice');
+    var error = document.getElementById('esc-mode-error');
+    if (!form || !textarea || !custom || !panel || !radioCustom || !radioEsc ||
+        !input || !box || !list || !count) { return; }
+
+    // Row being dragged, as an index into the textarea's lines.
+    var dragIndex = null;
+
+    // The builder is a live view of the textarea's non-empty lines.
+    function lines() {
+      var out = [];
+      var raw = textarea.value.split('\n');
+      for (var i = 0; i < raw.length; i++) {
+        var line = raw[i].trim();
+        if (line !== '') { out.push(line); }
+      }
+      return out;
+    }
+
+    function setLines(items) {
+      textarea.value = items.length ? items.join('\n') + '\n' : '';
+    }
+
+    // countryYearKey is the duplicate guard: one entry per country and year,
+    // which is exactly the "Kraj Rok" head of a canonical song line.
+    function countryYearKey(line) {
+      return line.split(' - ')[0].replace(/\s+/g, ' ').toLowerCase();
+    }
+
+    // rowLabel is "Polska 2023 — Blanka – Solo"; a line that does not have the
+    // canonical "Kraj Rok - wykonawca - tytuł <youtube_url>" shape is shown
+    // verbatim.
+    function rowLabel(line) {
+      var parts = line.split(' - ');
+      if (parts.length !== 3) { return line; }
+      var title = parts[2];
+      var cut = title.lastIndexOf(' ');
+      if (cut > 0 && /^https?:\/\//.test(title.slice(cut + 1))) { title = title.slice(0, cut); }
+      if (title === '') { return line; }
+      return parts[0] + ' — ' + parts[1] + ' – ' + title;
+    }
+
+    function plural(n) {
+      if (n === 1) { return 'utwór'; }
+      var last = n % 10;
+      var tail = n % 100;
+      if (last >= 2 && last <= 4 && (tail < 12 || tail > 14)) { return 'utwory'; }
+      return 'utworów';
+    }
+
+    function showNotice(text) {
+      if (!notice) { return; }
+      notice.textContent = text;
+      notice.hidden = text === '';
+    }
+
+    function hideResults() {
+      box.textContent = '';
+      input.setAttribute('aria-expanded', 'false');
+    }
+
+    function renderList() {
+      var items = lines();
+      list.textContent = '';
+      for (var i = 0; i < items.length; i++) {
+        list.appendChild(row(items[i], i));
+      }
+      count.textContent = items.length + ' ' + plural(items.length);
+      if (error && items.length > 0) { error.hidden = true; }
+    }
+
+    function row(line, index) {
+      var item = document.createElement('li');
+      item.className = 'esc-row';
+      item.draggable = true;
+      var label = document.createElement('span');
+      label.className = 'esc-row-label';
+      label.textContent = rowLabel(line);
+      var remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'esc-remove';
+      remove.textContent = 'Usuń';
+      remove.draggable = false;
+      remove.addEventListener('click', function () {
+        var items = lines();
+        items.splice(index, 1);
+        setLines(items);
+        renderList();
+        showNotice('');
+      });
+      item.appendChild(label);
+      item.appendChild(remove);
+      wireDrag(item, index);
+      return item;
+    }
+
+    // move reorders the list; the textarea stays the single source of truth,
+    // so dragging a row is nothing but a rewrite of its lines.
+    function move(from, to) {
+      var items = lines();
+      if (from === to || from < 0 || to < 0 || from >= items.length || to >= items.length) { return; }
+      var moved = items.splice(from, 1)[0];
+      items.splice(to, 0, moved);
+      setLines(items);
+      renderList();
+      showNotice('');
+    }
+
+    // wireDrag makes one row draggable up and down within the list.
+    function wireDrag(item, index) {
+      item.addEventListener('dragstart', function (event) {
+        dragIndex = index;
+        item.className = 'esc-row is-dragging';
+        if (event.dataTransfer) {
+          event.dataTransfer.effectAllowed = 'move';
+          event.dataTransfer.setData('text/plain', String(index));
+        }
+      });
+      item.addEventListener('dragover', function (event) {
+        if (dragIndex === null || dragIndex === index) { return; }
+        event.preventDefault();
+        if (event.dataTransfer) { event.dataTransfer.dropEffect = 'move'; }
+        item.className = 'esc-row is-drop-target';
+      });
+      item.addEventListener('dragleave', function () {
+        if (dragIndex !== null && dragIndex !== index) { item.className = 'esc-row'; }
+      });
+      item.addEventListener('drop', function (event) {
+        event.preventDefault();
+        var from = dragIndex;
+        dragIndex = null;
+        item.className = 'esc-row';
+        if (from === null) { return; }
+        move(from, index);
+      });
+      item.addEventListener('dragend', function () {
+        dragIndex = null;
+        item.className = 'esc-row';
+      });
+    }
+
+    // add is the only way songs enter the list in this mode.
+    function add(hit) {
+      var line = escLine(hit);
+      var key = countryYearKey(line);
+      var items = lines();
+      for (var i = 0; i < items.length; i++) {
+        if (countryYearKey(items[i]) === key) {
+          showNotice('Ten utwór jest już na liście.');
+          return;
+        }
+      }
+      items.push(line);
+      setLines(items);
+      renderList();
+      showNotice('');
+      hideResults();
+      input.value = '';
+      input.focus();
+    }
+
+    // resultInfo is the subtle line under a suggestion, e.g. "19. miejsce,
+    // 93 pkt"; it is omitted when the entry has no result at all.
+    function resultInfo(hit) {
+      var text = '';
+      if (hit.place_final !== null && hit.place_final !== undefined) {
+        var points = hit.points_final === null || hit.points_final === undefined ? 0 : hit.points_final;
+        text = hit.place_final + '. miejsce, ' + points + ' pkt';
+      } else if (hit.place_sf !== null && hit.place_sf !== undefined) {
+        text = hit.place_sf + '. miejsce w półfinale';
+      } else if (hit.place_contest !== null && hit.place_contest !== undefined) {
+        text = hit.place_contest + '. miejsce w konkursie';
+      }
+      if (!hit.has_youtube) {
+        return text === '' ? '(brak linku YouTube)' : text + ' (brak linku YouTube)';
+      }
+      return text;
+    }
+
+    function renderHits(hits) {
+      hideResults();
+      if (!hits || !hits.length) { return; }
+      for (var i = 0; i < hits.length; i++) {
+        box.appendChild(hitButton(hits[i], resultInfo(hits[i]), add));
+      }
+      input.setAttribute('aria-expanded', 'true');
+    }
+
+    // setMode swaps the visible panels. The Filmy textarea stays in the form
+    // either way — it is the single source of truth for the song list — but it
+    // is not required while hidden, so the browser does not block on it.
+    function setMode(mode) {
+      var isEsc = mode === 'esc';
+      radioEsc.checked = isEsc;
+      radioCustom.checked = !isEsc;
+      custom.hidden = isEsc;
+      panel.hidden = !isEsc;
+      textarea.required = !isEsc;
+      if (isEsc) {
+        renderList();
+      } else {
+        hideResults();
+        showNotice('');
+      }
+    }
+
+    radioCustom.addEventListener('change', function () {
+      if (radioCustom.checked) { setMode('custom'); }
+    });
+    radioEsc.addEventListener('change', function () {
+      if (radioEsc.checked) { setMode('esc'); }
+    });
+
+    // In esc mode an empty list is rejected here, with the same inline error
+    // style the server uses for its own validation messages.
+    form.addEventListener('submit', function (event) {
+      if (!radioEsc.checked) { return; }
+      if (lines().length > 0) { return; }
+      event.preventDefault();
+      if (error) { error.hidden = false; }
+      input.focus();
+    });
+
+    var search = makeSearcher(renderHits, hideResults);
+    searchBox(input, 300, function (value) {
+      if (value === '') { hideResults(); return; }
+      search(value);
+    });
+    document.addEventListener('click', function (event) {
+      if (event.target !== input && !box.contains(event.target)) { hideResults(); }
+    });
+
+    setMode(radioEsc.checked ? 'esc' : 'custom');
+  })();
+})();
+</script>
 </body>
 </html>
 `))

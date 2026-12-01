@@ -44,11 +44,17 @@ type Config struct {
 	// prefill at a different oEmbed host (tests use a mock server).
 	// Empty = https://www.youtube.com.
 	OEmbedBaseURL string
+	// ESCStore serves the Eurovision reference data (/api/esc/search and
+	// the /esc browse pages). Nil keeps those routes answering 503 /
+	// a short notice, so deployments without the imported dataset (and
+	// the existing tests) keep working unchanged.
+	ESCStore store.ESCStore
 }
 
 // Server wires the HTTP handlers to a Store.
 type Server struct {
 	store          store.Store
+	esc            store.ESCStore
 	allowedOrigins map[string]bool
 	allowAnyOrigin bool
 	staticDir      string
@@ -60,6 +66,7 @@ type Server struct {
 func New(st store.Store, cfg Config) *Server {
 	s := &Server{
 		store:      st,
+		esc:        cfg.ESCStore,
 		staticDir:  cfg.StaticDir,
 		publicBase: strings.TrimRight(cfg.PublicBaseURL, "/"),
 		oembed:     voting.NewOEmbedClient(cfg.OEmbedBaseURL),
@@ -84,6 +91,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/votings/{votingKey}/totals", s.handleTotals)
 	mux.HandleFunc("GET /api/votings/{votingKey}/voters/{voterName}", s.handleVoterHistory)
 	mux.HandleFunc("GET /healthz", s.handleHealth)
+	// Eurovision reference data: JSON search for the create-wizard picker
+	// and the server-rendered browse pages.
+	mux.HandleFunc("GET /api/esc/search", s.handleESCSearch)
+	mux.HandleFunc("GET /api/esc/votes", s.handleESCVotes)
+	mux.HandleFunc("GET /esc", s.handleESCIndex)
+	mux.HandleFunc("GET /esc/{year}", s.handleESCYear)
 	// Organizer side: public creation wizard and per-voting stats panels,
 	// registered alongside the API routes so they win over static files.
 	mux.HandleFunc("GET /create", s.handleCreatePage)

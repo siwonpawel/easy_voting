@@ -166,3 +166,92 @@ type Store interface {
 	// newest first, with the managed voting's title when linked.
 	ListUserSubmissions(ctx context.Context, username string) ([]UserSubmission, error)
 }
+
+// ESCEntry is one Eurovision contest entry as returned by search/browse.
+// Nullable fields are nil when the dataset has no value for them: 1956 had
+// two entries per country (no final place), the 2020 edition was cancelled
+// (no results at all) and tele/jury splits exist only for 2016+ finals.
+type ESCEntry struct {
+	Year            int
+	CountryCode     string // dataset id ('pl'); 'wld' = Rest of the World
+	NameEN          string
+	NamePL          string
+	Performer       string
+	Song            string
+	PlaceContest    *int
+	PlaceFinal      *int
+	PointsFinal     *int
+	PointsTeleFinal *int
+	PointsJuryFinal *int
+	SFNum           *int // 0 = single semi-final (2004-2007), 1/2 = SF1/SF2
+	PlaceSF         *int
+	PointsSF        *int
+	RunningFinal    *int   // slot in the final's running order; nil = unknown
+	YouTubeURL      string // "" when the dataset has no link
+	HasYouTube      bool
+}
+
+// ESCContestYear is one edition row of the /esc year index.
+type ESCContestYear struct {
+	Year        int
+	HostCountry string // country code, "" when unknown
+	HostCity    string // "" when unknown
+	EntryCount  int
+}
+
+// ESCCountry is one country as the browse pages render it.
+type ESCCountry struct {
+	Code   string
+	NameEN string
+	NamePL string
+}
+
+// ESCStore reads the imported Eurovision reference data. It is separate
+// from Store so the voting fakes stay untouched.
+type ESCStore interface {
+	// ESCSearch returns entries that match every one of tokens (already
+	// folded/lowercased by the caller; none = match all) across all
+	// editions when year is nil, else in that edition only. Ordered by
+	// year desc, then final place, then contest place, then performer.
+	ESCSearch(ctx context.Context, year *int, tokens []string, limit int) ([]ESCEntry, error)
+	// ESCContestYears returns every edition, newest first.
+	ESCContestYears(ctx context.Context) ([]ESCContestYear, error)
+	// ESCYear returns one edition's entries, finalists first.
+	ESCYear(ctx context.Context, year int) ([]ESCEntry, error)
+	// ESCCountries returns every known country with its English and Polish
+	// name, ordered by the Polish name. The browse pages use it to render
+	// an edition's host country in Polish.
+	ESCCountries(ctx context.Context) ([]ESCCountry, error)
+	// ESCCountryAverages returns, per country, the average points of its
+	// final entries over the window editions before the given year, and how
+	// many such finals it has (2020 and semi-only entries never carry final
+	// points). The year page draws it over the current edition's points and
+	// lets the reader pick how wide the window is.
+	ESCCountryAverages(ctx context.Context, year, window int) ([]ESCCountryAverage, error)
+	// ESCCountryVotes returns every vote the given country received in the
+	// given edition, all rounds at once, in query order (round, then points
+	// desc, then voter). The year page's vote pie groups them by round.
+	ESCCountryVotes(ctx context.Context, year int, countryCode string) ([]ESCCountryVote, error)
+}
+
+// ESCCountryVote is one country's vote for another country in one round.
+// TelePoints/JuryPoints are -1 when the dataset does not publish that half of
+// the vote for the round (the pie only offers the group when the round has
+// published values; -1 keeps the struct comparable and lets the handler emit
+// JSON null).
+type ESCCountryVote struct {
+	Round      string // esc_votes.round: 'final', 'semi-final', 'semi-final-1', 'semi-final-2'
+	FromCode   string
+	FromNamePl string
+	Points     int
+	TelePoints int // -1 = not published for that round
+	JuryPoints int // -1 = not published for that round
+}
+
+// ESCCountryAverage is one country's final-points average over a window of
+// editions.
+type ESCCountryAverage struct {
+	CountryCode string
+	AvgPoints   int
+	Finals      int
+}

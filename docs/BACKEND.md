@@ -85,6 +85,38 @@ the exposed port).
 The exact endpoint reference is documented in
 [backend/README.md](../backend/README.md).
 
+## Eurovision reference data (ESC catalog)
+
+The backend ships a normalized Eurovision Song Contest dataset (1956–2026,
+country-to-country votes, televote/jury splits where available, places and
+points per entry) in four `esc_*` tables. It is **not part of the default
+migrations' data** — after the first deploy, populate it once with:
+
+```bash
+cd backend
+DATABASE_URL='postgres://…' go run ./cmd/escimport \
+    -data /path/to/esc_data -escapi /path/to/senior.json
+```
+
+`-data` is the `esc_data` CSV export (1956–2023); `-escapi` is the
+EurovisionAPI `senior.json`, which is authoritative from 2023 on (it replaces
+those editions wholesale, filling the 2023 semi-finals and the 2024–2026
+editions the CSV export lacks). Either flag works alone.
+
+The importer is idempotent and self-verifying (it re-checks that every
+entry's `points_final` equals the sum of its final-round votes). On top of
+the data the server exposes:
+
+- **`GET /api/esc/search?q=…`** — dynamic search (`Polska 2023`, `Blanka`,
+  `Sweden 2015 Heroes`; tokens match country names in Polish and English,
+  performers and song titles, diacritic-insensitively).
+- **`/esc` and `/esc/{year}`** — browsable, server-rendered results for every
+  edition (final and semi-final tables, total/televote/jury points).
+- The **`/create` wizard** gains a progressive-enhancement search box
+  ("Dodaj utwory z Eurowizji"): type a country and year, click a hit, and
+  the song line — including its YouTube link and metadata — is appended to
+  the "Filmy" list automatically.
+
 ## Aggregated results (totals)
 
 Submitted rankings are aggregated server-side. The API exposes the running
