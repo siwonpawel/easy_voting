@@ -923,6 +923,9 @@ func TestESCYearPage(t *testing.T) {
 		`<select id="esc-chart-avg">`,
 		`<option value="15" selected>`,
 		"chart.umd.js",
+		// The total of each bar is written past its end by an inline plugin,
+		// registered on the points chart only.
+		"escTotalLabels", "afterDatasetsDraw", "plugins: [escTotalLabels]",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("charts missing %q", want)

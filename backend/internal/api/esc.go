@@ -560,6 +560,44 @@ var escYearTemplate = template.Must(template.New("escYear").Parse(`<!DOCTYPE htm
     },
     plugins: { legend: { labels: { color: LEGEND } } }
   };
+  // totalLabels draws each finalist's total points just past the end of
+  // its bar — the stacked tele/jury halves already sum to it, the label
+  // makes the sum explicit.
+  var escTotalLabels = {
+    id: "escTotalLabels",
+    afterDatasetsDraw: function (chart) {
+      var ctx = chart.ctx, ends = [];
+      // Rightmost bar end per row: the top half of the stack ends at the
+      // total, a lone bar at its own value. The max across the bar metas
+      // covers both without knowing which dataset is on top.
+      for (var d = 0; d < chart.data.datasets.length; d++) {
+        var meta = chart.getDatasetMeta(d);
+        if (!meta || meta.type !== "bar") continue;
+        for (var i = 0; i < meta.data.length; i++) {
+          var el = meta.data[i];
+          if (!el || el.skip || !isFinite(el.x)) continue;
+          if (!ends[i] || el.x > ends[i].x) ends[i] = { x: el.x, y: el.y };
+        }
+      }
+      for (var j = 0; j < ends.length; j++) {
+        var end = ends[j], total = data.points[j];
+        if (!end || total === null || total === undefined) continue;
+        var text = String(total), x = end.x + 6;
+        ctx.save();
+        ctx.font = "600 11px system-ui, sans-serif";
+        ctx.textBaseline = "middle";
+        if (x + ctx.measureText(text).width > chart.chartArea.right + 30) {
+          // Past the plot area: a dark label on the bright bar instead.
+          ctx.fillStyle = "#14141c";
+          x = end.x - ctx.measureText(text).width - 6;
+        } else {
+          ctx.fillStyle = "#e8e8ef";
+        }
+        ctx.fillText(text, x, end.y);
+        ctx.restore();
+      }
+    }
+  };
   // One chart for the finalist points. A split edition stacks its televote and
   // jury halves into the final total (their sum is data.points); an older one
   // draws the single total bar. The average baseline rides along as gold
@@ -568,13 +606,14 @@ var escYearTemplate = template.Must(template.New("escYear").Parse(`<!DOCTYPE htm
   // only add up inside the same group.
   var c1 = document.getElementById("esc-chart-points");
   if (c1) {
-    var bars = [], pointsOpts = opts;
+    var bars = [], pointsOpts = JSON.parse(JSON.stringify(opts));
+    // Room to the right of the longest bar for its total label.
+    pointsOpts.layout = { padding: { right: 40 } };
     if (data.tele) {
       bars = [
         { label: "Teległosy", data: data.tele, backgroundColor: TELE, borderRadius: 3, stack: "bars" },
         { label: "Głosy jury", data: data.jury, backgroundColor: JURY, borderRadius: 3, stack: "bars" }
       ];
-      pointsOpts = JSON.parse(JSON.stringify(opts));
       pointsOpts.scales.x.stacked = true;
       pointsOpts.scales.y.stacked = true;
     } else {
@@ -587,7 +626,8 @@ var escYearTemplate = template.Must(template.New("escYear").Parse(`<!DOCTYPE htm
     new Chart(c1, {
       type: "bar",
       data: { labels: data.labels, datasets: bars },
-      options: pointsOpts
+      options: pointsOpts,
+      plugins: [escTotalLabels]
     });
   }
   // Televote minus jury, one diverging bar per finalist: cyan to the right
