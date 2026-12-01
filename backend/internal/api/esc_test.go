@@ -542,10 +542,11 @@ func TestESCYearPage(t *testing.T) {
 			t.Errorf("body missing %q", want)
 		}
 	}
-	// Qualifiers appear in BOTH tables: Loreen has a final row and a
-	// Półfinał 1 row (135 = her semi-final points total).
-	if got := strings.Count(body, "Tattoo"); got != 2 {
-		t.Errorf("Loreen should be in the final and the semi table, got %d mentions of \"Tattoo\"", got)
+	// Qualifiers appear in BOTH tables and (on phones, via the esc-cards
+	// lists) both card lists: final table + final cards + Półfinał 1 table
+	// + its cards (135 = Loreen's semi-final points total).
+	if got := strings.Count(body, "Tattoo"); got != 4 {
+		t.Errorf("Loreen should be in the final and semi tables and cards, got %d mentions of \"Tattoo\"", got)
 	}
 	// The semi table is ordered by its own places: Loreen (2nd in SF1)
 	// before Mia Nicolai & Dion Cooper (13th in SF1).
@@ -572,11 +573,15 @@ func TestESCYearPageSharedFirstPlaces(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("status = %d, body = %s", status, body)
 	}
-	if got := strings.Count(body, "Boom Bang-a-Bang"); got != 1 {
-		t.Fatalf("1969 page should contain the four winners, got %d mentions of one", got)
+	// Table row plus the phone card: two mentions, both marked as winner.
+	if got := strings.Count(body, "Boom Bang-a-Bang"); got != 2 {
+		t.Fatalf("1969 page should contain the four winners in table and cards, got %d mentions of one", got)
 	}
 	if got := strings.Count(body, `<tr class="top3">`); got != 4 {
 		t.Errorf("winner rows = %d, want 4", got)
+	}
+	if got := strings.Count(body, `class="ecard top"`); got != 4 {
+		t.Errorf("winner cards = %d, want 4", got)
 	}
 }
 

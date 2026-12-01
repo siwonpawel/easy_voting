@@ -252,7 +252,25 @@ var escYearTemplate = template.Must(template.New("escYear").Parse(`<!DOCTYPE htm
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Eurowizja {{.Year}} — Easy Voting</title>
-<style>` + panelStyle + `</style>
+<style>` + panelStyle + `
+  /* Wide result tables scroll rather than break the page... */
+  .tablewrap { overflow-x: auto; }
+  /* ...and on phones they are replaced by compact result cards. */
+  .esc-cards { display: none; list-style: none; margin: .5rem 0 1rem; padding: 0; gap: .45rem; }
+  .ecard { display: grid; grid-template-columns: 2.2ch 1fr auto; align-items: baseline;
+           gap: .05rem .55rem; background: #232335; border: 1px solid #2c2c44;
+           border-radius: .4rem; padding: .5rem .7rem; }
+  .ecard.top { background: #2b2b45; border-color: #4c4c7a; }
+  .ecard-place { font-weight: 700; color: #ffd76e; text-align: right; }
+  .ecard-country { font-weight: 700; }
+  .ecard-yt { white-space: nowrap; }
+  .ecard-song { grid-column: 2 / -1; color: #c9c9e0; }
+  .ecard-pts { grid-column: 2 / -1; color: #a6a6c3; font-size: .9em; }
+  @media (max-width: 39.9rem) {
+    .esc-tablewrap { display: none; }
+    .esc-cards { display: grid; }
+  }
+</style>
 </head>
 <body>
 <h1>Eurowizja {{.Year}}</h1>
@@ -261,6 +279,7 @@ var escYearTemplate = template.Must(template.New("escYear").Parse(`<!DOCTYPE htm
 {{if .Final}}
 <section>
   <h3>Finał</h3>
+  <div class="esc-tablewrap tablewrap">
   <table>
     <thead>
       <tr><th class="num">Miejsce</th><th>Kraj</th><th>Wykonawca</th><th>Utwór</th>
@@ -282,12 +301,24 @@ var escYearTemplate = template.Must(template.New("escYear").Parse(`<!DOCTYPE htm
       {{end}}
     </tbody>
   </table>
+  </div>
+  <ol class="esc-cards">
+    {{range .Final}}
+    <li class="ecard{{if .IsWinner}} top{{end}}">
+      <span class="ecard-place">{{.Place}}</span>
+      <span class="ecard-country">{{.Country}}</span>{{if .HasYouTube}}<a class="ecard-yt" href="{{.YouTubeURL}}">YouTube</a>{{end}}
+      <span class="ecard-song">{{.Performer}} – {{.Song}}</span>
+      {{if ne .Points "—"}}<span class="ecard-pts"><span class="pts">{{.Points}} pkt</span>{{if ne .Tele "—"}} · tele {{.Tele}}{{end}}{{if ne .Jury "—"}} · jury {{.Jury}}{{end}}</span>{{end}}
+    </li>
+    {{end}}
+  </ol>
 </section>
 {{end}}
 
 {{range .Semis}}
 <section>
   <h3>{{.Title}}</h3>
+  <div class="esc-tablewrap tablewrap">
   <table>
     <thead>
       <tr><th class="num">Miejsce</th><th>Kraj</th><th>Wykonawca</th><th>Utwór</th>
@@ -306,6 +337,17 @@ var escYearTemplate = template.Must(template.New("escYear").Parse(`<!DOCTYPE htm
       {{end}}
     </tbody>
   </table>
+  </div>
+  <ol class="esc-cards">
+    {{range .Rows}}
+    <li class="ecard">
+      <span class="ecard-place">{{.Place}}</span>
+      <span class="ecard-country">{{.Country}}</span>{{if .HasYouTube}}<a class="ecard-yt" href="{{.YouTubeURL}}">YouTube</a>{{end}}
+      <span class="ecard-song">{{.Performer}} – {{.Song}}</span>
+      {{if ne .SFPoints "—"}}<span class="ecard-pts"><span class="pts">{{.SFPoints}} pkt</span></span>{{end}}
+    </li>
+    {{end}}
+  </ol>
 </section>
 {{end}}
 
