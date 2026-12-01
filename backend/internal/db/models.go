@@ -8,6 +8,57 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+type EscContest struct {
+	Year        int32
+	HostCountry *string
+	HostCity    *string
+}
+
+type EscCountry struct {
+	Code       string
+	NameEn     string
+	NamePl     string
+	NameEnNorm string
+	NamePlNorm string
+}
+
+type EscEntry struct {
+	ID              int64
+	Year            int32
+	CountryCode     string
+	Performer       string
+	Song            string
+	PlaceContest    *int32
+	PlaceFinal      *int32
+	PointsFinal     *int32
+	PointsTeleFinal *int32
+	PointsJuryFinal *int32
+	SfNum           *int32
+	PlaceSf         *int32
+	PointsSf        *int32
+	PointsTeleSf    *int32
+	PointsJurySf    *int32
+	RunningFinal    *int32
+	RunningSf       *int32
+	Composers       *string
+	Lyricists       *string
+	Lyrics          *string
+	YoutubeUrl      *string
+	PerformerNorm   string
+	SongNorm        string
+	CreatedAt       pgtype.Timestamptz
+}
+
+type EscVote struct {
+	Year        int32
+	Round       string
+	FromCountry string
+	ToCountry   string
+	TotalPoints int32
+	TelePoints  *int32
+	JuryPoints  *int32
+}
+
 type Song struct {
 	ID        int64
 	Country   string

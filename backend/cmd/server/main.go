@@ -43,6 +43,9 @@ func main() {
 		AllowedOrigins: origins,
 		StaticDir:      staticDir,
 		PublicBaseURL:  publicBaseURL,
+		// The same store serves the Eurovision reference data imported by
+		// cmd/escimport (empty tables simply answer with no hits).
+		ESCStore: st,
 	})
 	httpServer := &http.Server{
 		Addr:              addr,

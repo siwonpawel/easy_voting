@@ -91,6 +91,17 @@ var wizardStep1Template = template.Must(template.New("create1").Parse(`<!DOCTYPE
 <style>` + panelStyle + `
   form.wizard { display: grid; gap: .7rem; max-width: 40rem; margin-top: .5rem; }
   textarea { font-family: ui-monospace, monospace; font-size: .85em; }
+  .esc-picker { display: grid; gap: .35rem; }
+  .esc-picker .esc-title { font-weight: 600; }
+  .esc-results { display: grid; gap: .25rem; }
+  .esc-results:empty { display: none; }
+  .esc-hit { display: block; width: 100%; text-align: left; background: #1d1d29;
+             border: 1px solid #2c2c44; border-radius: .3rem; padding: .35rem .5rem;
+             font: inherit; color: #e8e8ef; cursor: pointer; }
+  .esc-hit:hover, .esc-hit:focus { background: #2c2c44; }
+  .esc-hit[disabled] { color: #7a7a94; cursor: not-allowed; }
+  .esc-hit[disabled]:hover { background: #1d1d29; }
+  .esc-meta { color: #a6a6c3; font-size: .8em; }
 </style>
 </head>
 <body>
@@ -109,6 +120,13 @@ var wizardStep1Template = template.Must(template.New("create1").Parse(`<!DOCTYPE
       <code>Polska 2025 - Justyna Steczkowska - GAJA eg5RtEX1zJ0</code><br>
       Sam link też zadziała — opis (kraj, rok, artysta, tytuł) jest rozpoznawany automatycznie.</span>
   </label>
+  <div class="esc-picker">
+    <span class="esc-title">Dodaj utwory z Eurowizji</span>
+    <span class="hint">Wpisz np. Polska 2023 albo wykonawcę — i wybierz z listy.</span>
+    <input type="search" id="esc-query" autocomplete="off" placeholder="np. Polska 2023"
+           aria-label="Szukaj utworów Eurowizji" aria-controls="esc-results" aria-expanded="false">
+    <div id="esc-results" class="esc-results" role="listbox" aria-label="Wyniki wyszukiwania"></div>
+  </div>
   <label>Deadline (opcjonalnie)
     <input type="datetime-local" name="deadline" value="{{.Form.Deadline}}">
     <span class="hint">Po tym terminie głosy w tym głosowaniu będą odrzucane.</span>
@@ -123,6 +141,91 @@ var wizardStep1Template = template.Must(template.New("create1").Parse(`<!DOCTYPE
   <div><button type="submit">Dalej — sprawdź utwory</button></div>
 </form>
 </section>
+
+<script>
+// ESC picker: progressive enhancement only. Without JS the search field is a
+// plain, nameless input that never submits and never blocks the wizard.
+(function () {
+  var input = document.getElementById('esc-query');
+  var box = document.getElementById('esc-results');
+  var textarea = input && input.form ? input.form.querySelector('textarea[name="videos"]') : null;
+  if (!input || !box || !textarea) { return; }
+  var timer = null;
+  var requestId = 0;
+
+  function hide() {
+    box.textContent = '';
+    input.setAttribute('aria-expanded', 'false');
+  }
+
+  function placeInfo(hit) {
+    if (hit.place_final !== null && hit.place_final !== undefined) {
+      var points = hit.points_final === null || hit.points_final === undefined ? 0 : hit.points_final;
+      return '(' + hit.place_final + '. miejsce w finale, ' + points + ' pkt)';
+    }
+    if (hit.place_sf !== null && hit.place_sf !== undefined) {
+      return '(' + hit.place_sf + '. miejsce w półfinale)';
+    }
+    return '(bez wyników)';
+  }
+
+  function addLine(hit) {
+    var line = hit.country + ' ' + hit.year + ' - ' + hit.performer + ' - ' + hit.song + ' ' + hit.youtube_url;
+    var value = textarea.value;
+    if (value !== '' && value.charAt(value.length - 1) !== '\n') { value += '\n'; }
+    textarea.value = value + line + '\n';
+    hide();
+    input.value = '';
+    textarea.focus();
+  }
+
+  function render(hits) {
+    hide();
+    if (!hits || !hits.length) { return; }
+    hits.forEach(function (hit) {
+      var button = document.createElement('button');
+      button.type = 'button';
+      button.setAttribute('role', 'option');
+      button.className = 'esc-hit';
+      button.textContent = hit.country + ' ' + hit.year + ' — ' + hit.performer + ' – ' + hit.song + ' ';
+      var meta = document.createElement('span');
+      meta.className = 'esc-meta';
+      meta.textContent = placeInfo(hit) + (hit.has_youtube ? '' : ' (brak linku YouTube)');
+      button.appendChild(meta);
+      if (hit.has_youtube) {
+        button.addEventListener('click', function () { addLine(hit); });
+      } else {
+        button.disabled = true;
+        button.setAttribute('aria-disabled', 'true');
+      }
+      box.appendChild(button);
+    });
+    input.setAttribute('aria-expanded', 'true');
+  }
+
+  function search(value) {
+    requestId += 1;
+    var id = requestId;
+    fetch('/api/esc/search?q=' + encodeURIComponent(value) + '&limit=20')
+      .then(function (resp) { return resp.ok ? resp.json() : []; })
+      .then(function (hits) { if (id === requestId) { render(hits); } })
+      .catch(function () { if (id === requestId) { hide(); } });
+  }
+
+  input.addEventListener('input', function () {
+    var value = input.value.trim();
+    if (timer) { window.clearTimeout(timer); }
+    if (value === '') { hide(); return; }
+    timer = window.setTimeout(function () { search(value); }, 300);
+  });
+  input.addEventListener('keydown', function (event) {
+    if (event.key === 'Escape') { hide(); }
+  });
+  document.addEventListener('click', function (event) {
+    if (event.target !== input && !box.contains(event.target)) { hide(); }
+  });
+})();
+</script>
 </body>
 </html>
 `))

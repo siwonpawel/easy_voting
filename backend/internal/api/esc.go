@@ -1,0 +1,536 @@
+package api
+
+import (
+	"fmt"
+	"html/template"
+	"net/http"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+
+	"easy-voting/backend/internal/store"
+)
+
+// ESC search tuning: the wizard picker asks for 20 hits, the endpoint never
+// returns more than 50 whatever the caller asks for.
+const (
+	escSearchDefaultLimit = 20
+	escSearchMaxLimit     = 50
+)
+
+// Years the dataset can carry an edition for. A 4-digit token inside this
+// range filters the search by edition; anything else is a text token.
+const (
+	escMinYear = 1956
+	escMaxYear = 2030
+)
+
+// escYearToken matches a 4-digit query token (already whitespace-split).
+var escYearToken = regexp.MustCompile(`^\d{4}$`)
+
+// --- search endpoint ---------------------------------------------------------
+
+// escSearchEntry is one hit of GET /api/esc/search. Nullable result fields
+// stay pointers so absent values encode as null (1956 has no final place, the
+// 2020 edition has no results at all, tele/jury splits exist only for 2016+).
+type escSearchEntry struct {
+	Year            int    `json:"year"`
+	CountryCode     string `json:"country_code"`
+	Country         string `json:"country"`
+	CountryEN       string `json:"country_en"`
+	Performer       string `json:"performer"`
+	Song            string `json:"song"`
+	PlaceFinal      *int   `json:"place_final"`
+	PlaceContest    *int   `json:"place_contest"`
+	PointsFinal     *int   `json:"points_final"`
+	PointsTeleFinal *int   `json:"points_tele_final"`
+	PointsJuryFinal *int   `json:"points_jury_final"`
+	SFNum           *int   `json:"sf_num"`
+	PlaceSF         *int   `json:"place_sf"`
+	PointsSF        *int   `json:"points_sf"`
+	YouTubeURL      string `json:"youtube_url"`
+	HasYouTube      bool   `json:"has_youtube"`
+}
+
+// handleESCSearch serves the wizard picker's JSON search: every whitespace
+// token must match the country name, performer or song of an entry, and a
+// 4-digit token inside the contest's range restricts the search to that
+// edition.
+func (s *Server) handleESCSearch(w http.ResponseWriter, r *http.Request) {
+	if s.esc == nil {
+		writeError(w, http.StatusServiceUnavailable, "esc data unavailable")
+		return
+	}
+	query := strings.TrimSpace(r.URL.Query().Get("q"))
+	if query == "" {
+		writeError(w, http.StatusBadRequest, "missing query")
+		return
+	}
+	year, tokens := parseESCSearchQuery(query)
+	limit := parseESCSearchLimit(r.URL.Query().Get("limit"))
+
+	entries, err := s.esc.ESCSearch(r.Context(), year, tokens, limit)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to search esc data")
+		return
+	}
+	out := make([]escSearchEntry, 0, len(entries))
+	for _, e := range entries {
+		out = append(out, escSearchEntry{
+			Year:            e.Year,
+			CountryCode:     e.CountryCode,
+			Country:         escCountryName(e),
+			CountryEN:       e.NameEN,
+			Performer:       e.Performer,
+			Song:            e.Song,
+			PlaceFinal:      e.PlaceFinal,
+			PlaceContest:    e.PlaceContest,
+			PointsFinal:     e.PointsFinal,
+			PointsTeleFinal: e.PointsTeleFinal,
+			PointsJuryFinal: e.PointsJuryFinal,
+			SFNum:           e.SFNum,
+			PlaceSF:         e.PlaceSF,
+			PointsSF:        e.PointsSF,
+			YouTubeURL:      e.YouTubeURL,
+			HasYouTube:      e.HasYouTube,
+		})
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// parseESCSearchQuery splits a query into the edition filter (the first
+// 4-digit token in the contest's range; every year-like token is consumed)
+// and the folded text tokens the store compares against the *_norm columns.
+func parseESCSearchQuery(query string) (*int, []string) {
+	var year *int
+	tokens := make([]string, 0, 4)
+	for _, field := range strings.Fields(query) {
+		if escYearToken.MatchString(field) {
+			if y, err := strconv.Atoi(field); err == nil && y >= escMinYear && y <= escMaxYear {
+				if year == nil {
+					year = &y
+				}
+				continue
+			}
+		}
+		if folded := store.FoldSearchToken(field); folded != "" {
+			tokens = append(tokens, folded)
+		}
+	}
+	return year, tokens
+}
+
+// parseESCSearchLimit reads the limit parameter: 20 when absent or not a
+// number, clamped to 1..50 otherwise.
+func parseESCSearchLimit(raw string) int {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return escSearchDefaultLimit
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil {
+		return escSearchDefaultLimit
+	}
+	if n < 1 {
+		n = 1
+	}
+	if n > escSearchMaxLimit {
+		n = escSearchMaxLimit
+	}
+	return n
+}
+
+// escCountryName renders an entry's country in Polish, falling back to the
+// English name and finally the dataset code.
+func escCountryName(e store.ESCEntry) string {
+	if e.NamePL != "" {
+		return e.NamePL
+	}
+	if e.NameEN != "" {
+		return e.NameEN
+	}
+	return strings.ToUpper(e.CountryCode)
+}
+
+// --- shared page pieces ------------------------------------------------------
+
+// escNoticeTemplate is the page shown when the deployment has no imported
+// Eurovision data (no ESC store configured).
+var escNoticeTemplate = template.Must(template.New("escNotice").Parse(`<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Eurowizja — Easy Voting</title>
+<style>` + panelStyle + `</style>
+</head>
+<body>
+<h1>Eurowizja</h1>
+<p class="count">Dane Eurowizji niedostępne.</p>
+<p class="hint">Ta instalacja nie ma wgranej bazy utworów Eurowizji — administracja może ją dodać narzędziem <code>escimport</code>.</p>
+<p><a href="/create">Utwórz głosowanie</a></p>
+</body>
+</html>
+`))
+
+// escIndexRow is one edition row of the /esc index.
+type escIndexRow struct {
+	Year  int
+	Host  string // "Liverpool, Wielka Brytania"; "" when unknown
+	Songs string
+}
+
+type escIndexData struct {
+	Years []escIndexRow
+}
+
+// escIndexTemplate lists every edition, newest first.
+var escIndexTemplate = template.Must(template.New("escIndex").Parse(`<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Eurowizja — Easy Voting</title>
+<style>` + panelStyle + `
+  ul.editions { list-style: none; padding: 0; margin: 0; }
+  ul.editions li { padding: .3rem 0; border-bottom: 1px solid #26263a; }
+  ul.editions li:last-child { border-bottom: none; }
+  .year { font-weight: 600; color: #ffd76e; }
+</style>
+</head>
+<body>
+<h1>Eurowizja</h1>
+<p class="count">Wszystkie edycje Konkursu Piosenki Eurowizji w bazie. Wybierz rok, żeby zobaczyć wyniki.</p>
+<section>
+  <ul class="editions">
+    {{range .Years}}
+    <li><a class="year" href="/esc/{{.Year}}">{{.Year}}</a> — {{if .Host}}{{.Host}}{{else}}—{{end}} <span class="hint">({{.Songs}})</span></li>
+    {{end}}
+  </ul>
+</section>
+<p><a href="/create">Utwórz głosowanie</a></p>
+</body>
+</html>
+`))
+
+// escYearEntry is one row of an edition's tables.
+type escYearEntry struct {
+	Place      string
+	Country    string
+	Performer  string
+	Song       string
+	Points     string
+	Tele       string
+	Jury       string
+	SFPoints   string
+	YouTubeURL string
+	HasYouTube bool
+	IsWinner   bool // final table only: shared first places (1969) all win
+}
+
+// escYearSection is one "Półfinał" block (the dataset splits them by sf_num).
+type escYearSection struct {
+	Title string
+	Rows  []escYearEntry
+}
+
+type escYearData struct {
+	Year  int
+	Host  string
+	Final []escYearEntry
+	Semis []escYearSection
+	Songs []escYearEntry
+}
+
+// escYearTemplate renders one edition: the final result table, the semi-final
+// tables and — for editions without any result (1956, the cancelled 2020) —
+// the plain line-up.
+var escYearTemplate = template.Must(template.New("escYear").Parse(`<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Eurowizja {{.Year}} — Easy Voting</title>
+<style>` + panelStyle + `</style>
+</head>
+<body>
+<h1>Eurowizja {{.Year}}</h1>
+<p class="count">{{if .Host}}Gospodarz: {{.Host}}{{else}}Gospodarz nieznany{{end}}</p>
+
+{{if .Final}}
+<section>
+  <h3>Finał</h3>
+  <table>
+    <thead>
+      <tr><th class="num">Miejsce</th><th>Kraj</th><th>Wykonawca</th><th>Utwór</th>
+        <th class="num">Punkty (razem)</th><th class="num">Teległosy</th><th class="num">Głosy jury</th>
+        <th>Link</th></tr>
+    </thead>
+    <tbody>
+      {{range .Final}}
+      <tr{{if .IsWinner}} class="top3"{{end}}>
+        <td class="num">{{.Place}}</td>
+        <td>{{.Country}}</td>
+        <td>{{.Performer}}</td>
+        <td>{{.Song}}</td>
+        <td class="num pts">{{.Points}}</td>
+        <td class="num">{{.Tele}}</td>
+        <td class="num">{{.Jury}}</td>
+        <td class="nowrap">{{if .HasYouTube}}<a href="{{.YouTubeURL}}">YouTube</a>{{else}}—{{end}}</td>
+      </tr>
+      {{end}}
+    </tbody>
+  </table>
+</section>
+{{end}}
+
+{{range .Semis}}
+<section>
+  <h3>{{.Title}}</h3>
+  <table>
+    <thead>
+      <tr><th class="num">Miejsce</th><th>Kraj</th><th>Wykonawca</th><th>Utwór</th>
+        <th class="num">Punkty</th><th>Link</th></tr>
+    </thead>
+    <tbody>
+      {{range .Rows}}
+      <tr>
+        <td class="num">{{.Place}}</td>
+        <td>{{.Country}}</td>
+        <td>{{.Performer}}</td>
+        <td>{{.Song}}</td>
+        <td class="num pts">{{.SFPoints}}</td>
+        <td class="nowrap">{{if .HasYouTube}}<a href="{{.YouTubeURL}}">YouTube</a>{{else}}—{{end}}</td>
+      </tr>
+      {{end}}
+    </tbody>
+  </table>
+</section>
+{{end}}
+
+{{if .Songs}}
+<section>
+  <h3>Utwory</h3>
+  <p class="hint">Ta edycja nie ma wyników w bazie — poniżej sama lista utworów.</p>
+  <table>
+    <thead>
+      <tr><th>Kraj</th><th>Wykonawca</th><th>Utwór</th><th>Link</th></tr>
+    </thead>
+    <tbody>
+      {{range .Songs}}
+      <tr>
+        <td>{{.Country}}</td>
+        <td>{{.Performer}}</td>
+        <td>{{.Song}}</td>
+        <td class="nowrap">{{if .HasYouTube}}<a href="{{.YouTubeURL}}">YouTube</a>{{else}}—{{end}}</td>
+      </tr>
+      {{end}}
+    </tbody>
+  </table>
+</section>
+{{end}}
+
+<p><a href="/esc">← Wszystkie edycje</a> · <a href="/create">Utwórz głosowanie</a></p>
+</body>
+</html>
+`))
+
+// --- browse handlers ---------------------------------------------------------
+
+// handleESCIndex lists every edition, newest first.
+func (s *Server) handleESCIndex(w http.ResponseWriter, r *http.Request) {
+	if s.esc == nil {
+		renderESCPage(w, escNoticeTemplate, nil)
+		return
+	}
+	years, err := s.esc.ESCContestYears(r.Context())
+	if err != nil {
+		http.Error(w, "failed to load esc editions", http.StatusInternalServerError)
+		return
+	}
+	data := escIndexData{Years: make([]escIndexRow, 0, len(years))}
+	hosts, _ := s.escHostNames(r) // a missing country list only drops the host names
+	for _, y := range years {
+		data.Years = append(data.Years, escIndexRow{
+			Year:  y.Year,
+			Host:  escHostLabel(y, hosts),
+			Songs: escSongCountLabel(y.EntryCount),
+		})
+	}
+	renderESCPage(w, escIndexTemplate, data)
+}
+
+// handleESCYear renders one edition: final table, semi-final tables and the
+// plain line-up of editions without results.
+func (s *Server) handleESCYear(w http.ResponseWriter, r *http.Request) {
+	if s.esc == nil {
+		renderESCPage(w, escNoticeTemplate, nil)
+		return
+	}
+	year, err := strconv.Atoi(r.PathValue("year"))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	entries, err := s.esc.ESCYear(r.Context(), year)
+	if err != nil {
+		http.Error(w, "failed to load esc edition", http.StatusInternalServerError)
+		return
+	}
+	if len(entries) == 0 {
+		http.NotFound(w, r)
+		return
+	}
+	data := escYearData{Year: year}
+	if years, err := s.esc.ESCContestYears(r.Context()); err == nil {
+		hosts, _ := s.escHostNames(r)
+		for _, y := range years {
+			if y.Year == year {
+				data.Host = escHostLabel(y, hosts)
+				break
+			}
+		}
+	}
+	data.Final, data.Semis, data.Songs = groupESCEntries(entries)
+	renderESCPage(w, escYearTemplate, data)
+}
+
+// escHostNames returns the country names by code for the host labels.
+func (s *Server) escHostNames(r *http.Request) (map[string]string, error) {
+	countries, err := s.esc.ESCCountries(r.Context())
+	if err != nil {
+		return nil, err
+	}
+	names := make(map[string]string, len(countries))
+	for _, c := range countries {
+		name := c.NamePL
+		if name == "" {
+			name = c.NameEN
+		}
+		if name == "" {
+			name = strings.ToUpper(c.Code)
+		}
+		names[c.Code] = name
+	}
+	return names, nil
+}
+
+// escHostLabel renders an edition's host as "Miasto, Kraj" ("Miasto" or
+// "Kraj" alone when only one of them is known, "" when neither is).
+func escHostLabel(y store.ESCContestYear, names map[string]string) string {
+	country := ""
+	if y.HostCountry != "" {
+		country = names[y.HostCountry]
+		if country == "" {
+			country = strings.ToUpper(y.HostCountry)
+		}
+	}
+	switch {
+	case y.HostCity != "" && country != "":
+		return y.HostCity + ", " + country
+	case y.HostCity != "":
+		return y.HostCity
+	default:
+		return country
+	}
+}
+
+// groupESCEntries splits one edition's entries into the final table (rows
+// with a final place, best place first), the semi-final tables (by sf_num,
+// 0 = the single semi-final of 2004-2007) and the plain line-up (entries with
+// no place at all, e.g. the cancelled 2020 edition, whose entries carry only
+// the semi-final allocation drawn before it was called off).
+func groupESCEntries(entries []store.ESCEntry) ([]escYearEntry, []escYearSection, []escYearEntry) {
+	var final []escYearEntry
+	var songs []escYearEntry
+	semis := map[int][]escYearEntry{}
+	for _, e := range entries {
+		row := escYearEntry{
+			Country:    escCountryName(e),
+			Performer:  e.Performer,
+			Song:       e.Song,
+			YouTubeURL: e.YouTubeURL,
+			HasYouTube: e.HasYouTube,
+		}
+		switch {
+		case e.PlaceFinal != nil:
+			row.Place = escIntLabel(e.PlaceFinal)
+			row.IsWinner = row.Place == "1"
+			row.Points = escIntLabel(e.PointsFinal)
+			row.Tele = escIntLabel(e.PointsTeleFinal)
+			row.Jury = escIntLabel(e.PointsJuryFinal)
+			final = append(final, row)
+		case e.SFNum != nil && e.PlaceSF != nil:
+			row.Place = escIntLabel(e.PlaceSF)
+			row.SFPoints = escIntLabel(e.PointsSF)
+			semis[*e.SFNum] = append(semis[*e.SFNum], row)
+		default:
+			songs = append(songs, row)
+		}
+	}
+	// The store already orders by place, but the final table must not depend
+	// on that: a stable sort keeps tied places (1969: four firsts) together.
+	sort.SliceStable(final, func(i, j int) bool { return escPlaceLess(final[i].Place, final[j].Place) })
+
+	nums := make([]int, 0, len(semis))
+	for n := range semis {
+		nums = append(nums, n)
+	}
+	sort.Ints(nums)
+	sections := make([]escYearSection, 0, len(nums))
+	for _, n := range nums {
+		title := "Półfinał"
+		if n > 0 {
+			title = "Półfinał " + strconv.Itoa(n)
+		}
+		sections = append(sections, escYearSection{Title: title, Rows: semis[n]})
+	}
+	return final, sections, songs
+}
+
+// escPlaceLess orders two rendered places ("1", "12", "—").
+func escPlaceLess(a, b string) bool {
+	an, aerr := strconv.Atoi(a)
+	bn, berr := strconv.Atoi(b)
+	switch {
+	case aerr != nil && berr != nil:
+		return false
+	case aerr != nil:
+		return false // unknown places last
+	case berr != nil:
+		return true
+	default:
+		return an < bn
+	}
+}
+
+// escIntLabel renders a nullable number, "—" when the dataset has no value.
+func escIntLabel(v *int) string {
+	if v == nil {
+		return "—"
+	}
+	return strconv.Itoa(*v)
+}
+
+// escSongCountLabel renders an entry count with its Polish plural form.
+func escSongCountLabel(n int) string {
+	word := "utworów"
+	switch {
+	case n == 1:
+		word = "utwór"
+	default:
+		if mod10 := n % 10; mod10 >= 2 && mod10 <= 4 {
+			if teens := n % 100; teens < 12 || teens > 14 {
+				word = "utwory"
+			}
+		}
+	}
+	return fmt.Sprintf("%d %s", n, word)
+}
+
+// renderESCPage writes a browse page.
+func renderESCPage(w http.ResponseWriter, tmpl *template.Template, data any) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	tmpl.Execute(w, data)
+}
