@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/crypto/bcrypt"
 
@@ -234,45 +235,222 @@ func TestDashboardRemoved(t *testing.T) {
 	}
 }
 
-func TestStatsPanelAuth(t *testing.T) {
+// statsLogin posts the PIN to the panel form and returns the session cookie.
+func statsLogin(t *testing.T, ts *httptest.Server, code, pin string) *http.Cookie {
+	t.Helper()
+	status, body, hdr := postFormAuth(t, ts, "/stats/"+code, "", "", url.Values{"pin": {pin}})
+	if status != http.StatusSeeOther {
+		t.Fatalf("login status = %d, want 303 (body: %s)", status, body)
+	}
+	for _, c := range (&http.Response{Header: hdr}).Cookies() {
+		if c.Name == statsCookieName {
+			return c
+		}
+	}
+	t.Fatalf("login set no %q cookie (Set-Cookie: %v)", statsCookieName, hdr.Values("Set-Cookie"))
+	return nil
+}
+
+// getWithCookie performs a GET carrying the given panel cookie, if any.
+func getWithCookie(t *testing.T, ts *httptest.Server, path string, cookie *http.Cookie) (int, string, http.Header) {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodGet, ts.URL+path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cookie != nil {
+		req.AddCookie(cookie)
+	}
+	return doRequest(t, ts, req)
+}
+
+func TestStatsPanelPINPage(t *testing.T) {
 	ts, st := newTestServer(Config{})
 	defer ts.Close()
 	v := createVotingWithPIN(t, st, "Półfinał 1", "aaaaaaaaaaa,bbbbbbbbbbb", "1234")
 
-	// No PIN -> 401 with the stats realm.
+	// No cookie -> 200 with the in-page PIN form, never a Basic challenge.
+	code, body, hdr := getWithCookie(t, ts, "/stats/"+v.Code, nil)
+	if code != http.StatusOK {
+		t.Errorf("no cookie: status = %d, want 200 PIN page", code)
+	}
+	if got := hdr.Get("WWW-Authenticate"); got != "" {
+		t.Errorf("WWW-Authenticate = %q, want none", got)
+	}
+	for _, want := range []string{
+		"Panel organizatora — podaj PIN głosowania",
+		"Półfinał 1",
+		`<form method="post" action="/stats/` + v.Code + `">`,
+		`type="password"`,
+		`name="pin"`,
+		`inputmode="numeric"`,
+		`autocomplete="off"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("PIN page missing %q", want)
+		}
+	}
+	if !strings.Contains(body, ">Wejdź</button>") {
+		t.Errorf("PIN page has no submit button: %s", body)
+	}
+	// The panel itself is not rendered before the PIN.
+	if strings.Contains(body, "Top 3") || strings.Contains(body, "Usuń głosowanie") {
+		t.Errorf("PIN page leaked panel content")
+	}
+	if got := hdr.Values("Set-Cookie"); len(got) != 0 {
+		t.Errorf("PIN page set cookies: %v", got)
+	}
+
+	// Basic auth is gone: a Basic header without the cookie gets the PIN page
+	// (200, no challenge), never the panel.
 	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/stats/"+v.Code, nil)
-	code, _, hdr := doRequest(t, ts, req)
-	if code != http.StatusUnauthorized {
-		t.Errorf("no creds: status = %d", code)
-	}
-	if got := hdr.Get("WWW-Authenticate"); got != `Basic realm="easy-voting-stats"` {
-		t.Errorf("WWW-Authenticate = %q", got)
-	}
-	// Wrong PIN -> 401 (the username part is ignored: "anything:wrong").
-	req, _ = http.NewRequest(http.MethodGet, ts.URL+"/stats/"+v.Code, nil)
-	req.SetBasicAuth("anything", "0000")
-	code, _, _ = doRequest(t, ts, req)
-	if code != http.StatusUnauthorized {
-		t.Errorf("wrong pin: status = %d", code)
-	}
-	// Right PIN -> 200 (any username).
-	req, _ = http.NewRequest(http.MethodGet, ts.URL+"/stats/"+v.Code, nil)
 	req.SetBasicAuth("x", "1234")
-	if code, _, _ = doRequest(t, ts, req); code != http.StatusOK {
-		t.Errorf("right pin: status = %d", code)
+	if code, body, hdr := doRequest(t, ts, req); code != http.StatusOK ||
+		!strings.Contains(body, `name="pin"`) || hdr.Get("WWW-Authenticate") != "" {
+		t.Errorf("basic auth: status = %d, WWW-Authenticate = %q", code, hdr.Get("WWW-Authenticate"))
 	}
-	// Unknown code -> 404.
-	req, _ = http.NewRequest(http.MethodGet, ts.URL+"/stats/nope1234", nil)
-	req.SetBasicAuth("x", "1234")
-	if code, _, _ = doRequest(t, ts, req); code != http.StatusNotFound {
-		t.Errorf("unknown code: status = %d", code)
+}
+
+func TestStatsPanelWrongPIN(t *testing.T) {
+	ts, st := newTestServer(Config{})
+	defer ts.Close()
+	v := createVotingWithPIN(t, st, "Półfinał 1", "aaaaaaaaaaa,bbbbbbbbbbb", "1234")
+
+	code, body, hdr := postFormAuth(t, ts, "/stats/"+v.Code, "", "", url.Values{"pin": {"0000"}})
+	if code != http.StatusUnauthorized {
+		t.Errorf("wrong PIN: status = %d, want 401", code)
 	}
-	// Legacy voting without a PIN -> 404.
+	if !strings.Contains(body, "Nieprawidłowy PIN.") {
+		t.Errorf("wrong PIN page missing the error: %s", body)
+	}
+	if !strings.Contains(body, `name="pin"`) {
+		t.Errorf("wrong PIN page is not the PIN form: %s", body)
+	}
+	if got := hdr.Get("WWW-Authenticate"); got != "" {
+		t.Errorf("WWW-Authenticate = %q, want none", got)
+	}
+	if got := hdr.Values("Set-Cookie"); len(got) != 0 {
+		t.Errorf("wrong PIN set a cookie: %v", got)
+	}
+	// The same cookie-less POST to the panel still asks for the PIN.
+	if code, body, _ = postFormAuth(t, ts, "/stats/"+v.Code, "", "", url.Values{}); code != http.StatusUnauthorized ||
+		!strings.Contains(body, `name="pin"`) {
+		t.Errorf("empty PIN: status = %d body = %s", code, body)
+	}
+}
+
+func TestStatsPanelCookieFlow(t *testing.T) {
+	ts, st := newTestServer(Config{})
+	defer ts.Close()
+	v := createVotingWithPIN(t, st, "Półfinał 1", "aaaaaaaaaaa,bbbbbbbbbbb", "1234")
+
+	cookie := statsLogin(t, ts, v.Code, "1234")
+	// Documented attributes: HttpOnly, SameSite=Lax, Path=/stats/<code>,
+	// 30-day Max-Age, not Secure (the app runs on plain http on localhost).
+	if cookie.Value != v.Code+"."+statsToken(mustVoting(t, st, v.Code).PinHash, v.Code) {
+		t.Errorf("cookie value = %q, want code.hmac", cookie.Value)
+	}
+	if cookie.Path != "/stats/"+v.Code {
+		t.Errorf("cookie Path = %q", cookie.Path)
+	}
+	if !cookie.HttpOnly {
+		t.Errorf("cookie is not HttpOnly")
+	}
+	if cookie.SameSite != http.SameSiteLaxMode {
+		t.Errorf("cookie SameSite = %v, want Lax", cookie.SameSite)
+	}
+	if cookie.MaxAge != statsCookieMaxAge {
+		t.Errorf("cookie MaxAge = %d, want %d", cookie.MaxAge, statsCookieMaxAge)
+	}
+	if cookie.Secure {
+		t.Errorf("cookie is Secure; the app also runs on http://localhost")
+	}
+
+	// GET with the cookie renders the panel.
+	code, body, hdr := getWithCookie(t, ts, "/stats/"+v.Code, cookie)
+	if code != http.StatusOK {
+		t.Fatalf("panel with cookie: status = %d", code)
+	}
+	if hdr.Get("WWW-Authenticate") != "" {
+		t.Errorf("panel sent a WWW-Authenticate header")
+	}
+	for _, want := range []string{"Półfinał 1", "Usuń głosowanie", "Kod: <code>" + v.Code + "</code>"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("panel missing %q", want)
+		}
+	}
+}
+
+// mustVoting reloads a voting (the helper's return value carries no PinHash).
+func mustVoting(t *testing.T, st *memStore, code string) store.Voting {
+	t.Helper()
+	v, err := st.GetVoting(context.Background(), code)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return v
+}
+
+func TestStatsPanelRejectsForgedCookies(t *testing.T) {
+	ts, st := newTestServer(Config{})
+	defer ts.Close()
+	v := createVotingWithPIN(t, st, "Półfinał 1", "aaaaaaaaaaa,bbbbbbbbbbb", "1234")
+	other := createVotingWithPIN(t, st, "Inne", "ccccccccccc,ddddddddddd", "1234")
+
+	cases := []struct {
+		name  string
+		value string
+	}{
+		{"wrong hmac", v.Code + "." + strings.Repeat("0", 64)},
+		{"truncated hmac", v.Code + "." + statsToken(mustVoting(t, st, v.Code).PinHash, v.Code)[:32]},
+		{"no separator", v.Code},
+		{"empty", ""},
+		{"other voting's code", other.Code + "." + statsToken(mustVoting(t, st, other.Code).PinHash, other.Code)},
+		{"code swapped, hmac kept", other.Code + "." + statsToken(mustVoting(t, st, v.Code).PinHash, v.Code)},
+	}
+	for _, tc := range cases {
+		code, body, _ := getWithCookie(t, ts, "/stats/"+v.Code, &http.Cookie{Name: statsCookieName, Value: tc.value})
+		if code != http.StatusOK || !strings.Contains(body, "Panel organizatora — podaj PIN głosowania") {
+			t.Errorf("%s: status = %d, want the PIN page again", tc.name, code)
+		}
+		if strings.Contains(body, "Usuń głosowanie") {
+			t.Errorf("%s: forged cookie opened the panel", tc.name)
+		}
+	}
+
+	// Another voting's real cookie does open its own panel, and only that one.
+	cookie := statsLogin(t, ts, other.Code, "1234")
+	if code, body, _ := getWithCookie(t, ts, "/stats/"+other.Code, cookie); code != http.StatusOK ||
+		!strings.Contains(body, "Inne") {
+		t.Errorf("own cookie: status = %d", code)
+	}
+}
+
+func TestStatsPanelUnknownAndPINLess(t *testing.T) {
+	ts, st := newTestServer(Config{})
+	defer ts.Close()
+
+	// Unknown code -> 404, with and without a cookie.
+	if code, _, hdr := getWithCookie(t, ts, "/stats/nope1234", nil); code != http.StatusNotFound {
+		t.Errorf("unknown code: status = %d, want 404", code)
+	} else if hdr.Get("WWW-Authenticate") != "" {
+		t.Errorf("unknown code sent a challenge")
+	}
+	if code, _, _ := getWithCookie(t, ts, "/stats/nope1234",
+		&http.Cookie{Name: statsCookieName, Value: "nope1234.deadbeef"}); code != http.StatusNotFound {
+		t.Errorf("unknown code with cookie: status = %d, want 404", code)
+	}
+
+	// Legacy voting without a PIN -> 404 (its panel stays disabled).
 	legacy, _ := st.CreateVoting(context.Background(), "Stare", "ccccccccccc", nil)
-	req, _ = http.NewRequest(http.MethodGet, ts.URL+"/stats/"+legacy.Code, nil)
-	req.SetBasicAuth("x", "1234")
-	if code, _, _ = doRequest(t, ts, req); code != http.StatusNotFound {
+	if code, _, _ := getWithCookie(t, ts, "/stats/"+legacy.Code, nil); code != http.StatusNotFound {
 		t.Errorf("no-pin voting: status = %d, want 404", code)
+	}
+	// And its PIN form cannot be used to set a cookie either.
+	if code, _, hdr := postFormAuth(t, ts, "/stats/"+legacy.Code, "", "", url.Values{"pin": {"1234"}}); code != http.StatusNotFound {
+		t.Errorf("no-pin POST: status = %d, want 404", code)
+	} else if len(hdr.Values("Set-Cookie")) != 0 {
+		t.Errorf("no-pin POST set a cookie")
 	}
 }
 
@@ -293,9 +471,8 @@ func TestStatsPanelRenders(t *testing.T) {
 	// A vote with an account so the "(user: …)" marker shows up.
 	submitWithAccount(t, ts, "ChkJpnOgIwQ,eg5RtEX1zJ0", "ola.n", "1234", "Ola", "ChkJpnOgIwQ")
 
-	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/stats/"+v.Code, nil)
-	req.SetBasicAuth("x", "1234")
-	code, body, _ := doRequest(t, ts, req)
+	cookie := statsLogin(t, ts, v.Code, "1234")
+	code, body, _ := getWithCookie(t, ts, "/stats/"+v.Code, cookie)
 	if code != http.StatusOK {
 		t.Fatalf("status = %d", code)
 	}
@@ -330,17 +507,25 @@ func TestStatsPanelDeleteFlow(t *testing.T) {
 	postJSON(t, ts, "/api/votings/"+key+"/submissions",
 		`{"voter":"Ala","code":"`+v.Code+`","ranked":[{"id":"aaaaaaaaaaa","artist":"","title":""}],"unranked":[]}`)
 
-	// The delete ask requires the PIN.
+	// The delete ask requires the PIN: without the cookie it answers the PIN
+	// page (401, no challenge header), never a Basic popup.
 	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/stats/"+v.Code+"/delete", nil)
-	code, _, hdr := doRequest(t, ts, req)
-	if code != http.StatusUnauthorized || hdr.Get("WWW-Authenticate") != `Basic realm="easy-voting-stats"` {
+	code, body, hdr := doRequest(t, ts, req)
+	if code != http.StatusUnauthorized || hdr.Get("WWW-Authenticate") != "" {
 		t.Fatalf("unauthenticated delete: code=%d hdr=%q", code, hdr.Get("WWW-Authenticate"))
 	}
+	if !strings.Contains(body, `name="pin"`) {
+		t.Fatalf("unauthenticated delete did not render the PIN page: %s", body)
+	}
+	if votings, _ := st.ListAllVotings(ctx); len(votings) != 1 {
+		t.Fatalf("deleted without the PIN")
+	}
 
-	// With the PIN it renders the confirmation page (nothing deleted yet).
+	// The PIN POST sets the cookie; the delete forms then work with it alone.
+	cookie := statsLogin(t, ts, v.Code, "1234")
 	req, _ = http.NewRequest(http.MethodPost, ts.URL+"/stats/"+v.Code+"/delete", nil)
-	req.SetBasicAuth("x", "1234")
-	code, body, _ := doRequest(t, ts, req)
+	req.AddCookie(cookie)
+	code, body, _ = doRequest(t, ts, req)
 	if code != http.StatusOK || !strings.Contains(body, "Czy na pewno usunąć") ||
 		!strings.Contains(body, "TAK, usuń") || !strings.Contains(body, "Anuluj") {
 		t.Fatalf("confirm page wrong: code=%d body=%s", code, body)
@@ -351,7 +536,7 @@ func TestStatsPanelDeleteFlow(t *testing.T) {
 
 	// Confirm performs the deletion.
 	req, _ = http.NewRequest(http.MethodPost, ts.URL+"/stats/"+v.Code+"/delete/confirm", nil)
-	req.SetBasicAuth("x", "1234")
+	req.AddCookie(cookie)
 	code, body, _ = doRequest(t, ts, req)
 	if code != http.StatusOK || !strings.Contains(body, "Głosowanie usunięte") {
 		t.Fatalf("confirm failed: code=%d body=%s", code, body)
@@ -381,7 +566,7 @@ func TestStatsAndCreateWorkAlongsideStaticDir(t *testing.T) {
 		t.Errorf("/create with STATIC_DIR: %d", code)
 	}
 	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/stats/"+v.Code, nil)
-	req.SetBasicAuth("x", "1234")
+	req.AddCookie(statsLogin(t, ts, v.Code, "1234"))
 	if code, _, _ := doRequest(t, ts, req); code != http.StatusOK {
 		t.Errorf("/stats with STATIC_DIR: %d", code)
 	}
@@ -389,5 +574,92 @@ func TestStatsAndCreateWorkAlongsideStaticDir(t *testing.T) {
 	code, body, _ := get(t, ts, "/")
 	if code != http.StatusOK || !strings.Contains(body, "SPA") {
 		t.Errorf("static / status = %d body = %q", code, body)
+	}
+}
+
+// createVotingWithPINAndDeadline is createVotingWithPIN plus a deadline.
+func createVotingWithPINAndDeadline(t *testing.T, st *memStore, title, videos, pin string, deadline *time.Time) store.Voting {
+	t.Helper()
+	songs := []store.NewSong{}
+	for _, id := range strings.Split(videos, ",") {
+		songs = append(songs, store.NewSong{VideoID: id})
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte(pin), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := st.CreateVotingWithSongs(context.Background(), title, songs, string(hash), deadline)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return v
+}
+
+// TestStatsPanelOpenAfterDeadline covers the public-results rule: once the
+// voting's deadline passed, GET /stats/{code} renders the panel without the
+// PIN, while the organizer-only delete flow stays locked.
+func TestStatsPanelOpenAfterDeadline(t *testing.T) {
+	ctx := context.Background()
+	ts, st := newTestServer(Config{})
+	defer ts.Close()
+
+	past := time.Now().Add(-2 * time.Hour).Truncate(time.Minute)
+	expired := createVotingWithPINAndDeadline(t, st, "Zakończone", "aaaaaaaaaaa,bbbbbbbbbbb", "1234", &past)
+
+	// No cookie needed: the panel renders straight away.
+	code, body, hdr := getWithCookie(t, ts, "/stats/"+expired.Code, nil)
+	if code != http.StatusOK {
+		t.Fatalf("expired voting: status = %d, want 200 panel", code)
+	}
+	if hdr.Get("WWW-Authenticate") != "" {
+		t.Errorf("expired voting sent a WWW-Authenticate header")
+	}
+	for _, want := range []string{
+		"Zakończone",
+		"Usuń głosowanie",
+		"Głosowanie zakończone " + past.Format("2006-01-02 15:04"),
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("public panel missing %q", want)
+		}
+	}
+	if strings.Contains(body, `name="pin"`) {
+		t.Errorf("expired voting still shows the PIN form")
+	}
+
+	// The delete flow still requires the PIN (or its cookie).
+	if code, body, hdr := postFormAuth(t, ts, "/stats/"+expired.Code+"/delete", "", "", url.Values{}); code != http.StatusUnauthorized ||
+		!strings.Contains(body, `name="pin"`) || hdr.Get("WWW-Authenticate") != "" {
+		t.Errorf("delete on expired voting: status = %d, want 401 PIN page", code)
+	}
+	if votings, _ := st.ListAllVotings(ctx); len(votings) != 1 {
+		t.Errorf("voting deleted without the PIN, %d left", len(votings))
+	}
+	// A forged cookie does not help either.
+	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/stats/"+expired.Code+"/delete", nil)
+	req.AddCookie(&http.Cookie{Name: statsCookieName, Value: expired.Code + "." + strings.Repeat("0", 64)})
+	if code, _, _ := doRequest(t, ts, req); code != http.StatusUnauthorized {
+		t.Errorf("delete with a forged cookie: status = %d, want 401", code)
+	}
+	// With the cookie it works as before.
+	cookie := statsLogin(t, ts, expired.Code, "1234")
+	req, _ = http.NewRequest(http.MethodPost, ts.URL+"/stats/"+expired.Code+"/delete", nil)
+	req.AddCookie(cookie)
+	if code, body, _ := doRequest(t, ts, req); code != http.StatusOK || !strings.Contains(body, "Czy na pewno usunąć") {
+		t.Errorf("delete confirm with cookie: status = %d", code)
+	}
+
+	// A deadline in the future keeps the PIN lock.
+	future := time.Now().Add(48 * time.Hour)
+	open := createVotingWithPINAndDeadline(t, st, "Trwa", "ccccccccccc,ddddddddddd", "1234", &future)
+	if code, body, _ := getWithCookie(t, ts, "/stats/"+open.Code, nil); code != http.StatusOK ||
+		!strings.Contains(body, `name="pin"`) || strings.Contains(body, "Usuń głosowanie") {
+		t.Errorf("future deadline: status = %d, want the PIN page", code)
+	}
+	// No deadline at all keeps it too.
+	none := createVotingWithPIN(t, st, "Bez terminu", "eeeeeeeeeee", "1234")
+	if code, body, _ := getWithCookie(t, ts, "/stats/"+none.Code, nil); code != http.StatusOK ||
+		!strings.Contains(body, `name="pin"`) || strings.Contains(body, "Usuń głosowanie") {
+		t.Errorf("no deadline: status = %d, want the PIN page", code)
 	}
 }

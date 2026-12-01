@@ -65,10 +65,30 @@ env vars are gone and `/dashboard` returns 404. The organizer side is:
      records + bcrypt PIN hash in one transaction) and a success page shows
      the code, the voting link `/v/{code}` and the stats link `/stats/{code}`.
 
-- **`GET /stats/{code}`** — a voting's **own statistics panel** behind its
-  PIN: browser-native Basic auth where the username is ignored (enter
-  anything) and the password is the voting's PIN. No PIN, wrong PIN → 401
-  with `WWW-Authenticate: Basic realm="easy-voting-stats"`. Unknown code → 404.
+- **`GET /stats/{code}`** — a voting's **own statistics panel**, unlocked by an
+  **in-page PIN form** (no HTTP Basic auth, so no browser user/password
+  popup). Without a valid panel cookie the request answers 200 with a Polish
+  PIN page (`Panel organizatora — podaj PIN głosowania`, one `pin` field,
+  submit "Wejdź"). `POST /stats/{code}` with `pin` bcrypt-compares it against
+  the stored `pin_hash`: a wrong PIN re-renders that page with
+  "Nieprawidłowy PIN." and status 401; a correct one sets the cookie and
+  303-redirects to `GET /stats/{code}`. There is no `WWW-Authenticate` header
+  anywhere in this flow.
+  The cookie (`easy_voting_stats`) is **stateless and needs no server
+  secret**: its value is `code.hmac` with
+  `hmac = hex(HMAC-SHA256(key: pin_hash, message: "stats-panel:" + code))`.
+  The bcrypt hash (random salt, never leaves the DB) is the MAC key, the
+  server recomputes and constant-time compares it on every request, and
+  changing the PIN invalidates outstanding cookies. Attributes:
+  `HttpOnly`, `SameSite=Lax`, `Path=/stats/{code}` (so it also covers
+  `/delete` and `/delete/confirm`), `Max-Age=2592000` (30 days), and **not**
+  `Secure` — the app is meant to run on plain `http://localhost` too. Set
+  `Secure` at your reverse proxy if you serve the panel over HTTPS.
+  **After the voting's `deadline` has passed the panel opens without the
+  PIN** (results are public once voting closes; the page notes
+  "Głosowanie zakończone <deadline>"). The delete flow stays PIN-only even
+  then. Unauthenticated page views get the PIN page; the panel's own POST
+  forms answer 401 with the same page. Unknown code → 404.
   Votings created before the PIN existed (empty `pin_hash`) → 404 until a
   PIN is set. The panel shows the vote count, Top 3 podium, "Statystyki
   utworów", the "Rozkład punktów" histogram and every submission (with the
@@ -143,8 +163,10 @@ through the canonical label built from the normalized record:
 - `GET /healthz` — `200 ok`.
 - `GET /create` (+ `POST /create/preview`, `POST /create/persist`) — the
   public creation wizard; see "Organizer side" above.
-- `GET /stats/{code}` (+ `POST /stats/{code}/delete[/confirm]`) — a voting's
-  statistics panel behind its PIN (username ignored); see above.
+- `GET /stats/{code}` (+ the `POST /stats/{code}` PIN form and
+  `POST /stats/{code}/delete[/confirm]`) — a voting's statistics panel behind
+  its in-page PIN form / panel cookie; open without the PIN once the deadline
+  passed. See above.
 - `GET /v/{code}` — public short link → 303 to
   `/?v=<videoIds>&api=<base>&c=<code>`; unknown code → 404. `<base>` is
   `PUBLIC_BASE_URL` when set, else the request's scheme+host.

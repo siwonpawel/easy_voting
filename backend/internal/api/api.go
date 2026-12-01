@@ -112,6 +112,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /create/preview", s.handleCreatePreview)
 	mux.HandleFunc("POST /create/persist", s.handleCreatePersist)
 	mux.HandleFunc("GET /stats/{code}", s.handleStatsPanel)
+	mux.HandleFunc("POST /stats/{code}", s.handleStatsPin) // the in-page PIN form
 	mux.HandleFunc("POST /stats/{code}/delete", s.handleStatsDeleteConfirmAsk)
 	mux.HandleFunc("POST /stats/{code}/delete/confirm", s.handleStatsDelete)
 	mux.HandleFunc("GET /v/{code}", s.handleShortLink) // public short link, works regardless of STATIC_DIR

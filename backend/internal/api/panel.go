@@ -1,11 +1,13 @@
 package api
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"html/template"
-	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -17,8 +19,28 @@ import (
 	"easy-voting/backend/internal/voting"
 )
 
-// statsRealm is the Basic auth challenge for a voting's statistics panel.
-const statsRealm = `Basic realm="easy-voting-stats"`
+// The stats panel unlocks with an in-page PIN form (no HTTP Basic auth, so no
+// browser password popup). A correct PIN sets one stateless cookie holding
+// "code.hmac" where
+//
+//	hmac = hex(HMAC-SHA256(key: the voting's bcrypt PinHash,
+//	                      message: "stats-panel:" + code))
+//
+// The token needs no server secret: the bcrypt hash is stored in the DB, has a
+// random salt and never leaves the server, so it works as the MAC key and the
+// cookie cannot be forged without it. The server recomputes the expected value
+// from the stored hash on every request and compares in constant time.
+// PinHash changes (a new PIN) invalidate every outstanding cookie.
+const (
+	// statsCookieName is the cookie's name; the Path attribute scopes it to
+	// one voting's panel.
+	statsCookieName = "easy_voting_stats"
+	// statsCookieMaxAge is 30 days: an organizer can come back to the panel
+	// for a month without retyping the PIN.
+	statsCookieMaxAge = 30 * 24 * 60 * 60
+	// statsTokenPrefix domain-separates the MAC from any other use of the hash.
+	statsTokenPrefix = "stats-panel:"
+)
 
 // panelStyle is the shared dark inline CSS of the organizer pages.
 const panelStyle = `
@@ -107,6 +129,7 @@ var panelTemplate = template.Must(template.New("panel").Parse(`<!DOCTYPE html>
 <body>
 <h1>{{.Title}}</h1>
 <p class="count">Kod: <code>{{.Code}}</code> · Link do głosowania: <code>{{.VotingLink}}</code> · Deadline: {{.Deadline}} · Liczba głosów: {{.Votes}}</p>
+{{if .Closed}}<p class="warn">Głosowanie zakończone {{.Deadline}} — wyniki są publiczne, panel nie wymaga już PIN-u.</p>{{end}}
 
 {{if .HasVotes}}
 <section>
@@ -212,6 +235,31 @@ var panelTemplate = template.Must(template.New("panel").Parse(`<!DOCTYPE html>
 </html>
 `))
 
+// pinTemplate is the in-page PIN lock (no client-side JS, no Basic auth).
+var pinTemplate = template.Must(template.New("pin").Parse(`<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Panel organizatora — Easy Voting</title>
+<style>` + panelStyle + `</style>
+</head>
+<body>
+<h1>Panel organizatora — podaj PIN głosowania</h1>
+<p class="count">Głosowanie: <b>{{.Title}}</b> · Kod: <code>{{.Code}}</code></p>
+{{if .Error}}<p class="error">{{.Error}}</p>{{end}}
+<p>Panel jest zabezpieczony PIN-em, który ustawiono przy tworzeniu głosowania.</p>
+<form method="post" action="/stats/{{.Code}}">
+  <label>PIN
+    <input type="password" name="pin" inputmode="numeric" autocomplete="off" required autofocus>
+  </label>
+  <p><button type="submit">Wejdź</button></p>
+</form>
+</body>
+</html>
+`))
+
 // confirmTemplate asks before deleting a voting (no client-side JS).
 var confirmTemplate = template.Must(template.New("confirm").Parse(`<!DOCTYPE html>
 <html lang="pl">
@@ -307,6 +355,7 @@ type panelData struct {
 	Code        string
 	VotingLink  string
 	Deadline    string
+	Closed      bool // deadline passed: the panel is public
 	Votes       int
 	HasVotes    bool
 	Top3        []panelPodiumEntry
@@ -318,11 +367,10 @@ type panelData struct {
 
 // --- auth --------------------------------------------------------------------
 
-// statsAuth resolves the voting for a stats-panel request and enforces the
-// PIN: unknown codes and votings without a PIN answer 404; a missing or
-// wrong PIN answers 401 with the challenge. It writes the response itself
-// when denied.
-func (s *Server) statsAuth(w http.ResponseWriter, r *http.Request) (store.Voting, bool) {
+// statsVoting resolves the voting of a stats-panel request: unknown codes and
+// votings without a PIN answer 404 (their panel stays disabled). It writes the
+// response itself when it returns false.
+func (s *Server) statsVoting(w http.ResponseWriter, r *http.Request) (store.Voting, bool) {
 	v, err := s.store.GetVoting(r.Context(), r.PathValue("code"))
 	if errors.Is(err, store.ErrNotFound) {
 		http.NotFound(w, r)
@@ -337,23 +385,110 @@ func (s *Server) statsAuth(w http.ResponseWriter, r *http.Request) (store.Voting
 		http.NotFound(w, r)
 		return store.Voting{}, false
 	}
-	_, pin, ok := r.BasicAuth()
-	if !ok || bcrypt.CompareHashAndPassword([]byte(v.PinHash), []byte(pin)) != nil {
-		w.Header().Set("WWW-Authenticate", statsRealm)
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		w.WriteHeader(http.StatusUnauthorized)
-		io.WriteString(w, "Wymagana autoryzacja.")
+	return v, true
+}
+
+// statsAuth resolves the voting of a stats-panel request and accepts the
+// panel cookie when it is valid. Otherwise it renders the PIN page itself —
+// 200 for a page view, 401 for the panel's own POST forms — and returns false.
+// There is no WWW-Authenticate header in this flow: the lock is the page.
+// It guards the organizer-only actions (the delete flow), which stay locked
+// even after the voting's deadline passed.
+func (s *Server) statsAuth(w http.ResponseWriter, r *http.Request) (store.Voting, bool) {
+	v, ok := s.statsVoting(w, r)
+	if !ok {
 		return store.Voting{}, false
 	}
-	return v, true
+	if s.statsCookieValid(r, v) {
+		return v, true
+	}
+	status := http.StatusOK
+	if r.Method == http.MethodPost {
+		status = http.StatusUnauthorized
+	}
+	s.writeStatsPIN(w, v, "", status)
+	return store.Voting{}, false
+}
+
+// writeStatsPIN renders the PIN page with the given status and error message.
+func (s *Server) writeStatsPIN(w http.ResponseWriter, v store.Voting, errMsg string, status int) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(status)
+	pinTemplate.Execute(w, struct {
+		Title string
+		Code  string
+		Error string
+	}{Title: v.Title, Code: v.Code, Error: errMsg})
+}
+
+// handleStatsPin checks the submitted PIN (bcrypt against the stored hash,
+// exactly like the old Basic auth did): a wrong PIN re-renders the PIN page
+// with an error, a correct one sets the panel cookie and redirects back to the
+// panel.
+func (s *Server) handleStatsPin(w http.ResponseWriter, r *http.Request) {
+	v, ok := s.statsVoting(w, r)
+	if !ok {
+		return
+	}
+	pin := r.PostFormValue("pin")
+	if bcrypt.CompareHashAndPassword([]byte(v.PinHash), []byte(pin)) != nil {
+		s.writeStatsPIN(w, v, "Nieprawidłowy PIN.", http.StatusUnauthorized)
+		return
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name:     statsCookieName,
+		Value:    statsCookieValue(v),
+		Path:     "/stats/" + v.Code,
+		MaxAge:   statsCookieMaxAge,
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+	})
+	http.Redirect(w, r, "/stats/"+v.Code, http.StatusSeeOther)
+}
+
+// statsCookieValue is the cookie payload "code.hmac" of one voting.
+func statsCookieValue(v store.Voting) string {
+	return v.Code + "." + statsToken(v.PinHash, v.Code)
+}
+
+// statsToken is hex(HMAC-SHA256(PinHash, "stats-panel:"+code)).
+func statsToken(pinHash, code string) string {
+	mac := hmac.New(sha256.New, []byte(pinHash))
+	mac.Write([]byte(statsTokenPrefix + code))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+// statsCookieValid reports whether the request carries this voting's panel
+// cookie with the expected token (constant-time comparison).
+func (s *Server) statsCookieValid(r *http.Request, v store.Voting) bool {
+	cookie, err := r.Cookie(statsCookieName)
+	if err != nil {
+		return false
+	}
+	// The token itself may not contain a dot, so the last dot splits the pair.
+	i := strings.LastIndex(cookie.Value, ".")
+	if i < 0 {
+		return false
+	}
+	if cookie.Value[:i] != v.Code {
+		return false
+	}
+	return hmac.Equal([]byte(cookie.Value[i+1:]), []byte(statsToken(v.PinHash, v.Code)))
 }
 
 // --- handlers ------------------------------------------------------------------
 
-// handleStatsPanel renders one voting's statistics panel behind its PIN.
+// handleStatsPanel renders one voting's statistics panel. It is readable with
+// the panel cookie, and — once the voting's deadline has passed — without it:
+// results become public when voting closes. Everything else (the delete flow)
+// stays behind the PIN.
 func (s *Server) handleStatsPanel(w http.ResponseWriter, r *http.Request) {
-	v, ok := s.statsAuth(w, r)
+	v, ok := s.statsVoting(w, r)
 	if !ok {
+		return
+	}
+	if !s.statsCookieValid(r, v) && !votingClosed(v) {
+		s.writeStatsPIN(w, v, "", http.StatusOK)
 		return
 	}
 	data, err := s.buildPanel(r, v)
@@ -363,6 +498,12 @@ func (s *Server) handleStatsPanel(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	panelTemplate.Execute(w, data)
+}
+
+// votingClosed reports whether a voting's deadline has passed. From then on
+// its results are public and the stats panel needs no PIN.
+func votingClosed(v store.Voting) bool {
+	return v.Deadline != nil && v.Deadline.Before(time.Now())
 }
 
 // handleStatsDeleteConfirmAsk renders the "are you sure?" page.
@@ -417,6 +558,7 @@ func (s *Server) buildPanel(r *http.Request, v store.Voting) (panelData, error) 
 	}
 	data.Votes = votes
 	data.HasVotes = votes > 0
+	data.Closed = votingClosed(v)
 
 	if len(stats) > 0 {
 		maxPoints := 0

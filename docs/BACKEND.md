@@ -79,6 +79,14 @@ the exposed port).
    dashboard at **`{api}/me`** (username + PIN, browser-native HTTP Basic
    auth) to see all their votings.
 
+The organizer's own view is the statistics panel at
+**`{api}/stats/{code}`** — the **"Wyniki organizatora"** button in the app
+header, shown only when the link carried `c` (the voting code). It asks for the
+voting's PIN in an ordinary page form (an in-page lock, no browser
+user/password popup) and remembers it in a cookie for 30 days. Once the
+voting's deadline has passed the panel opens without the PIN — results are
+public by then — while deleting the voting keeps asking for it.
+
 The exact endpoint reference is documented in
 [backend/README.md](../backend/README.md).
 

@@ -6,7 +6,7 @@
  * oEmbed endpoint and the voting backend.
  */
 
-import { parseVParamDetailed } from './logic/parse.js';
+import { parseVParamDetailed, statsPanelHref } from './logic/parse.js';
 import { pointsForPosition } from './logic/points.js';
 import {
   createDraft,
@@ -22,6 +22,7 @@ const $ = (selector, root = document) => root.querySelector(selector);
 const els = {
   notice: $('#notice'),
   resetBtn: $('#reset-btn'),
+  votingStatsLink: $('#voting-stats-link'),
   escResultsLink: $('#esc-results-link'),
   escStatsLink: $('#esc-stats-link'),
   emptyState: $('#empty-state'),
@@ -118,11 +119,31 @@ function render() {
   els.emptyState.hidden = hasVoting;
   els.resetBtn.disabled = !hasVoting;
   if (sendEls) sendEls.button.disabled = !hasVoting;
+  showVotingStatsLink(hasVoting);
 
   if (hasVoting) {
     renderRanking();
     renderSandbox();
   }
+}
+
+/**
+ * Reveal the header's "Wyniki organizatora" link — the organizer stats panel of
+ * the current voting — only when the short link carried the voting code (`?c=`).
+ * Like showEscResultsLinks it stays hidden otherwise, so a plain `?v=` link
+ * never offers a panel it cannot name.
+ */
+function showVotingStatsLink(hasVoting) {
+  const link = els.votingStatsLink;
+  if (!link) return;
+
+  const href = hasVoting ? statsPanelHref(ui.votingCode, ui.apiBase) : null;
+  if (!href) {
+    link.hidden = true;
+    return;
+  }
+  link.href = href;
+  link.hidden = false;
 }
 
 function renderRanking() {
