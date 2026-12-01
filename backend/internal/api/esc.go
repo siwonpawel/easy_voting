@@ -315,6 +315,7 @@ var escNoticeTemplate = template.Must(template.New("escNotice").Parse(`<!DOCTYPE
 <style>` + panelStyle + `</style>
 </head>
 <body>
+` + siteHeader + `
 <h1>Eurowizja</h1>
 <p class="count">Dane Eurowizji niedostępne.</p>
 <p class="hint">Ta instalacja nie ma wgranej bazy utworów Eurowizji — administracja może ją dodać narzędziem <code>escimport</code>.</p>
@@ -353,9 +354,7 @@ var escIndexTemplate = template.Must(template.New("escIndex").Parse(`<!DOCTYPE h
 </style>
 </head>
 <body>
-<header class="esc-site-header">
-  <a class="esc-home" href="/">← Easy Voting</a>
-</header>
+` + siteHeader + `
 <h1>Eurowizja</h1>
 <p class="count">Wszystkie edycje Konkursu Piosenki Eurowizji w bazie. Wybierz rok, żeby zobaczyć wyniki.</p>
 <p class="count"><a href="/esc/stats">Statystyki ogólne</a> — zwycięstwa i ulubieńcy głosujących w całej historii.</p>
@@ -473,9 +472,7 @@ var escYearTemplate = template.Must(template.New("escYear").Parse(`<!DOCTYPE htm
 </style>
 </head>
 <body>
-<header class="esc-site-header">
-  <a class="esc-home" href="/">← Easy Voting</a>
-</header>
+` + siteHeader + `
 <h1>Eurowizja {{.Year}}</h1>
 <p class="count">{{if .Host}}Gospodarz: {{.Host}}{{else}}Gospodarz nieznany{{end}}</p>
 <nav class="esc-nav" aria-label="Edycje">
@@ -1021,9 +1018,7 @@ var escCountryTemplate = template.Must(template.New("escCountry").Parse(`<!DOCTY
 </style>
 </head>
 <body>
-<header class="esc-site-header">
-  <a class="esc-home" href="/">← Easy Voting</a>
-</header>
+` + siteHeader + `
 <h1>{{.Name}}</h1>
 <p class="count"><a href="/esc">← wszystkie edycje</a> · <a href="/esc/stats">statystyki ogólne</a></p>
 <form class="esc-jump" method="get" action="/esc/country">
@@ -1474,9 +1469,7 @@ var escStatsTemplate = template.Must(template.New("escStats").Parse(`<!DOCTYPE h
 </style>
 </head>
 <body>
-<header class="esc-site-header">
-  <a class="esc-home" href="/">← Easy Voting</a>
-</header>
+` + siteHeader + `
 <h1>Eurowizja — statystyki ogólne</h1>
 <p class="count"><a href="/esc">← wszystkie edycje</a></p>
 

@@ -39,7 +39,7 @@ var meTemplate = template.Must(template.New("me").Parse(`<!DOCTYPE html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Twoje głosowania — Easy Voting</title>
-<style>
+<style>` + siteHeaderStyle + `
   :root { color-scheme: dark; }
   body { background: #14141c; color: #e8e8ef; font-family: system-ui, -apple-system, sans-serif;
          margin: 0 auto; max-width: 60rem; padding: 1.5rem 1rem 3rem; }
@@ -58,6 +58,7 @@ var meTemplate = template.Must(template.New("me").Parse(`<!DOCTYPE html>
 </style>
 </head>
 <body>
+` + siteHeader + `
 <h1>Twoje głosowania{{if .DisplayName}} — {{.DisplayName}}{{else}} — {{.Username}}{{end}}</h1>
 {{if .Submissions}}
 {{range .Submissions}}

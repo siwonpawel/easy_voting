@@ -140,6 +140,7 @@ var wizardStep1Template = template.Must(template.New("create1").Parse(`<!DOCTYPE
 </style></noscript>
 </head>
 <body>
+` + siteHeader + `
 <h1>Nowe głosowanie</h1>
 <p class="hint">Krok 1 z 3 — wybierz tryb, dodaj utwory, ustaw PIN statystyk, a potem sprawdź rozpoznane dane.</p>
 {{if .Error}}<p class="error">{{.Error}}</p>{{end}}
@@ -615,6 +616,7 @@ var wizardStep2Template = template.Must(template.New("create2").Parse(`<!DOCTYPE
 </style>
 </head>
 <body>
+` + siteHeader + `
 <h1>Sprawdź utwory</h1>
 <p class="hint">Krok 2 z 3 — popraw rozpoznane dane, jeśli trzeba, i zapisz.</p>
 {{if .Error}}<p class="error">{{.Error}}</p>{{end}}
@@ -678,6 +680,7 @@ var wizardSuccessTemplate = template.Must(template.New("create3").Parse(`<!DOCTY
 </style>
 </head>
 <body>
+` + siteHeader + `
 <h1>Głosowanie utworzone!</h1>
 <p class="hint">Krok 3 z 3 — gotowe. Zapisz te linki.</p>
 <section>

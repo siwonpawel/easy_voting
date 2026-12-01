@@ -123,12 +123,7 @@ const panelStyle = `
   details.fold { margin: .6rem 0 1rem; }
   details.fold summary { cursor: pointer; color: #c3c3dd; padding: .3rem 0; }
   details.fold[open] summary { border-bottom: 1px dashed #2c2c44; margin-bottom: .6rem; }
-  /* Site header of the browse pages: the link back to the SPA at / (the API
-     server serves it itself, so a plain root-relative href is enough). */
-  .esc-site-header { margin: -.4rem 0 .8rem; }
-  .esc-site-header .esc-home { color: #a6a6c3; text-decoration: none; font-size: .9rem; }
-  .esc-site-header .esc-home:hover { color: #e8e8ef; text-decoration: underline; }
-`
+` + siteHeaderStyle
 
 // panelTemplate renders one voting's statistics panel. All dynamic values
 // are inserted through html/template's contextual auto-escaping.
@@ -141,6 +136,7 @@ var panelTemplate = template.Must(template.New("panel").Parse(`<!DOCTYPE html>
 <style>` + panelStyle + `</style>
 </head>
 <body>
+` + siteHeader + `
 <h1>{{.Title}}</h1>
 <p class="count">Kod: <code>{{.Code}}</code> · Link do głosowania: <code>{{.VotingLink}}</code> · Deadline: {{.Deadline}} · Liczba głosów: {{.Votes}}</p>
 {{if .Closed}}<p class="warn">Głosowanie zakończone {{.Deadline}} — wyniki są publiczne, panel nie wymaga już PIN-u.</p>{{end}}
@@ -286,6 +282,7 @@ var pinTemplate = template.Must(template.New("pin").Parse(`<!DOCTYPE html>
 <style>` + panelStyle + `</style>
 </head>
 <body>
+` + siteHeader + `
 <h1>Panel organizatora — podaj PIN głosowania</h1>
 <p class="count">Głosowanie: <b>{{.Title}}</b> · Kod: <code>{{.Code}}</code></p>
 {{if .Error}}<p class="error">{{.Error}}</p>{{end}}
@@ -310,6 +307,7 @@ var confirmTemplate = template.Must(template.New("confirm").Parse(`<!DOCTYPE htm
 <style>` + panelStyle + `</style>
 </head>
 <body>
+` + siteHeader + `
 <h1>Czy na pewno usunąć głosowanie "{{.Title}}"?</h1>
 <p class="count">Kod: <code>{{.Code}}</code></p>
 <p>Usunięcie <b>nie</b> kasuje oddanych głosów — zostaną jako anonimowe, ale skrótowy link <code>/v/{{.Code}}</code> przestanie działać.</p>
@@ -331,6 +329,7 @@ var deletedTemplate = template.Must(template.New("deleted").Parse(`<!DOCTYPE htm
 <style>` + panelStyle + `</style>
 </head>
 <body>
+` + siteHeader + `
 <h1>Głosowanie usunięte</h1>
 <p class="count">Jego oddane głosy zostały (jako anonimowe).</p>
 <p><a href="/create">Utwórz nowe głosowanie</a></p>
