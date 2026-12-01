@@ -1057,10 +1057,38 @@ h2 {
   color: var(--muted-2);
 }
 
+/* The account section is off by default: the box switches it on, so the only
+   mandatory answer stays the voter's name. */
+.account-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 8px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.account-toggle input {
+  width: 1rem;
+  height: 1rem;
+  margin: 0;
+  accent-color: #ffd76e;
+  cursor: pointer;
+}
+
+.account-toggle input:disabled {
+  cursor: default;
+}
+
 .account-fields {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 10px;
+}
+
+/* display: grid above would otherwise win over the UA's [hidden] rule. */
+.account-fields[hidden] {
+  display: none;
 }
 
 .account-fields label span {
@@ -1117,6 +1145,51 @@ h2 {
 
 .send-history-list li {
   margin: 0 0 2px;
+}
+
+/* The live standings the dialog shows once a vote was saved. */
+.send-totals {
+  margin: 14px 20px 0;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: #0f0f20;
+  font-size: 0.86rem;
+  line-height: 1.5;
+}
+
+.send-totals .send-history-title {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.totals-refresh {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.8rem;
+  font-weight: 400;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.totals-refresh:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.totals-votes {
+  color: var(--muted-2);
+}
+
+.totals-empty,
+.totals-error {
+  margin: 0;
+  color: var(--muted-2);
 }
 
 .dialog-actions {
