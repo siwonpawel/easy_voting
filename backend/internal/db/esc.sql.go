@@ -144,6 +144,7 @@ SELECT
   e.sf_num,
   e.place_sf,
   e.points_sf,
+  e.running_final,
   e.youtube_url,
   (e.youtube_url IS NOT NULL AND e.youtube_url <> '')::bool AS has_youtube
 FROM esc_entries e
@@ -172,6 +173,7 @@ type ESCYearEntriesRow struct {
 	SfNum           *int32
 	PlaceSf         *int32
 	PointsSf        *int32
+	RunningFinal    *int32
 	YoutubeUrl      *string
 	HasYoutube      bool
 }
@@ -202,6 +204,7 @@ func (q *Queries) ESCYearEntries(ctx context.Context, year int32) ([]ESCYearEntr
 			&i.SfNum,
 			&i.PlaceSf,
 			&i.PointsSf,
+			&i.RunningFinal,
 			&i.YoutubeUrl,
 			&i.HasYoutube,
 		); err != nil {
@@ -310,6 +313,7 @@ SELECT
   e.sf_num,
   e.place_sf,
   e.points_sf,
+  e.running_final,
   e.youtube_url,
   (e.youtube_url IS NOT NULL AND e.youtube_url <> '')::bool AS has_youtube
 FROM esc_entries e
@@ -349,6 +353,7 @@ type SearchESCEntriesRow struct {
 	SfNum           *int32
 	PlaceSf         *int32
 	PointsSf        *int32
+	RunningFinal    *int32
 	YoutubeUrl      *string
 	HasYoutube      bool
 }
@@ -381,6 +386,7 @@ func (q *Queries) SearchESCEntries(ctx context.Context, arg SearchESCEntriesPara
 			&i.SfNum,
 			&i.PlaceSf,
 			&i.PointsSf,
+			&i.RunningFinal,
 			&i.YoutubeUrl,
 			&i.HasYoutube,
 		); err != nil {

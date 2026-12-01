@@ -186,6 +186,7 @@ type ESCEntry struct {
 	SFNum           *int // 0 = single semi-final (2004-2007), 1/2 = SF1/SF2
 	PlaceSF         *int
 	PointsSF        *int
+	RunningFinal    *int   // slot in the final's running order; nil = unknown
 	YouTubeURL      string // "" when the dataset has no link
 	HasYouTube      bool
 }

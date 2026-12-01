@@ -151,8 +151,9 @@ through the canonical label built from the normalized record:
   no imported data.
 - `GET /esc` (+ `GET /esc/{year}`) — server-rendered browse pages: every
   edition newest first with its host and entry count, then one edition's
-  final table, its semi-final tables and — for editions without results — the
-  plain line-up; unknown year → 404, missing data → a short notice.
+  final table, its semi-final tables, its charts and — for editions without
+  results — the plain line-up; unknown year → 404, missing data → a short
+  notice.
 
 ## Running locally (Go only)
 
@@ -251,7 +252,13 @@ four reference tables (`esc_countries`, `esc_contests`, `esc_entries`,
 `esc_votes` — migration `000002_esc`) filled by a one-shot importer. It is not
 part of the server: it applies the pending migrations itself, writes the
 dataset in one transaction through batched `pgx` pipelines, then verifies what
-it wrote.
+it wrote. `/esc/{year}` also charts those numbers (`escYearCharts` → Chart.js
+v4, vendored at `js/vendor/chart.umd.js`): the finalists' points against their
+countries' all-time final average, the televote/jury split and the difference
+between the two, the points by final running order (`running_final`) and the
+jury × televote scatter — each chart is dropped when the edition lacks the
+data it needs (no final in 1956/2020, no split before 2016, no running order
+where the export has none).
 
 The importer has two sources, each behind its own flag:
 

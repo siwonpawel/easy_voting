@@ -65,16 +65,16 @@ func newESCFake() *escFake {
 		entries: []store.ESCEntry{
 			{Year: 2023, CountryCode: "se", NameEN: "Sweden", NamePL: "Szwecja", Performer: "Loreen",
 				Song: "Tattoo", PlaceContest: intPtr(1), PlaceFinal: intPtr(1), PointsFinal: intPtr(583),
-				PointsTeleFinal: intPtr(243), PointsJuryFinal: intPtr(340),
+				PointsTeleFinal: intPtr(243), PointsJuryFinal: intPtr(340), RunningFinal: intPtr(9),
 				SFNum: intPtr(1), PlaceSF: intPtr(2), PointsSF: intPtr(135),
 				YouTubeURL: "https://youtube.com/watch?v=P00HMxdsVZI", HasYouTube: true},
 			{Year: 2023, CountryCode: "fi", NameEN: "Finland", NamePL: "Finlandia", Performer: "Käärijä",
 				Song: "Cha Cha Cha", PlaceContest: intPtr(2), PlaceFinal: intPtr(2), PointsFinal: intPtr(526),
-				PointsTeleFinal: intPtr(376), PointsJuryFinal: intPtr(150),
+				PointsTeleFinal: intPtr(376), PointsJuryFinal: intPtr(150), RunningFinal: intPtr(13),
 				YouTubeURL: "https://youtube.com/watch?v=l6rS8KtAV7Y", HasYouTube: true},
 			{Year: 2023, CountryCode: "pl", NameEN: "Poland", NamePL: "Polska", Performer: "Blanka",
 				Song: "Solo", PlaceContest: intPtr(19), PlaceFinal: intPtr(19), PointsFinal: intPtr(93),
-				PointsTeleFinal: intPtr(81), PointsJuryFinal: intPtr(12),
+				PointsTeleFinal: intPtr(81), PointsJuryFinal: intPtr(12), RunningFinal: intPtr(4),
 				YouTubeURL: "https://youtube.com/watch?v=9FpRMgm3jKU", HasYouTube: true},
 			{Year: 2023, CountryCode: "nl", NameEN: "Netherlands", NamePL: "Holandia", Performer: "Mia Nicolai & Dion Cooper",
 				Song: "Burning Daylight", SFNum: intPtr(1), PlaceSF: intPtr(13), PointsSF: intPtr(7),
@@ -88,16 +88,20 @@ func newESCFake() *escFake {
 				Song: "Grow", SFNum: intPtr(1), YouTubeURL: "https://youtube.com/watch?v=4F0t9B4mQ5I", HasYouTube: true},
 			{Year: 1969, CountryCode: "es", NameEN: "Spain", NamePL: "Hiszpania", Performer: "Salomé",
 				Song: "Vivo cantando", PlaceContest: intPtr(1), PlaceFinal: intPtr(1), PointsFinal: intPtr(18),
-				YouTubeURL: "", HasYouTube: false},
+				RunningFinal: intPtr(1),
+				YouTubeURL:   "", HasYouTube: false},
 			{Year: 1969, CountryCode: "fr", NameEN: "France", NamePL: "Francja", Performer: "Frida Boccara",
 				Song: "Un jour, un enfant", PlaceContest: intPtr(1), PlaceFinal: intPtr(1), PointsFinal: intPtr(18),
-				YouTubeURL: "", HasYouTube: false},
+				RunningFinal: intPtr(2),
+				YouTubeURL:   "", HasYouTube: false},
 			{Year: 1969, CountryCode: "gb", NameEN: "United Kingdom", NamePL: "Wielka Brytania", Performer: "Lulu",
 				Song: "Boom Bang-a-Bang", PlaceContest: intPtr(1), PlaceFinal: intPtr(1), PointsFinal: intPtr(18),
-				YouTubeURL: "", HasYouTube: false},
+				RunningFinal: intPtr(3),
+				YouTubeURL:   "", HasYouTube: false},
 			{Year: 1969, CountryCode: "nl", NameEN: "Netherlands", NamePL: "Holandia", Performer: "Lenny Kuhr",
 				Song: "De troubadour", PlaceContest: intPtr(1), PlaceFinal: intPtr(1), PointsFinal: intPtr(18),
-				YouTubeURL: "", HasYouTube: false},
+				RunningFinal: intPtr(4),
+				YouTubeURL:   "", HasYouTube: false},
 			{Year: 1956, CountryCode: "ch", NameEN: "Switzerland", NamePL: "Szwajcaria", Performer: "Lys Assia",
 				Song: "Refrain", PlaceContest: intPtr(2),
 				YouTubeURL: "https://youtube.com/watch?v=IyqIPvOkiRk", HasYouTube: true},
@@ -583,28 +587,80 @@ func TestESCYearPage(t *testing.T) {
 		t.Error("year page must not link to a non-existent next edition")
 	}
 	// The chart block: datasets for the points chart (with the all-time
-	// averages) and, because the fake's 2023 final has televote/jury
-	// points, the split chart too.
+	// averages), and — because the fake's 2023 final has televote/jury
+	// points and running slots — the split, diff, running-order and
+	// jury×televote scatter charts too.
 	for _, want := range []string{
 		`id="esc-chart-points"`, `id="esc-chart-split"`,
-		`"points":[583,526,93]`, `"averages":[214,150,60]`,
+		`id="esc-chart-diff"`, `id="esc-chart-running"`, `id="esc-chart-scatter"`,
+		`"points":[583,526,93]`, `"averages":[214,150,60]`, `"running":[9,13,4]`,
+		"Teległosy − jury", "Punkty wg kolejności występów",
 		"chart.umd.js",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("charts missing %q", want)
 		}
 	}
-	// 1969 has no televote/jury split: points chart only.
+	// 1969 has no televote/jury split: points and running-order charts only.
 	_, body69, _ := get(t, ts, "/esc/1969")
-	if !strings.Contains(body69, `id="esc-chart-points"`) {
-		t.Error("1969 page missing the points chart")
+	for _, want := range []string{`id="esc-chart-points"`, `id="esc-chart-running"`, `"running":[`} {
+		if !strings.Contains(body69, want) {
+			t.Errorf("1969 page missing %q", want)
+		}
 	}
-	if strings.Contains(body69, `id="esc-chart-split"`) {
-		t.Error("1969 page must not show the tele/jury split chart")
+	for _, unwanted := range []string{`id="esc-chart-split"`, `id="esc-chart-diff"`, `id="esc-chart-scatter"`} {
+		if strings.Contains(body69, unwanted) {
+			t.Errorf("1969 page must not show %q", unwanted)
+		}
 	}
 	// The final table is ordered by place: Loreen (1) before Blanka (19).
 	if strings.Index(body, "Loreen") > strings.Index(body, "Blanka") {
 		t.Error("final table is not ordered by place")
+	}
+}
+
+func TestESCYearChartsRunningDegrades(t *testing.T) {
+	entries := []store.ESCEntry{
+		{Year: 2020, CountryCode: "nl", NamePL: "Holandia", Performer: "Jeangu Macrooy",
+			Song: "Grow", PlaceFinal: intPtr(1), PointsFinal: intPtr(100)},
+	}
+	charts := escYearCharts(entries, nil)
+	if charts.JSON == "" || charts.Height == 0 {
+		t.Fatalf("charts = %+v", charts)
+	}
+	// No running slots and no tele/jury points: neither chart is offered.
+	if charts.Running || charts.Split {
+		t.Errorf("charts = %+v, want no running and no split chart", charts)
+	}
+	if strings.Contains(string(charts.JSON), `"running"`) || strings.Contains(string(charts.JSON), `"tele"`) {
+		t.Errorf("chart JSON should omit the absent datasets: %s", charts.JSON)
+	}
+
+	// One known slot is enough for the chart, and unknown slots stay null.
+	entries[0].RunningFinal = intPtr(6)
+	entries = append(entries, store.ESCEntry{Year: 2020, CountryCode: "es", NamePL: "Hiszpania",
+		PlaceFinal: intPtr(2), PointsFinal: intPtr(80)})
+	charts = escYearCharts(entries, nil)
+	if !charts.Running {
+		t.Fatalf("charts = %+v, want a running chart", charts)
+	}
+	if !strings.Contains(string(charts.JSON), `"running":[6,null]`) {
+		t.Errorf("chart JSON running = %s", charts.JSON)
+	}
+}
+
+// 1956 shares second place across entries that carry no points at all: they
+// have nothing to plot and must neither panic nor appear in the datasets.
+func TestESCYearChartsSkipsEntriesWithoutPoints(t *testing.T) {
+	entries := []store.ESCEntry{
+		{Year: 1956, CountryCode: "ch", NamePL: "Szwajcaria", PlaceFinal: intPtr(2),
+			RunningFinal: intPtr(2)},
+		{Year: 1956, CountryCode: "nl", NamePL: "Holandia", PlaceFinal: intPtr(2),
+			RunningFinal: intPtr(1)},
+	}
+	charts := escYearCharts(entries, nil)
+	if charts.JSON != "" || charts.Height != 0 || charts.Running {
+		t.Fatalf("charts = %+v, want nothing to draw", charts)
 	}
 }
 
@@ -652,6 +708,15 @@ func TestESCYearPageWithoutResults(t *testing.T) {
 		// A semi-final draw without places is not a semi-final result table.
 		if strings.Contains(body, "<h3>Półfinał") {
 			t.Errorf("%s: unexpected semi-final table", year)
+		}
+		// No finalists, so no chart datasets and no "Wykresy" section at all.
+		if strings.Contains(body, "<h3>Wykresy</h3>") {
+			t.Errorf("%s: unexpected charts section", year)
+		}
+		for _, unwanted := range []string{`id="esc-chart-points"`, `id="esc-chart-running"`} {
+			if strings.Contains(body, unwanted) {
+				t.Errorf("%s: unexpected chart canvas %q", year, unwanted)
+			}
 		}
 	}
 	_, body, _ := get(t, ts, "/esc/1956")

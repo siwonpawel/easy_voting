@@ -79,8 +79,9 @@ func (s *PostgresStore) ESCCountries(ctx context.Context) ([]ESCCountry, error) 
 }
 
 // escEntryFromRow converts the column set shared by the ESC search and
-// year-entry queries into an ESCEntry. Both sqlc row types have the same
-// underlying struct, so one mapper serves them.
+// year-entry queries into an ESCEntry. Both sqlc row types have exactly the
+// same fields (running_final is selected by both for that reason, even though
+// only the year page charts use it), so one mapper serves them.
 func escEntryFromRow(r db.SearchESCEntriesRow) ESCEntry {
 	return ESCEntry{
 		Year:            int(r.Year),
@@ -97,6 +98,7 @@ func escEntryFromRow(r db.SearchESCEntriesRow) ESCEntry {
 		SFNum:           derefInt(r.SfNum),
 		PlaceSF:         derefInt(r.PlaceSf),
 		PointsSF:        derefInt(r.PointsSf),
+		RunningFinal:    derefInt(r.RunningFinal),
 		YouTubeURL:      derefString(r.YoutubeUrl),
 		HasYouTube:      r.HasYoutube,
 	}

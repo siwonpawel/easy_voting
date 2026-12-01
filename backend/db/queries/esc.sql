@@ -99,6 +99,7 @@ SELECT
   e.sf_num,
   e.place_sf,
   e.points_sf,
+  e.running_final,
   e.youtube_url,
   (e.youtube_url IS NOT NULL AND e.youtube_url <> '')::bool AS has_youtube
 FROM esc_entries e
@@ -146,6 +147,7 @@ SELECT
   e.sf_num,
   e.place_sf,
   e.points_sf,
+  e.running_final,
   e.youtube_url,
   (e.youtube_url IS NOT NULL AND e.youtube_url <> '')::bool AS has_youtube
 FROM esc_entries e
