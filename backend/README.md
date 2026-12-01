@@ -219,7 +219,10 @@ through the canonical label built from the normalized record:
 - `GET /api/votings/{votingKey}/submissions` — all submissions, oldest first.
 - `GET /api/votings/{votingKey}/totals` — aggregated points per song, points
   desc then id asc; artist/title from the latest submission containing it.
-- `GET /healthz` — `200 ok`.
+- `GET /healthz` — liveness plus the build's version:
+  `200 {"status":"ok","version":"0.1.0"}`. The SPA only looks at the status; the
+  version comes from the repository's `VERSION` file via
+  `-X main.version=…` and is `dev` on a plain `go build`/`go run`.
 - **Static files** (`STATIC_DIR`) answer `Cache-Control: no-cache` for the
   SPA's own entry points and bundles — `/` (and any `*.html`), `/js/…` and
   `/css/…` — so a browser revalidates them on every load and a deploy can never
@@ -352,8 +355,8 @@ curl "http://localhost:8080/api/votings/$KEY/submissions"
 # Aggregated totals (points desc, then id asc):
 curl "http://localhost:8080/api/votings/$KEY/totals"
 
-# Health:
-curl "http://localhost:8080/healthz"   # -> ok
+# Health (liveness + version):
+curl "http://localhost:8080/healthz"   # -> {"status":"ok","version":"dev"}
 ```
 
 ## Tests

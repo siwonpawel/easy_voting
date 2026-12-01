@@ -38,8 +38,35 @@ Every push (and a manual dispatch) builds and publishes two multi-arch images
 | `ghcr.io/<owner>/<repo>-frontend` | static SPA in unprivileged nginx | `Containerfile` |
 
 The names follow the repository, so they are
-`ghcr.io/siwonpawel/easy_voting-backend` and `…-frontend` today. Both are
-tagged `latest` for now.
+`ghcr.io/siwonpawel/easy_voting-backend` and `…-frontend` today. Every build is
+tagged `latest` plus the release version, so `:0.1.0` names the same image as
+`:latest` does right now.
+
+### Versions
+
+[`VERSION`](VERSION) at the repository root is the single source of truth (a
+semver string, currently `0.1.0`). The workflow reads it and uses it three ways:
+as the extra image tag, as the version baked into the backend
+(`-ldflags "-X main.version=…"`, reported by `GET /healthz` as
+`{"status":"ok","version":"0.1.0"}`), and as the `org.opencontainers.image.version`
+label plus the `/VERSION` file the frontend serves.
+
+To release a new version, bump that one file and push:
+
+```sh
+echo 0.2.0 > VERSION
+git commit -am "chore: release 0.2.0"
+git push
+```
+
+The workflow then publishes `:0.2.0` and `:latest` for both images. A local
+build passes the same value in by hand:
+
+```sh
+podman build -f backend/Containerfile.ci \
+  --build-arg VERSION="$(cat VERSION)" -t easy-voting-backend backend
+podman build --build-arg VERSION="$(cat VERSION)" -t easy-voting-frontend .
+```
 
 `compose.yaml` in the repository root runs exactly those images plus
 `postgres:17-alpine`:
@@ -53,11 +80,12 @@ The SPA talks to the API through the `api` query parameter, so open voting links
 as `http://localhost:8081/?v=…&api=http://localhost:8080&c=…` (the compose file
 sets `ALLOWED_ORIGINS: "*"` for that cross-origin call). The organizer pages —
 `/create`, `/esc`, `/stats/{code}`, `/me` — are rendered by the backend, so use
-`:8080` for them. To pin a release instead of `latest`, put a tag or a digest in
-`compose.yaml`:
+`:8080` for them. To pin a release instead of `latest`, put its version tag (or a
+digest) in `compose.yaml`:
 
 ```yaml
-image: ghcr.io/siwonpawel/easy_voting-backend:1.2.3
+image: ghcr.io/siwonpawel/easy_voting-backend:0.1.0    # this release
+image: ghcr.io/siwonpawel/easy_voting-frontend:0.1.0
 ```
 
 `backend/compose.yaml` stays the dev variant: same services, but it builds the

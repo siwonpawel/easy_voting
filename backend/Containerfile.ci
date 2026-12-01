@@ -8,8 +8,15 @@
 # import time (see backend/README.md, "ESC reference data").
 #
 #   podman build -f Containerfile.ci -t easy-voting-backend .
+#
+# The release version comes from the repository's VERSION file (the workflow
+# reads it, a manual build passes it):
+#
+#   podman build -f Containerfile.ci --build-arg VERSION="$(cat ../VERSION)" .
 
 FROM golang:1.27-alpine AS build
+# Baked into the binary and reported on /healthz; "dev" for a build without one.
+ARG VERSION=dev
 WORKDIR /src
 ENV CGO_ENABLED=0
 COPY go.mod go.sum ./
@@ -19,10 +26,13 @@ RUN go mod download
 COPY db ./db
 COPY internal ./internal
 COPY cmd ./cmd
-RUN go build -trimpath -ldflags="-s -w" -o /out/server ./cmd/server \
+RUN go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o /out/server ./cmd/server \
  && go build -trimpath -ldflags="-s -w" -o /out/escimport ./cmd/escimport
 
 FROM alpine:3.22
+# Re-declared for the LABEL below: build args do not cross stage boundaries.
+ARG VERSION=dev
+LABEL org.opencontainers.image.version="${VERSION}"
 # ca-certificates: the server calls YouTube's oEmbed endpoint over HTTPS for the
 # create wizard (internal/voting/oembed.go).
 RUN apk add --no-cache ca-certificates \

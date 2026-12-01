@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"regexp"
 	"sort"
@@ -49,6 +48,9 @@ type Config struct {
 	// a short notice, so deployments without the imported dataset (and
 	// the existing tests) keep working unchanged.
 	ESCStore store.ESCStore
+	// Version is the release version reported on /healthz, e.g. "0.1.0".
+	// Empty means an unversioned build ("dev").
+	Version string
 }
 
 // Server wires the HTTP handlers to a Store.
@@ -60,7 +62,12 @@ type Server struct {
 	staticDir      string
 	publicBase     string
 	oembed         *voting.OEmbedClient
+	version        string
 }
+
+// devVersion is what /healthz reports for a build without a release version
+// baked in (a plain `go build` or `go run`, i.e. no `-X main.version`).
+const devVersion = "dev"
 
 // New creates a Server serving the given store.
 func New(st store.Store, cfg Config) *Server {
@@ -70,6 +77,10 @@ func New(st store.Store, cfg Config) *Server {
 		staticDir:  cfg.StaticDir,
 		publicBase: strings.TrimRight(cfg.PublicBaseURL, "/"),
 		oembed:     voting.NewOEmbedClient(cfg.OEmbedBaseURL),
+		version:    cfg.Version,
+	}
+	if s.version == "" {
+		s.version = devVersion
 	}
 	if len(cfg.AllowedOrigins) > 0 {
 		s.allowedOrigins = make(map[string]bool, len(cfg.AllowedOrigins))
@@ -311,8 +322,17 @@ func splitVotes(votes []store.SongVote) ([]rankedSongEntry, []unrankedSongEntry)
 
 // --- handlers ---------------------------------------------------------------
 
+// healthResponse is the /healthz body: liveness plus the build's version.
+type healthResponse struct {
+	Status  string `json:"status"`
+	Version string `json:"version"`
+}
+
+// handleHealth reports liveness and the build's version. The SPA probes this
+// endpoint to decide whether a backend is reachable at the same origin, so it
+// stays unauthenticated and cheap; only the 200 status matters to that probe.
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
-	io.WriteString(w, "ok")
+	writeJSON(w, http.StatusOK, healthResponse{Status: "ok", Version: s.version})
 }
 
 func (s *Server) handleCreateSubmission(w http.ResponseWriter, r *http.Request) {

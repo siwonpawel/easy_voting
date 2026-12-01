@@ -1061,11 +1061,40 @@ func TestTotalsTieSortedByID(t *testing.T) {
 }
 
 func TestHealthz(t *testing.T) {
+	// Without a release version baked in, the endpoint reports "dev".
 	ts, _ := newTestServer(Config{})
 	defer ts.Close()
+	code, body, hdr := get(t, ts, "/healthz")
+	if code != http.StatusOK {
+		t.Fatalf("healthz: code=%d body=%q", code, body)
+	}
+	if ct := hdr.Get("Content-Type"); ct != "application/json" {
+		t.Errorf("healthz Content-Type = %q, want application/json", ct)
+	}
+	var health struct {
+		Status  string `json:"status"`
+		Version string `json:"version"`
+	}
+	if err := json.Unmarshal([]byte(body), &health); err != nil {
+		t.Fatalf("healthz body %q is not JSON: %v", body, err)
+	}
+	if health.Status != "ok" {
+		t.Errorf("healthz status = %q, want ok", health.Status)
+	}
+	if health.Version != "dev" {
+		t.Errorf("healthz version = %q, want dev (no -X main.version)", health.Version)
+	}
+}
+
+func TestHealthzReportsVersion(t *testing.T) {
+	ts, _ := newTestServer(Config{Version: "0.1.0"})
+	defer ts.Close()
 	code, body, _ := get(t, ts, "/healthz")
-	if code != http.StatusOK || body != "ok" {
-		t.Errorf("healthz: code=%d body=%q", code, body)
+	if code != http.StatusOK {
+		t.Fatalf("healthz: code=%d body=%q", code, body)
+	}
+	if want := `{"status":"ok","version":"0.1.0"}`; strings.TrimSpace(body) != want {
+		t.Errorf("healthz body = %q, want %q", body, want)
 	}
 }
 

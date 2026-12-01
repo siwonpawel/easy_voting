@@ -15,6 +15,15 @@ import (
 	"easy-voting/backend/internal/store"
 )
 
+// version is the release version, injected at build time from the repository's
+// VERSION file:
+//
+//	go build -ldflags "-X main.version=$(cat VERSION)" ./cmd/server
+//
+// Untouched by a plain `go build`/`go run`, it stays "dev"; the value is
+// reported on /healthz.
+var version = "dev"
+
 func main() {
 	addr := envOr("ADDR", ":8080")
 	dsn := os.Getenv("DATABASE_URL")
@@ -46,6 +55,7 @@ func main() {
 		// The same store serves the Eurovision reference data imported by
 		// cmd/escimport (empty tables simply answer with no hits).
 		ESCStore: st,
+		Version:  version,
 	})
 	httpServer := &http.Server{
 		Addr:              addr,
@@ -53,7 +63,7 @@ func main() {
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
-	log.Printf("easy voting backend listening on %s", addr)
+	log.Printf("easy voting backend %s listening on %s", version, addr)
 	if len(origins) > 0 {
 		log.Printf("CORS allowed origins: %v", origins)
 	}

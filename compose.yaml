@@ -12,11 +12,13 @@
 # code; use this one to run the released images.
 #
 # Image names track the repository: ghcr.io/<owner>/<repo>-backend and
-# ...-frontend are what .github/workflows/docker.yml publishes.
-#
-# Pin a version later by replacing `:latest` with a release tag or a digest:
-#   image: ghcr.io/siwonpawel/easy_voting-backend:1.2.3
-#   image: ghcr.io/siwonpawel/easy_voting-frontend@sha256:<digest>
+# ...-frontend are what .github/workflows/docker.yml publishes. Each push
+# publishes `latest` plus the release version from the VERSION file at the repo
+# root, so a version also pins the stack. Swap `:latest` for `:0.1.0` (the
+# current VERSION) below, or pin a digest, to freeze a deployment:
+#   image: ghcr.io/siwonpawel/easy_voting-backend:0.1.0
+#   image: ghcr.io/siwonpawel/easy_voting-backend@sha256:<digest>
+# `latest` stays the default so `podman compose up -d` keeps working.
 
 name: easy-voting
 
