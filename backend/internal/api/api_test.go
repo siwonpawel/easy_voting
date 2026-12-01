@@ -529,8 +529,9 @@ func (m *memStore) GetUserAuth(_ context.Context, username string) (store.UserAu
 }
 
 // ListUserSubmissions mirrors the postgres implementation: all of a user's
-// submissions, newest first, with the managed voting's title when its key
-// matches (the fake attaches voting_code only on an exact key match).
+// submissions, newest first, with the managed voting's short code and title
+// when its key matches (the fake attaches voting_code only on an exact key
+// match).
 func (m *memStore) ListUserSubmissions(_ context.Context, username string) ([]store.UserSubmission, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -539,16 +540,16 @@ func (m *memStore) ListUserSubmissions(_ context.Context, username string) ([]st
 		if it.UserID != username {
 			continue
 		}
-		title := ""
+		code, title := "", ""
 		for _, v := range m.votings {
 			if v.VotingKey == it.VotingKey {
-				title = v.Title
+				code, title = v.Code, v.Title
 				break
 			}
 		}
 		subs = append(subs, store.UserSubmission{
 			ID: it.ID, CreatedAt: it.CreatedAt, VotingKey: it.VotingKey,
-			VotingTitle: title, Voter: it.Voter,
+			VotingCode: code, VotingTitle: title, Voter: it.Voter,
 			Votes: m.resolveVotes(it.VotingKey, it.ID),
 		})
 	}

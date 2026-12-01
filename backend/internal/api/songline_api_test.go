@@ -146,9 +146,7 @@ func TestMeRendersNormalizedLabels(t *testing.T) {
 
 	submitWithAccount(t, ts, "ChkJpnOgIwQ,eg5RtEX1zJ0", "ola.n", "1234", "Ola", "ChkJpnOgIwQ")
 
-	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/me", nil)
-	req.SetBasicAuth("ola.n", "1234")
-	code, body, _ := doRequest(t, ts, req)
+	code, body, _ := getWithCookie(t, ts, "/me", meLogin(t, ts, "ola.n", "1234"))
 	if code != http.StatusOK {
 		t.Fatalf("status = %d", code)
 	}

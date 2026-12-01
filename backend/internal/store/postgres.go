@@ -665,7 +665,7 @@ func (s *PostgresStore) GetUserAuth(ctx context.Context, username string) (UserA
 }
 
 // ListUserSubmissions implements Store: all submissions linked to a user,
-// newest first, with the managed voting's title when linked.
+// newest first, with the managed voting's short code and title when linked.
 func (s *PostgresStore) ListUserSubmissions(ctx context.Context, username string) ([]UserSubmission, error) {
 	rows, err := s.q.ListUserSubmissions(ctx, &username)
 	if err != nil {
@@ -686,6 +686,7 @@ func (s *PostgresStore) ListUserSubmissions(ctx context.Context, username string
 			ID:          r.ID,
 			CreatedAt:   r.CreatedAt.Time,
 			VotingKey:   r.VotingKey,
+			VotingCode:  r.VotingCode,
 			VotingTitle: r.VotingTitle,
 			Voter:       r.Voter,
 			Votes:       bySubmission[r.ID],

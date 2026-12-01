@@ -35,11 +35,12 @@ type UserAuth struct {
 }
 
 // UserSubmission is one of a user's submissions, with the managed voting's
-// title when the submission is linked to one.
+// short code and title when the submission is linked to one.
 type UserSubmission struct {
 	ID          int64
 	CreatedAt   time.Time
 	VotingKey   string
+	VotingCode  string // "" when the submission has no managed voting
 	VotingTitle string // "" when the submission has no managed voting
 	Voter       string
 	Votes       []SongVote
@@ -222,7 +223,8 @@ type Store interface {
 	// GetUserAuth returns the auth data of a user, or ErrNotFound.
 	GetUserAuth(ctx context.Context, username string) (UserAuth, error)
 	// ListUserSubmissions returns all submissions linked to a user,
-	// newest first, with the managed voting's title when linked.
+	// newest first, with the managed voting's short code and title when
+	// linked.
 	ListUserSubmissions(ctx context.Context, username string) ([]UserSubmission, error)
 }
 

@@ -3,9 +3,7 @@ package api
 import (
 	"context"
 	"crypto/hmac"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"html/template"
@@ -23,23 +21,12 @@ import (
 
 // The stats panel unlocks with an in-page PIN form (no HTTP Basic auth, so no
 // browser password popup). A correct PIN sets one stateless cookie holding
-// "code.hmac" where
-//
-//	hmac = hex(HMAC-SHA256(key: the voting's bcrypt PinHash,
-//	                      message: "stats-panel:" + code))
-//
-// The token needs no server secret: the bcrypt hash is stored in the DB, has a
-// random salt and never leaves the server, so it works as the MAC key and the
-// cookie cannot be forged without it. The server recomputes the expected value
-// from the stored hash on every request and compares in constant time.
-// PinHash changes (a new PIN) invalidate every outstanding cookie.
+// "code.hmac", the MAC of statsToken (see authcookie.go for the scheme the
+// panel shares with the personal /me dashboard).
 const (
 	// statsCookieName is the cookie's name; the Path attribute scopes it to
 	// one voting's panel.
 	statsCookieName = "easy_voting_stats"
-	// statsCookieMaxAge is 30 days: an organizer can come back to the panel
-	// for a month without retyping the PIN.
-	statsCookieMaxAge = 30 * 24 * 60 * 60
 	// statsTokenPrefix domain-separates the MAC from any other use of the hash.
 	statsTokenPrefix = "stats-panel:"
 )
@@ -603,14 +590,7 @@ func (s *Server) handleStatsPin(w http.ResponseWriter, r *http.Request) {
 		s.writeStatsPIN(w, v, "Nieprawidłowy PIN.", http.StatusUnauthorized)
 		return
 	}
-	http.SetCookie(w, &http.Cookie{
-		Name:     statsCookieName,
-		Value:    statsCookieValue(v),
-		Path:     "/stats/" + v.Code,
-		MaxAge:   statsCookieMaxAge,
-		HttpOnly: true,
-		SameSite: http.SameSiteLaxMode,
-	})
+	setAuthCookie(w, statsCookieName, statsCookieValue(v), "/stats/"+v.Code)
 	http.Redirect(w, r, "/stats/"+v.Code, http.StatusSeeOther)
 }
 
@@ -619,29 +599,20 @@ func statsCookieValue(v store.Voting) string {
 	return v.Code + "." + statsToken(v.PinHash, v.Code)
 }
 
-// statsToken is hex(HMAC-SHA256(PinHash, "stats-panel:"+code)).
+// statsToken is the panel cookie's MAC of one voting (the code is both the
+// cookie's subject and, with the prefix, its MAC domain).
 func statsToken(pinHash, code string) string {
-	mac := hmac.New(sha256.New, []byte(pinHash))
-	mac.Write([]byte(statsTokenPrefix + code))
-	return hex.EncodeToString(mac.Sum(nil))
+	return authCookieMAC(pinHash, statsTokenPrefix, code)
 }
 
 // statsCookieValid reports whether the request carries this voting's panel
 // cookie with the expected token (constant-time comparison).
 func (s *Server) statsCookieValid(r *http.Request, v store.Voting) bool {
-	cookie, err := r.Cookie(statsCookieName)
-	if err != nil {
+	code, mac, ok := authCookieParts(r, statsCookieName)
+	if !ok || code != v.Code {
 		return false
 	}
-	// The token itself may not contain a dot, so the last dot splits the pair.
-	i := strings.LastIndex(cookie.Value, ".")
-	if i < 0 {
-		return false
-	}
-	if cookie.Value[:i] != v.Code {
-		return false
-	}
-	return hmac.Equal([]byte(cookie.Value[i+1:]), []byte(statsToken(v.PinHash, v.Code)))
+	return hmac.Equal([]byte(mac), []byte(statsToken(v.PinHash, v.Code)))
 }
 
 // --- handlers ------------------------------------------------------------------

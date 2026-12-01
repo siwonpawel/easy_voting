@@ -1,6 +1,7 @@
 package api
 
 import (
+	"crypto/hmac"
 	"encoding/json"
 	"errors"
 	"html/template"
@@ -27,8 +28,54 @@ type loginResponse struct {
 	DisplayName string `json:"displayName"`
 }
 
-// meRealm is the Basic auth challenge for the personal dashboard.
-const meRealm = `Basic realm="easy-voting-user"`
+// The personal dashboard (/me) unlocks exactly like the organizer panel: an
+// in-page form on /me itself (no HTTP Basic auth, so no browser password
+// popup), then one stateless cookie holding "<username>.<hmac>", the MAC of
+// userToken (see authcookie.go for the scheme both lock pages share).
+const (
+	// userCookieName is the dashboard cookie's name; the Path attribute
+	// scopes it to /me.
+	userCookieName = "easy_voting_user"
+	// userTokenPrefix domain-separates the MAC from the stats panel's, so a
+	// stats cookie can never open a dashboard and vice versa.
+	userTokenPrefix = "user-panel:"
+	// userCookiePath is the one path the cookie is sent to.
+	userCookiePath = "/me"
+	// invalidLoginMsg is the one answer for an unknown username and a wrong
+	// PIN, so the form cannot enumerate accounts.
+	invalidLoginMsg = "Nieprawidłowa nazwa użytkownika lub PIN."
+)
+
+// meLoginTemplate is the dashboard's in-page login form. All dynamic values
+// are inserted through html/template's contextual auto-escaping.
+var meLoginTemplate = template.Must(template.New("me-login").Funcs(metaFuncMap).Parse(`<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Twoje głosowania — Easy Voting</title>
+{{privateMetaTags "Twoje głosowania"}}
+<style>` + panelStyle + `</style>
+</head>
+<body>
+` + siteHeader + `
+<h1>Twoje głosowania — zaloguj się</h1>
+<p class="hint">Panel pokazuje każde głosowanie, w którym oddałeś głos. Zaloguj się nazwą
+  użytkownika i PIN-em, których użyłeś przy głosowaniu na konto.</p>
+{{if .Error}}<p class="error">{{.Error}}</p>{{end}}
+<form method="post" action="/me">
+  <label>Nazwa użytkownika
+    <input type="text" name="username" value="{{.Username}}" autocomplete="username"
+      spellcheck="false" required autofocus>
+  </label>
+  <label>PIN
+    <input type="password" name="pin" inputmode="numeric" autocomplete="current-password" required>
+  </label>
+  <p><button type="submit">Zaloguj się</button></p>
+</form>
+</body>
+</html>
+`))
 
 // meTemplate renders the personal dashboard: every submission the logged-in
 // user ever sent, newest first, across all votings. All dynamic values are
@@ -46,6 +93,7 @@ var meTemplate = template.Must(template.New("me").Funcs(metaFuncMap).Parse(`<!DO
          margin: 0 auto; max-width: 60rem; padding: 1.5rem 1rem 3rem; }
   h1 { font-size: 1.5rem; margin-bottom: .3rem; }
   h2 { font-size: 1.05rem; color: #c3c3dd; margin: 0 0 .4rem; }
+  h2 a { color: #cbd3f5; }
   code { background: #2c2c44; padding: .1rem .35rem; border-radius: .3rem;
          word-break: break-all; font-size: .85em; }
   section { background: #1d1d29; border: 1px solid #2c2c44; border-radius: .5rem;
@@ -64,7 +112,7 @@ var meTemplate = template.Must(template.New("me").Funcs(metaFuncMap).Parse(`<!DO
 {{if .Submissions}}
 {{range .Submissions}}
 <section>
-  <h2>{{if .VotingTitle}}{{.VotingTitle}}{{else}}Głosowanie: <code>{{.VotingKey}}</code>{{end}}</h2>
+  <h2>{{if .VotingURL}}<a href="{{.VotingURL}}">{{.VotingTitle}}</a>{{else if .VotingTitle}}{{.VotingTitle}}{{else}}Głosowanie: <code>{{.VotingKey}}</code>{{end}}</h2>
   <p class="sub-head">Data: {{.CreatedAt}} — Głosujący: {{if .Voter}}{{.Voter}}{{else}}—{{end}}</p>
   <ol>
     {{range .Ranked}}<li><span class="pts">{{.Points}} pkt</span> — {{.Label}}</li>{{end}}
@@ -85,8 +133,11 @@ type meRankedRow struct {
 }
 
 type meSubmission struct {
-	VotingTitle   string
-	VotingKey     string
+	VotingTitle string
+	VotingKey   string
+	// VotingURL is the voting's public short link (/v/{code}); empty when the
+	// submission is not linked to a managed voting.
+	VotingURL     string
 	CreatedAt     string
 	Voter         string
 	Ranked        []meRankedRow
@@ -133,30 +184,21 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, loginResponse{Username: auth.Username, DisplayName: auth.DisplayName})
 }
 
-// handleMe renders the personal dashboard behind browser-native Basic auth
-// (username:pin). It is always enabled — no credentials or wrong PIN get
-// a 401 with the challenge header.
+// handleMe renders the personal dashboard. It is always enabled: without a
+// valid dashboard cookie it answers the in-page login form (200), with one it
+// lists every voting the account took part in.
 func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
-	username, pin, ok := r.BasicAuth()
-	if !ok || username == "" || pin == "" {
-		writeMeUnauthorized(w)
-		return
-	}
-	auth, err := s.store.GetUserAuth(r.Context(), username)
-	if errors.Is(err, store.ErrNotFound) {
-		writeMeUnauthorized(w)
-		return
-	}
+	auth, found, err := s.meAccount(r)
 	if err != nil {
 		http.Error(w, "failed to load user", http.StatusInternalServerError)
 		return
 	}
-	if bcrypt.CompareHashAndPassword([]byte(auth.PinHash), []byte(pin)) != nil {
-		writeMeUnauthorized(w)
+	if !found {
+		writeMeLogin(w, "", "", http.StatusOK)
 		return
 	}
 
-	subs, err := s.store.ListUserSubmissions(r.Context(), username)
+	subs, err := s.store.ListUserSubmissions(r.Context(), auth.Username)
 	if err != nil {
 		http.Error(w, "failed to list submissions", http.StatusInternalServerError)
 		return
@@ -166,6 +208,7 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 		entry := meSubmission{
 			VotingTitle: sub.VotingTitle,
 			VotingKey:   sub.VotingKey,
+			VotingURL:   votingShortLink(sub.VotingCode),
 			CreatedAt:   sub.CreatedAt.Format(time.RFC3339),
 			Voter:       sub.Voter,
 			Ranked:      make([]meRankedRow, 0, len(sub.Votes)),
@@ -189,9 +232,83 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func writeMeUnauthorized(w http.ResponseWriter) {
-	w.Header().Set("WWW-Authenticate", meRealm)
-	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	w.WriteHeader(http.StatusUnauthorized)
-	w.Write([]byte("Wymagana autoryzacja."))
+// handleMeLogin is the dashboard's own POST form: it bcrypt-compares the
+// username + PIN pair exactly like the SPA's /api/login does, sets the
+// dashboard cookie on success and 303-redirects back to /me. A wrong pair
+// re-renders the form with a Polish error and sets nothing.
+func (s *Server) handleMeLogin(w http.ResponseWriter, r *http.Request) {
+	username := strings.TrimSpace(r.PostFormValue("username"))
+	pin := strings.TrimSpace(r.PostFormValue("pin"))
+	if !usernamePattern.MatchString(username) || !pinPattern.MatchString(pin) {
+		writeMeLogin(w, "Podaj nazwę użytkownika (3–64 znaki: litery, cyfry, . _ -) i PIN (4–8 cyfr).",
+			username, http.StatusUnauthorized)
+		return
+	}
+	auth, err := s.store.GetUserAuth(r.Context(), username)
+	if errors.Is(err, store.ErrNotFound) {
+		writeMeLogin(w, invalidLoginMsg, username, http.StatusUnauthorized)
+		return
+	}
+	if err != nil {
+		http.Error(w, "failed to load user", http.StatusInternalServerError)
+		return
+	}
+	if bcrypt.CompareHashAndPassword([]byte(auth.PinHash), []byte(pin)) != nil {
+		writeMeLogin(w, invalidLoginMsg, username, http.StatusUnauthorized)
+		return
+	}
+	setAuthCookie(w, userCookieName, userCookieValue(auth), userCookiePath)
+	http.Redirect(w, r, userCookiePath, http.StatusSeeOther)
+}
+
+// writeMeLogin renders the dashboard's login form with the given status and
+// Polish error message ("" for none), keeping the typed username in the field.
+func writeMeLogin(w http.ResponseWriter, errMsg, username string, status int) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(status)
+	meLoginTemplate.Execute(w, struct {
+		Username string
+		Error    string
+	}{Username: username, Error: errMsg})
+}
+
+// meAccount returns the account of a /me request when its cookie carries the
+// expected MAC for that account's stored pin_hash. found is false for a
+// missing, stale or forged cookie; err reports a store failure only.
+func (s *Server) meAccount(r *http.Request) (auth store.UserAuth, found bool, err error) {
+	username, mac, ok := authCookieParts(r, userCookieName)
+	if !ok || !usernamePattern.MatchString(username) {
+		return store.UserAuth{}, false, nil
+	}
+	auth, err = s.store.GetUserAuth(r.Context(), username)
+	if errors.Is(err, store.ErrNotFound) {
+		// The account is gone (its last vote was removed) or was never real.
+		return store.UserAuth{}, false, nil
+	}
+	if err != nil {
+		return store.UserAuth{}, false, err
+	}
+	if !hmac.Equal([]byte(mac), []byte(userToken(auth.PinHash, auth.Username))) {
+		return store.UserAuth{}, false, nil
+	}
+	return auth, true, nil
+}
+
+// userCookieValue is the dashboard cookie's payload "<username>.<hmac>".
+func userCookieValue(auth store.UserAuth) string {
+	return auth.Username + "." + userToken(auth.PinHash, auth.Username)
+}
+
+// userToken is the dashboard cookie's MAC of one account.
+func userToken(pinHash, username string) string {
+	return authCookieMAC(pinHash, userTokenPrefix, username)
+}
+
+// votingShortLink is the public short link of a managed voting, or "" when the
+// row is not linked to one (legacy submissions keep their voting key only).
+func votingShortLink(code string) string {
+	if code == "" {
+		return ""
+	}
+	return "/v/" + code
 }

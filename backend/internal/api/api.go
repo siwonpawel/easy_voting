@@ -135,7 +135,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /stats/{code}/delete", s.handleStatsDeleteConfirmAsk)
 	mux.HandleFunc("POST /stats/{code}/delete/confirm", s.handleStatsDelete)
 	mux.HandleFunc("GET /v/{code}", s.handleShortLink) // public short link, works regardless of STATIC_DIR
-	mux.HandleFunc("GET /me", s.handleMe)              // personal dashboard, always on
+	// The personal dashboard: an in-page login form like the stats panel's,
+	// then one stateless cookie (no HTTP Basic auth, always on).
+	mux.HandleFunc("GET /me", s.handleMe)
+	mux.HandleFunc("POST /me", s.handleMeLogin)
 	// The SPA's "Zaloguj się" panel: verifies a username + PIN pair so the
 	// voting dialog can reuse that account (JSON, no cookie — the SPA keeps
 	// the credentials for the tab).

@@ -65,7 +65,10 @@ ORDER BY s.created_at DESC, s.id DESC
 LIMIT $3;
 
 -- name: ListUserSubmissions :many
-SELECT s.id, s.created_at, s.voting_key, COALESCE(v.title, '') AS voting_title, s.voter
+-- One user's whole history (/me): every submission it ever sent, with the
+-- managed voting's short code and title when the submission is linked to one.
+SELECT s.id, s.created_at, s.voting_key, COALESCE(v.code, '') AS voting_code,
+	COALESCE(v.title, '') AS voting_title, s.voter
 FROM submissions s
 LEFT JOIN votings v ON v.code = s.voting_code
 WHERE s.user_id = $1
