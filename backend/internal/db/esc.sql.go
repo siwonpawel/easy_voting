@@ -353,6 +353,83 @@ func (q *Queries) ESCPointsVerification(ctx context.Context) ([]ESCPointsVerific
 	return items, nil
 }
 
+const eSCVoterFavourites = `-- name: ESCVoterFavourites :many
+SELECT v.to_country,
+       AVG(v.total_points)::float8 AS avg_points,
+       COUNT(*)::int AS vote_count
+FROM esc_votes v
+GROUP BY v.to_country
+ORDER BY avg_points DESC, v.to_country
+`
+
+type ESCVoterFavouritesRow struct {
+	ToCountry string
+	AvgPoints float64
+	VoteCount int32
+}
+
+// The dashboard's "favourite countries of the voters": per country that ever
+// received a vote, the mean of every vote cast for it over the whole history,
+// finals and semi-finals together, best average first. The 30-vote threshold
+// the page documents is applied in Go (handleESCStats), so this query stays a
+// plain GROUP BY of the whole table.
+func (q *Queries) ESCVoterFavourites(ctx context.Context) ([]ESCVoterFavouritesRow, error) {
+	rows, err := q.db.Query(ctx, eSCVoterFavourites)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ESCVoterFavouritesRow
+	for rows.Next() {
+		var i ESCVoterFavouritesRow
+		if err := rows.Scan(&i.ToCountry, &i.AvgPoints, &i.VoteCount); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const eSCWinnerCountries = `-- name: ESCWinnerCountries :many
+SELECT country_code, COUNT(*)::int AS wins
+FROM esc_entries
+WHERE place_final = 1
+GROUP BY country_code
+ORDER BY wins DESC, country_code
+`
+
+type ESCWinnerCountriesRow struct {
+	CountryCode string
+	Wins        int32
+}
+
+// The dashboard's all-time win table: one row per country that ever won,
+// COUNT of its final places of 1. Every 1969 winner counts — the edition
+// shares first place four ways — so each of the four carries a win. Best
+// count first, the code breaks ties.
+func (q *Queries) ESCWinnerCountries(ctx context.Context) ([]ESCWinnerCountriesRow, error) {
+	rows, err := q.db.Query(ctx, eSCWinnerCountries)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ESCWinnerCountriesRow
+	for rows.Next() {
+		var i ESCWinnerCountriesRow
+		if err := rows.Scan(&i.CountryCode, &i.Wins); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const eSCYearEntries = `-- name: ESCYearEntries :many
 SELECT
   e.year,

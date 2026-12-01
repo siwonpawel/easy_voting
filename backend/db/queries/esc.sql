@@ -312,3 +312,27 @@ FROM esc_votes v
 WHERE v.from_country = $1
 GROUP BY v.to_country
 ORDER BY avg_points DESC, v.to_country;
+
+-- name: ESCWinnerCountries :many
+-- The dashboard's all-time win table: one row per country that ever won,
+-- COUNT of its final places of 1. Every 1969 winner counts — the edition
+-- shares first place four ways — so each of the four carries a win. Best
+-- count first, the code breaks ties.
+SELECT country_code, COUNT(*)::int AS wins
+FROM esc_entries
+WHERE place_final = 1
+GROUP BY country_code
+ORDER BY wins DESC, country_code;
+
+-- name: ESCVoterFavourites :many
+-- The dashboard's "favourite countries of the voters": per country that ever
+-- received a vote, the mean of every vote cast for it over the whole history,
+-- finals and semi-finals together, best average first. The 30-vote threshold
+-- the page documents is applied in Go (handleESCStats), so this query stays a
+-- plain GROUP BY of the whole table.
+SELECT v.to_country,
+       AVG(v.total_points)::float8 AS avg_points,
+       COUNT(*)::int AS vote_count
+FROM esc_votes v
+GROUP BY v.to_country
+ORDER BY avg_points DESC, v.to_country;

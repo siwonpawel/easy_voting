@@ -23,6 +23,7 @@ const els = {
   notice: $('#notice'),
   resetBtn: $('#reset-btn'),
   escResultsLink: $('#esc-results-link'),
+  escStatsLink: $('#esc-stats-link'),
   emptyState: $('#empty-state'),
   voting: $('#voting'),
   rankingList: $('#ranking-list'),
@@ -511,13 +512,13 @@ function setupCreateVotingLink() {
     // parseApiParam already validated ?api= as an http(s) URL, so the href
     // cannot smuggle in a javascript: or other dangerous scheme.
     showCreateVotingLink(`${ui.apiBase}/create`);
-    showEscResultsLink(`${ui.apiBase}/esc`);
+    showEscResultsLinks(`${ui.apiBase}/esc`);
     return;
   }
   probeSameOriginBackend().then((healthy) => {
     if (!healthy) return;
     showCreateVotingLink(`${window.location.origin}/create`);
-    showEscResultsLink(`${window.location.origin}/esc`);
+    showEscResultsLinks(`${window.location.origin}/esc`);
   });
 }
 
@@ -551,16 +552,23 @@ function showCreateVotingLink(href) {
 }
 
 /**
- * Reveal the header's "Wyniki Eurowizji" link once the same backend that
- * serves /create is known to be reachable (it serves the /esc browse pages
- * from the same origin). Hidden by default so a standalone, backend-less
- * copy of the SPA never offers a dead link.
+ * Reveal the header's "Wyniki Eurowizji" and "Statystyki Eurowizji" links once
+ * the same backend that serves /create is known to be reachable (it serves the
+ * /esc browse pages and the /esc/stats dashboard from the same origin). Hidden
+ * by default so a standalone, backend-less copy of the SPA never offers a dead
+ * link.
  */
-function showEscResultsLink(href) {
+function showEscResultsLinks(escHref) {
   const link = els.escResultsLink;
-  if (!link) return;
-  link.href = href;
-  link.hidden = false;
+  if (link) {
+    link.href = escHref;
+    link.hidden = false;
+  }
+
+  const stats = els.escStatsLink;
+  if (!stats) return;
+  stats.href = `${escHref.replace(/\/+$/, '')}/stats`;
+  stats.hidden = false;
 }
 
 /* --------------------------------------------------------------- Results */

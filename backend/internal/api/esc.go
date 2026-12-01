@@ -358,6 +358,7 @@ var escIndexTemplate = template.Must(template.New("escIndex").Parse(`<!DOCTYPE h
 </header>
 <h1>Eurowizja</h1>
 <p class="count">Wszystkie edycje Konkursu Piosenki Eurowizji w bazie. Wybierz rok, żeby zobaczyć wyniki.</p>
+<p class="count"><a href="/esc/stats">Statystyki ogólne</a> — zwycięstwa i ulubieńcy głosujących w całej historii.</p>
 <section>
   <ul class="editions">
     {{range .Years}}
@@ -963,8 +964,9 @@ var escYearTemplate = template.Must(template.New("escYear").Parse(`<!DOCTYPE htm
 // bars on the left axis, the place line on its own right axis).
 const escCountryResultsH = 360
 
-// escCountryVoteTop is how many countries the average-vote charts draw before
-// merging the tail into one "Pozostałe (n)" bar.
+// escCountryVoteTop is how many countries the ranked ESC charts draw before
+// merging the tail into one "Pozostałe (n)" bar: the country page's two
+// average-vote charts and the dashboard's two rankings.
 const escCountryVoteTop = 15
 
 // escCountryStat is one cell of the country page's summary row.
@@ -1023,7 +1025,7 @@ var escCountryTemplate = template.Must(template.New("escCountry").Parse(`<!DOCTY
   <a class="esc-home" href="/">← Easy Voting</a>
 </header>
 <h1>{{.Name}}</h1>
-<p class="count"><a href="/esc">← wszystkie edycje</a></p>
+<p class="count"><a href="/esc">← wszystkie edycje</a> · <a href="/esc/stats">statystyki ogólne</a></p>
 <form class="esc-jump" method="get" action="/esc/country">
   <label>Kraj
     <select name="country" onchange="this.form.submit()">{{range .Countries}}<option value="{{.Code}}"{{if eq .Code $.Code}} selected{{end}}>{{.Label}}</option>{{end}}</select>
@@ -1392,6 +1394,273 @@ func escDecimal(v float64) string {
 	return strings.Replace(strconv.FormatFloat(v, 'f', 1, 64), ".", ",", 1)
 }
 
+// --- overall statistics dashboard --------------------------------------------
+
+// escStatsMinVotes is the minimum number of votes a country must have received
+// before the dashboard ranks it among the voters' favourites: below it a
+// handful of twelves would read as an all-time favourite.
+const escStatsMinVotes = 30
+
+// escStatsFavouriteList is how many rows the favourites ranking lists beneath
+// its chart.
+const escStatsFavouriteList = 20
+
+// escStatsStat is one cell of the dashboard's summary row. Href, when set,
+// makes the value a link (the all-time favourite links to its country page).
+type escStatsStat struct {
+	Label string
+	Value string
+	Href  string
+}
+
+// escStatsRankRow is one row of the dashboard's two rankings: a linked country
+// name plus the figure it is ranked by.
+type escStatsRankRow struct {
+	Rank   int
+	Code   string
+	Name   string
+	Detail string // "7 zwycięstw", "średnio 9,4 pkt na głos (1 234 głosy)"
+}
+
+type escStatsData struct {
+	Stats      []escStatsStat
+	WinnerJSON template.JS // empty when the dataset has no winner
+	WinnerH    int
+	WinnerRows []escStatsRankRow // every winning country, best first
+	FavJSON    template.JS       // empty when no country reaches MinVotes
+	FavH       int
+	FavRows    []escStatsRankRow
+	MinVotes   int
+	HasCharts  bool
+}
+
+// escStatsTemplate renders the all-countries dashboard: a summary row, the
+// all-time win chart with its full ranking and the countries the voters like
+// best. Every ranked country links to its /esc/country page.
+var escStatsTemplate = template.Must(template.New("escStats").Parse(`<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Eurowizja — statystyki ogólne — Easy Voting</title>
+<style>` + panelStyle + `
+  a { color: #9fb3ff; text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  /* Summary row: the same cells the country pages use. */
+  ul.esc-stats { list-style: none; padding: 0; margin: .4rem 0 0;
+                 display: grid; grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr)); gap: .5rem; }
+  ul.esc-stats li { background: #232335; border: 1px solid #2c2c44; border-radius: .4rem; padding: .5rem .7rem; }
+  .esc-stat-label { display: block; color: #a6a6c3; font-size: .8rem; }
+  .esc-stat-value { font-weight: 700; color: #ffd76e; font-size: 1.15rem; }
+  .esc-stat-value a { color: inherit; }
+  /* Rankings beneath the charts: one row per country, compact. */
+  ol.esc-rank { padding-left: 1.6rem; margin: .4rem 0 0; }
+  ol.esc-rank li { padding: .12rem 0; }
+  .esc-rank-detail { color: #a6a6c3; }
+</style>
+</head>
+<body>
+<header class="esc-site-header">
+  <a class="esc-home" href="/">← Easy Voting</a>
+</header>
+<h1>Eurowizja — statystyki ogólne</h1>
+<p class="count"><a href="/esc">← wszystkie edycje</a></p>
+
+<section>
+  <h3>Podsumowanie</h3>
+  <ul class="esc-stats">
+    {{range .Stats}}<li><span class="esc-stat-label">{{.Label}}</span><span class="esc-stat-value">{{if .Href}}<a href="{{.Href}}">{{.Value}}</a>{{else}}{{.Value}}{{end}}</span></li>{{end}}
+  </ul>
+</section>
+
+<section>
+  <h3>Najwięcej zwycięstw</h3>
+  {{if .WinnerJSON}}
+  <p class="hint">Zwycięstwa w finale w całej historii konkursu — każde pierwsze miejsce liczy się osobno, więc czterej zwycięzcy remisowego 1969 roku mają po jednym. Najlepsza piętnastka, resztę zbiera jeden słupek „Pozostałe”. Wymaga JavaScriptu.</p>
+  <div class="esc-chart" style="height: {{.WinnerH}}px"><canvas id="esc-stats-winners" role="img" aria-label="Najwięcej zwycięstw w Eurowizji"></canvas></div>
+  {{else}}
+  <p class="hint">Baza nie ma jeszcze żadnego zwycięzcy.</p>
+  {{end}}
+  {{if .WinnerRows}}
+  <ol class="esc-rank">
+    {{range .WinnerRows}}<li>{{.Rank}}. <a href="/esc/country/{{.Code}}">{{.Name}}</a> — <span class="esc-rank-detail">{{.Detail}}</span></li>{{end}}
+  </ol>
+  {{end}}
+</section>
+
+<section>
+  <h3>Ulubieńcy głosujących</h3>
+  {{if .FavJSON}}
+  <p class="hint">Kraje uszeregowane według średniej punktów, jakie dostawały za każdy oddany na nie głos — ze wszystkich głosów, finałowych i półfinałowych razem. Liczą się tylko kraje, które dostały co najmniej {{.MinVotes}} głosów. Najlepsza piętnastka, resztę zbiera jeden słupek „Pozostałe”. Wymaga JavaScriptu.</p>
+  <div class="esc-chart" style="height: {{.FavH}}px"><canvas id="esc-stats-favourites" role="img" aria-label="Ulubieńcy głosujących — średnia punktów na głos"></canvas></div>
+  {{else}}
+  <p class="hint">Żaden kraj nie dostał jeszcze {{.MinVotes}} głosów w bazie.</p>
+  {{end}}
+  {{if .FavRows}}
+  <ol class="esc-rank">
+    {{range .FavRows}}<li>{{.Rank}}. <a href="/esc/country/{{.Code}}">{{.Name}}</a> — <span class="esc-rank-detail">{{.Detail}}</span></li>{{end}}
+  </ol>
+  {{end}}
+</section>
+
+{{if .HasCharts}}
+<script src="/js/vendor/chart.umd.js"></script>
+<script>
+(function () {
+  if (typeof Chart === "undefined") return;
+  var GRID = "#2c2c44", TICKS = "#a6a6c3", LEGEND = "#c3c3dd";
+  var GOLD = "#ffd76e", BAR = "rgba(90,90,140,.85)";
+  /* Both charts are horizontal bar rankings, so they share one option set and
+     only differ in the axis title. */
+  var horizontal = function (title) {
+    return {
+      indexAxis: "y",
+      responsive: true,
+      maintainAspectRatio: false,
+      scales: {
+        x: { grid: { color: GRID }, ticks: { color: TICKS }, beginAtZero: true,
+             title: { display: true, text: title, color: TICKS } },
+        y: { grid: { display: false }, ticks: { color: LEGEND, autoSkip: false } }
+      },
+      plugins: { legend: { display: false } }
+    };
+  };
+  /* Polish decimals use a comma: 9.4 reads as "9,4 pkt". */
+  var decimals = function (v) { return v.toFixed(1).replace(".", ","); };
+  {{if .WinnerJSON}}
+  var wins = {{.WinnerJSON}};
+  var winsCanvas = document.getElementById("esc-stats-winners");
+  if (winsCanvas) {
+    var winsOpts = horizontal("Zwycięstwa");
+    winsOpts.plugins.tooltip = { callbacks: { label: function (ctx) {
+      return ctx.label + ": " + ctx.parsed.x;
+    } } };
+    new Chart(winsCanvas, {
+      type: "bar",
+      data: { labels: wins.labels, datasets: [
+        { label: "Zwycięstwa", data: wins.wins, backgroundColor: GOLD, borderRadius: 3 }
+      ] },
+      options: winsOpts
+    });
+  }
+  {{end}}
+  {{if .FavJSON}}
+  var favourites = {{.FavJSON}};
+  var favCanvas = document.getElementById("esc-stats-favourites");
+  if (favCanvas) {
+    var favOpts = horizontal("Średnia punktów na głos");
+    favOpts.plugins.tooltip = { callbacks: { label: function (ctx) {
+      return ctx.label + ": " + decimals(ctx.parsed.x) + " pkt (" +
+        favourites.votes[ctx.dataIndex] + " głosów)";
+    } } };
+    new Chart(favCanvas, {
+      type: "bar",
+      data: { labels: favourites.labels, datasets: [
+        { label: "Średnia punktów", data: favourites.averages, backgroundColor: BAR, borderRadius: 3 }
+      ] },
+      options: favOpts
+    });
+  }
+  {{end}}
+})();
+</script>
+{{end}}
+
+<p><a href="/esc">← wszystkie edycje</a> · <a href="/create">Utwórz głosowanie</a></p>
+</body>
+</html>
+`))
+
+// escStatsWinnerChartData is the payload of the win chart.
+type escStatsWinnerChartData struct {
+	Labels []string `json:"labels"`
+	Wins   []int    `json:"wins"`
+}
+
+// escStatsWinnerChart marshals the all-time win chart: the escCountryVoteTop
+// winning countries as bars of their own and every country below them merged
+// into one "Pozostałe (n)" bar worth the wins they share (the favourites chart
+// merges its tail the same way). The second result is the pixel height of the
+// canvas (~24px per bar row plus axis and title).
+func escStatsWinnerChart(winners []store.ESCWinner, names map[string]string) (template.JS, int) {
+	if len(winners) == 0 {
+		return "", 0
+	}
+	cd := escStatsWinnerChartData{Labels: []string{}, Wins: []int{}}
+	top := winners
+	if len(winners) > escCountryVoteTop {
+		top = winners[:escCountryVoteTop]
+	}
+	for _, w := range top {
+		cd.Labels = append(cd.Labels, escCountryLabel(names, w.CountryCode))
+		cd.Wins = append(cd.Wins, w.Wins)
+	}
+	if rest := winners[len(top):]; len(rest) > 0 {
+		wins := 0
+		for _, w := range rest {
+			wins += w.Wins
+		}
+		cd.Labels = append(cd.Labels, "Pozostałe ("+strconv.Itoa(len(rest))+")")
+		cd.Wins = append(cd.Wins, wins)
+	}
+	raw, err := json.Marshal(cd)
+	if err != nil {
+		return "", 0
+	}
+	return template.JS(raw), len(cd.Labels)*24 + 70
+}
+
+// escStatsSummary builds the summary row: the number of editions, the number of
+// countries that ever won and the all-time favourite of the voters (the best
+// row of the threshold-filtered ranking, linked to its country page).
+func escStatsSummary(editions, winners int, favourites []store.ESCVoteAverage, names map[string]string) []escStatsStat {
+	stats := []escStatsStat{
+		{Label: "Edycje", Value: strconv.Itoa(editions)},
+		{Label: "Kraje ze zwycięstwem", Value: strconv.Itoa(winners)},
+	}
+	favourite := escStatsStat{Label: "Ulubieniec głosujących", Value: "—"}
+	if len(favourites) > 0 {
+		f := favourites[0]
+		favourite.Value = escCountryLabel(names, f.CountryCode) + " (" + escDecimal(f.AvgPoints) + " pkt)"
+		favourite.Href = "/esc/country/" + f.CountryCode
+	}
+	return append(stats, favourite)
+}
+
+// escStatsWinnerRows renders the full win ranking beneath the chart.
+func escStatsWinnerRows(winners []store.ESCWinner, names map[string]string) []escStatsRankRow {
+	rows := make([]escStatsRankRow, 0, len(winners))
+	for i, w := range winners {
+		rows = append(rows, escStatsRankRow{
+			Rank:   i + 1,
+			Code:   w.CountryCode,
+			Name:   escCountryLabel(names, w.CountryCode),
+			Detail: escWinCountLabel(w.Wins),
+		})
+	}
+	return rows
+}
+
+// escStatsFavouriteRows renders the top escStatsFavouriteList of the
+// favourites ranking beneath the chart.
+func escStatsFavouriteRows(favourites []store.ESCVoteAverage, names map[string]string) []escStatsRankRow {
+	top := favourites
+	if len(favourites) > escStatsFavouriteList {
+		top = favourites[:escStatsFavouriteList]
+	}
+	rows := make([]escStatsRankRow, 0, len(top))
+	for i, f := range top {
+		rows = append(rows, escStatsRankRow{
+			Rank: i + 1,
+			Code: f.CountryCode,
+			Name: escCountryLabel(names, f.CountryCode),
+			Detail: "średnio " + escDecimal(f.AvgPoints) + " pkt na głos (" +
+				escVoteCountLabel(f.VoteCount) + ")",
+		})
+	}
+	return rows
+}
+
 // --- browse handlers ---------------------------------------------------------
 
 // handleESCIndex lists every edition, newest first.
@@ -1539,6 +1808,59 @@ func (s *Server) handleESCCountry(w http.ResponseWriter, r *http.Request) {
 	data.VoteGiven, data.GivenH = escCountryVoteChart(given, names)
 	data.HasCharts = data.ResultsJSON != "" || data.VoteReceived != "" || data.VoteGiven != ""
 	renderESCPage(w, escCountryTemplate, data)
+}
+
+// handleESCStats renders the all-countries dashboard: a summary row, the
+// all-time win chart with the full ranking, and the countries the voters like
+// best (at least escStatsMinVotes votes received) with their top 20.
+func (s *Server) handleESCStats(w http.ResponseWriter, r *http.Request) {
+	if s.esc == nil {
+		renderESCPage(w, escNoticeTemplate, nil)
+		return
+	}
+	years, err := s.esc.ESCContestYears(r.Context())
+	if err != nil {
+		http.Error(w, "failed to load esc editions", http.StatusInternalServerError)
+		return
+	}
+	winners, err := s.esc.ESCWinnerCountries(r.Context())
+	if err != nil {
+		http.Error(w, "failed to load esc winners", http.StatusInternalServerError)
+		return
+	}
+	favourites, err := s.esc.ESCVoterFavourites(r.Context())
+	if err != nil {
+		http.Error(w, "failed to load esc voter favourites", http.StatusInternalServerError)
+		return
+	}
+	countries, err := s.esc.ESCCountries(r.Context())
+	if err != nil {
+		http.Error(w, "failed to load esc countries", http.StatusInternalServerError)
+		return
+	}
+	names := make(map[string]string, len(countries))
+	for _, c := range countries {
+		names[c.Code] = escCountryListName(c)
+	}
+	// The store returns every country that ever received a vote; only those
+	// above the threshold are ranked (a country with a handful of votes would
+	// otherwise top the table on one lucky run).
+	ranked := make([]store.ESCVoteAverage, 0, len(favourites))
+	for _, f := range favourites {
+		if f.VoteCount >= escStatsMinVotes {
+			ranked = append(ranked, f)
+		}
+	}
+	data := escStatsData{
+		Stats:      escStatsSummary(len(years), len(winners), ranked, names),
+		WinnerRows: escStatsWinnerRows(winners, names),
+		FavRows:    escStatsFavouriteRows(ranked, names),
+		MinVotes:   escStatsMinVotes,
+	}
+	data.WinnerJSON, data.WinnerH = escStatsWinnerChart(winners, names)
+	data.FavJSON, data.FavH = escCountryVoteChart(ranked, names)
+	data.HasCharts = data.WinnerJSON != "" || data.FavJSON != ""
+	renderESCPage(w, escStatsTemplate, data)
 }
 
 // handleESCCountryJump answers GET /esc/country without a code: the jump form's
@@ -1797,20 +2119,53 @@ func escIntLabel(v *int) string {
 	return strconv.Itoa(*v)
 }
 
-// escSongCountLabel renders an entry count with its Polish plural form.
-func escSongCountLabel(n int) string {
-	word := "utworów"
-	switch {
-	case n == 1:
-		word = "utwór"
-	default:
-		if mod10 := n % 10; mod10 >= 2 && mod10 <= 4 {
-			if teens := n % 100; teens < 12 || teens > 14 {
-				word = "utwory"
-			}
+// escPolishPlural picks the Polish form of a counted noun: the singular for
+// one, the 2-4 form for numbers ending in 2, 3 or 4 — except the teens — and
+// the genitive plural everywhere else (0, 5+, 12-14).
+func escPolishPlural(n int, one, few, many string) string {
+	if n == 1 {
+		return one
+	}
+	if mod10 := n % 10; mod10 >= 2 && mod10 <= 4 {
+		if teens := n % 100; teens < 12 || teens > 14 {
+			return few
 		}
 	}
-	return fmt.Sprintf("%d %s", n, word)
+	return many
+}
+
+// escSongCountLabel renders an entry count with its Polish plural form.
+func escSongCountLabel(n int) string {
+	return fmt.Sprintf("%d %s", n, escPolishPlural(n, "utwór", "utwory", "utworów"))
+}
+
+// escWinCountLabel renders a win count ("1 zwycięstwo", "7 zwycięstw").
+func escWinCountLabel(n int) string {
+	return strconv.Itoa(n) + " " + escPolishPlural(n, "zwycięstwo", "zwycięstwa", "zwycięstw")
+}
+
+// escVoteCountLabel renders a vote count with its Polish plural form, thousands
+// grouped by a space ("1 234 głosy").
+func escVoteCountLabel(n int) string {
+	return escGroupDigits(n) + " " + escPolishPlural(n, "głos", "głosy", "głosów")
+}
+
+// escGroupDigits separates the thousands of a number by a space, the Polish
+// convention for the dashboard's four-digit vote counts.
+func escGroupDigits(n int) string {
+	digits := strconv.Itoa(n)
+	sign := ""
+	if strings.HasPrefix(digits, "-") {
+		sign, digits = "-", digits[1:]
+	}
+	var b strings.Builder
+	for i := range len(digits) {
+		if i > 0 && (len(digits)-i)%3 == 0 {
+			b.WriteByte(' ')
+		}
+		b.WriteByte(digits[i])
+	}
+	return sign + b.String()
 }
 
 // renderESCPage writes a browse page.

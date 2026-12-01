@@ -305,3 +305,33 @@ func (s *PostgresStore) ESCCountryGiven(ctx context.Context, countryCode string)
 	}
 	return avgs, nil
 }
+
+// ESCWinnerCountries implements ESCStore.
+func (s *PostgresStore) ESCWinnerCountries(ctx context.Context) ([]ESCWinner, error) {
+	rows, err := s.q.ESCWinnerCountries(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("query esc winner countries: %w", err)
+	}
+	winners := make([]ESCWinner, 0, len(rows))
+	for _, r := range rows {
+		winners = append(winners, ESCWinner{CountryCode: r.CountryCode, Wins: int(r.Wins)})
+	}
+	return winners, nil
+}
+
+// ESCVoterFavourites implements ESCStore.
+func (s *PostgresStore) ESCVoterFavourites(ctx context.Context) ([]ESCVoteAverage, error) {
+	rows, err := s.q.ESCVoterFavourites(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("query esc voter favourites: %w", err)
+	}
+	avgs := make([]ESCVoteAverage, 0, len(rows))
+	for _, r := range rows {
+		avgs = append(avgs, ESCVoteAverage{
+			CountryCode: r.ToCountry,
+			AvgPoints:   r.AvgPoints,
+			VoteCount:   int(r.VoteCount),
+		})
+	}
+	return avgs, nil
+}

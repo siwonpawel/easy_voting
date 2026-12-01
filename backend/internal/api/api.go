@@ -97,6 +97,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/esc/votes", s.handleESCVotes)
 	mux.HandleFunc("GET /esc", s.handleESCIndex)
 	mux.HandleFunc("GET /esc/{year}", s.handleESCYear)
+	// The all-countries dashboard. Its literal path is more specific than
+	// "/esc/{year}", so Go's mux routes /esc/stats here and every numeric year
+	// to the edition page regardless of registration order.
+	mux.HandleFunc("GET /esc/stats", s.handleESCStats)
 	// Per-country statistics. "/esc/country" without a code is the jump form's
 	// target; it redirects to the canonical "/esc/country/{code}" page.
 	mux.HandleFunc("GET /esc/country", s.handleESCCountryJump)

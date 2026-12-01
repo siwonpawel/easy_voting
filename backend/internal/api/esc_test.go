@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -33,7 +34,11 @@ type escFake struct {
 	// queries return for it.
 	received map[string][]store.ESCVoteAverage
 	given    map[string][]store.ESCVoteAverage
-	err      error
+	// The dashboard's two all-countries rankings, in the order their queries
+	// return them (wins desc / average desc, the country code breaking ties).
+	winners    []store.ESCWinner
+	favourites []store.ESCVoteAverage
+	err        error
 	// fuzzyHits counts how often the stub fallback actually produced rows, so a
 	// test can tell the strict path from the fuzzy one.
 	fuzzyHits int
@@ -65,6 +70,59 @@ func newESCFake() *escFake {
 			{CountryCode: "fi", AvgPoints: 150, Finals: 40},
 			{CountryCode: "pl", AvgPoints: 60, Finals: 17},
 		},
+		// The dashboard's win table: two seven-time winners, one with five and
+		// eighteen smaller ones, so the chart's top-15 + "Pozostałe (6)" path
+		// is exercised (fifteen bars plus the merged bar).
+		winners: []store.ESCWinner{
+			{CountryCode: "ie", Wins: 7},
+			{CountryCode: "se", Wins: 7},
+			{CountryCode: "gb", Wins: 5},
+			{CountryCode: "fr", Wins: 3},
+			{CountryCode: "nl", Wins: 3},
+			{CountryCode: "at", Wins: 2},
+			{CountryCode: "de", Wins: 2},
+			{CountryCode: "dk", Wins: 2},
+			{CountryCode: "es", Wins: 2},
+			{CountryCode: "it", Wins: 2},
+			{CountryCode: "no", Wins: 2},
+			{CountryCode: "ua", Wins: 2},
+			{CountryCode: "aa", Wins: 1},
+			{CountryCode: "bb", Wins: 1},
+			{CountryCode: "cc", Wins: 1},
+			{CountryCode: "ch", Wins: 1},
+			{CountryCode: "dd", Wins: 1},
+			{CountryCode: "ee", Wins: 1},
+			{CountryCode: "ff", Wins: 1},
+			{CountryCode: "fi", Wins: 1},
+			{CountryCode: "pl", Wins: 1},
+		},
+		// The dashboard's favourites, in the query's order (average desc, code
+		// breaking ties). 'zz' averages 12 points but over 29 votes only, so
+		// the 30-vote threshold must drop it; 'cc' has exactly 30 and stays.
+		// Eighteen countries pass the threshold, so their chart also merges a
+		// weighted "Pozostałe (3)" bar.
+		favourites: []store.ESCVoteAverage{
+			{CountryCode: "zz", AvgPoints: 12, VoteCount: 29},
+			{CountryCode: "yy", AvgPoints: 10, VoteCount: 7},
+			{CountryCode: "se", AvgPoints: 9.41, VoteCount: 1234},
+			{CountryCode: "ie", AvgPoints: 8.25, VoteCount: 900},
+			{CountryCode: "gb", AvgPoints: 7, VoteCount: 500},
+			{CountryCode: "fr", AvgPoints: 6.8, VoteCount: 480},
+			{CountryCode: "it", AvgPoints: 6.5, VoteCount: 460},
+			{CountryCode: "nl", AvgPoints: 6.4, VoteCount: 440},
+			{CountryCode: "es", AvgPoints: 6.3, VoteCount: 420},
+			{CountryCode: "de", AvgPoints: 6.2, VoteCount: 400},
+			{CountryCode: "no", AvgPoints: 6.1, VoteCount: 380},
+			{CountryCode: "dk", AvgPoints: 6, VoteCount: 360},
+			{CountryCode: "ua", AvgPoints: 5.9, VoteCount: 340},
+			{CountryCode: "at", AvgPoints: 5.8, VoteCount: 320},
+			{CountryCode: "pl", AvgPoints: 5.7, VoteCount: 300},
+			{CountryCode: "fi", AvgPoints: 5.6, VoteCount: 280},
+			{CountryCode: "ch", AvgPoints: 5.5, VoteCount: 260},
+			{CountryCode: "aa", AvgPoints: 5.4, VoteCount: 240},
+			{CountryCode: "bb", AvgPoints: 5.3, VoteCount: 100},
+			{CountryCode: "cc", AvgPoints: 5.2, VoteCount: 30},
+		},
 		// The country page's vote averages. Poland's received votes: Sweden
 		// gives it 8.5 points per vote over four votes, Germany 2 over two.
 		// Poland's own votes go to Sweden only (10 points per vote, twice).
@@ -95,6 +153,7 @@ func newESCFake() *escFake {
 			{Code: "fi", NameEN: "Finland", NamePL: "Finlandia"},
 			{Code: "fr", NameEN: "France", NamePL: "Francja"},
 			{Code: "gb", NameEN: "United Kingdom", NamePL: "Wielka Brytania"},
+			{Code: "ie", NameEN: "Ireland", NamePL: "Irlandia"},
 			{Code: "it", NameEN: "Italy", NamePL: "Włochy"},
 			{Code: "nl", NameEN: "Netherlands", NamePL: "Holandia"},
 			{Code: "pl", NameEN: "Poland", NamePL: "Polska"},
@@ -388,6 +447,28 @@ func (f *escFake) ESCCountryGiven(_ context.Context, countryCode string) ([]stor
 	}
 	f.countryGiven = countryCode
 	return append([]store.ESCVoteAverage(nil), f.given[countryCode]...), nil
+}
+
+// ESCWinnerCountries returns the fake's win table as stored: the query already
+// ordered it (wins desc, code asc) and the page trusts that order.
+func (f *escFake) ESCWinnerCountries(_ context.Context) ([]store.ESCWinner, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return nil, f.err
+	}
+	return append([]store.ESCWinner(nil), f.winners...), nil
+}
+
+// ESCVoterFavourites returns every country that ever received a vote, best
+// average first — the dashboard's 30-vote threshold is its own business.
+func (f *escFake) ESCVoterFavourites(_ context.Context) ([]store.ESCVoteAverage, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return nil, f.err
+	}
+	return append([]store.ESCVoteAverage(nil), f.favourites...), nil
 }
 
 // --- search endpoint ---------------------------------------------------------
@@ -1602,6 +1683,232 @@ func TestESCCountryVoteChartTopBars(t *testing.T) {
 	// Nothing to draw: no JSON, and the page shows its notice instead.
 	if raw, height := escCountryVoteChart(nil, nil); raw != "" || height != 0 {
 		t.Errorf("empty chart = %q/%d", raw, height)
+	}
+}
+
+// --- overall statistics dashboard --------------------------------------------
+
+// The dashboard: the summary row, the two rankings with every country linked,
+// the two horizontal bar charts and the merged tail bars.
+func TestESCStatsPage(t *testing.T) {
+	ts, _ := newTestServer(Config{ESCStore: newESCFake()})
+	defer ts.Close()
+
+	status, body, hdr := get(t, ts, "/esc/stats")
+	if status != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", status, body)
+	}
+	if ct := hdr.Get("Content-Type"); !strings.HasPrefix(ct, "text/html") {
+		t.Errorf("content type = %q", ct)
+	}
+	for _, want := range []string{
+		"<h1>Eurowizja — statystyki ogólne</h1>",
+		`<header class="esc-site-header">`, "← Easy Voting",
+		`href="/esc">← wszystkie edycje</a>`,
+		// The summary row: six editions, twenty-one winning countries and
+		// Sweden topping the favourites (linked to its page).
+		`<span class="esc-stat-label">Edycje</span><span class="esc-stat-value">6</span>`,
+		`<span class="esc-stat-label">Kraje ze zwycięstwem</span><span class="esc-stat-value">21</span>`,
+		`<span class="esc-stat-label">Ulubieniec głosujących</span><span class="esc-stat-value"><a href="/esc/country/se">Szwecja (9,4 pkt)</a></span>`,
+		// Both canvases, both sections and one vendored Chart.js.
+		"<h3>Najwięcej zwycięstw</h3>", "<h3>Ulubieńcy głosujących</h3>",
+		`id="esc-stats-winners"`, `id="esc-stats-favourites"`,
+		`role="img" aria-label="Najwięcej zwycięstw w Eurowizji"`,
+		`role="img" aria-label="Ulubieńcy głosujących — średnia punktów na głos"`,
+		`src="/js/vendor/chart.umd.js"`, `indexAxis: "y"`,
+		`type: "bar"`,
+		// The win chart: fifteen bars of their own (Polish names first, the
+		// unknown codes uppercase) plus the tail merged into one bar worth the
+		// six wins it stands for.
+		`"labels":["Irlandia","Szwecja","Wielka Brytania","Francja","Holandia","AT","Niemcy","DK","Hiszpania","Włochy","NO","UA","AA","BB","CC","Pozostałe (6)"]`,
+		`"wins":[7,7,5,3,3,2,2,2,2,2,2,2,1,1,1,6]`,
+		// The favourites chart: the eighteen countries above the threshold, the
+		// tail weighted by votes (240+100+30 = 370 votes) into "Pozostałe (3)".
+		`"labels":["Szwecja","Irlandia","Wielka Brytania","Francja","Włochy","Holandia","Hiszpania","Niemcy","NO","DK","UA","AT","Polska","Finlandia","Szwajcaria","Pozostałe (3)"]`,
+		`"averages":[9.41,8.25,7,6.8,6.5,6.4,6.3,6.2,6.1,6,5.9,5.8,5.7,5.6,5.5,`,
+		`"votes":[1234,900,500,480,460,440,420,400,380,360,340,320,300,280,260,370]`,
+		// The threshold the query leaves to Go is spelled out on the page.
+		"co najmniej 30 głosów",
+		// Ranked lists: every row a link, with the figure of the ranking.
+		`<li>1. <a href="/esc/country/ie">Irlandia</a> — <span class="esc-rank-detail">7 zwycięstw</span></li>`,
+		`<li>2. <a href="/esc/country/se">Szwecja</a> — <span class="esc-rank-detail">7 zwycięstw</span></li>`,
+		`<li>3. <a href="/esc/country/gb">Wielka Brytania</a> — <span class="esc-rank-detail">5 zwycięstw</span></li>`,
+		`<li>4. <a href="/esc/country/fr">Francja</a> — <span class="esc-rank-detail">3 zwycięstwa</span></li>`,
+		`<a href="/esc/country/aa">AA</a> — <span class="esc-rank-detail">1 zwycięstwo</span>`,
+		`<li>1. <a href="/esc/country/se">Szwecja</a> — <span class="esc-rank-detail">średnio 9,4 pkt na głos (1 234 głosy)</span></li>`,
+		`<li>18. <a href="/esc/country/cc">CC</a> — <span class="esc-rank-detail">średnio 5,2 pkt na głos (30 głosów)</span></li>`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("dashboard missing %q", want)
+		}
+	}
+	// A count of one never takes the 5+ form (21 zwycięstw is fine, 1 is not).
+	if strings.Contains(body, ">1 zwycięstw<") {
+		t.Error("a single win is spelled with the genitive plural")
+	}
+	// Everything above the win chart is listed, not just the fifteen bars.
+	if got, want := strings.Count(body, `class="esc-rank-detail"`), len(newESCFake().winners)+18; got != want {
+		t.Errorf("ranked rows = %d, want the %d winning countries and 18 favourites", got, want)
+	}
+	// Every country name of the page is a link: the two rankings plus the
+	// summary cell of the all-time favourite.
+	if got, want := strings.Count(body, `href="/esc/country/`), 21+18+1; got != want {
+		t.Errorf("country links = %d, want %d", got, want)
+	}
+	// Countries under the 30-vote threshold are ranked nowhere: not as a bar
+	// label, not as a list row.
+	for _, unwanted := range []string{"/esc/country/zz", "/esc/country/yy", `"ZZ"`, "12,0 pkt"} {
+		if strings.Contains(body, unwanted) {
+			t.Errorf("dashboard must not rank the sub-threshold country, found %q", unwanted)
+		}
+	}
+}
+
+// "/esc/stats" and "/esc/{year}" share a prefix: the literal route is more
+// specific and must win, while a numeric path still reaches the edition page.
+func TestESCStatsRoutePrecedence(t *testing.T) {
+	ts, _ := newTestServer(Config{ESCStore: newESCFake()})
+	defer ts.Close()
+
+	status, body, _ := get(t, ts, "/esc/stats")
+	if status != http.StatusOK {
+		t.Fatalf("/esc/stats status = %d, body = %s", status, body)
+	}
+	if !strings.Contains(body, "<h1>Eurowizja — statystyki ogólne</h1>") {
+		t.Errorf("/esc/stats is not the dashboard: %s", body)
+	}
+	status, body, _ = get(t, ts, "/esc/2023")
+	if status != http.StatusOK {
+		t.Fatalf("/esc/2023 status = %d, body = %s", status, body)
+	}
+	if !strings.Contains(body, "<h1>Eurowizja 2023</h1>") || strings.Contains(body, "statystyki ogólne</h1>") {
+		t.Errorf("/esc/2023 is not the edition page: %s", body)
+	}
+	// A year the dataset does not have stays the edition route's 404.
+	if status, _, _ := get(t, ts, "/esc/1999"); status != http.StatusNotFound {
+		t.Errorf("/esc/1999 status = %d, want 404", status)
+	}
+}
+
+// The dashboard falls back to the shared notice page without an ESC store and
+// reports a failing store as a 500, like the other browse pages.
+func TestESCStatsPageNilStore(t *testing.T) {
+	ts, _ := newTestServer(Config{})
+	defer ts.Close()
+
+	status, body, _ := get(t, ts, "/esc/stats")
+	if status != http.StatusOK {
+		t.Errorf("status = %d", status)
+	}
+	if !strings.Contains(body, "Dane Eurowizji niedostępne.") {
+		t.Errorf("no notice page: %s", body)
+	}
+}
+
+func TestESCStatsPageStoreError(t *testing.T) {
+	fake := newESCFake()
+	fake.err = errors.New("boom")
+	ts, _ := newTestServer(Config{ESCStore: fake})
+	defer ts.Close()
+
+	if status, _, _ := get(t, ts, "/esc/stats"); status != http.StatusInternalServerError {
+		t.Errorf("status = %d, want 500", status)
+	}
+}
+
+// The dashboard is reachable from the app's main page and from the two pages it
+// summarises.
+func TestESCStatsLinks(t *testing.T) {
+	ts, _ := newTestServer(Config{ESCStore: newESCFake()})
+	defer ts.Close()
+
+	status, index, _ := get(t, ts, "/esc")
+	if status != http.StatusOK {
+		t.Fatalf("/esc status = %d", status)
+	}
+	if !strings.Contains(index, `<a href="/esc/stats">Statystyki ogólne</a>`) {
+		t.Error("/esc index does not link the dashboard")
+	}
+	// The link sits above the country list, not buried at the bottom.
+	if strings.Index(index, `href="/esc/stats"`) > strings.Index(index, "Statystyki według kraju") {
+		t.Error("/esc index links the dashboard below the country list")
+	}
+
+	status, country, _ := get(t, ts, "/esc/country/pl")
+	if status != http.StatusOK {
+		t.Fatalf("/esc/country/pl status = %d", status)
+	}
+	if !strings.Contains(country, `<a href="/esc/stats">statystyki ogólne</a>`) {
+		t.Error("country page does not link the dashboard next to its back link")
+	}
+
+	// The SPA at / is a static file, so its header link lives in the
+	// repository's index.html and is revealed by js/app.js once a backend
+	// answers — exactly like the "Wyniki Eurowizji" link next to it.
+	page, err := os.ReadFile("../../../index.html")
+	if err != nil {
+		t.Fatalf("read index.html: %v", err)
+	}
+	for _, want := range []string{
+		`id="esc-results-link" href="/esc"`,
+		`id="esc-stats-link" href="/esc/stats"`,
+		"Statystyki Eurowizji",
+	} {
+		if !strings.Contains(string(page), want) {
+			t.Errorf("index.html missing %q", want)
+		}
+	}
+	app, err := os.ReadFile("../../../js/app.js")
+	if err != nil {
+		t.Fatalf("read js/app.js: %v", err)
+	}
+	for _, want := range []string{
+		`escStatsLink: $('#esc-stats-link'),`,
+		"stats.href = `${escHref.replace(/\\/+$/, '')}/stats`;",
+		"stats.hidden = false;",
+	} {
+		if !strings.Contains(string(app), want) {
+			t.Errorf("js/app.js missing %q", want)
+		}
+	}
+}
+
+// The two count labels of the dashboard follow the Polish plural rules: the
+// singular for one, the 2-4 form otherwise (except the teens), the genitive
+// plural from five up.
+func TestESCWinCountLabel(t *testing.T) {
+	cases := map[int]string{
+		1:  "1 zwycięstwo",
+		2:  "2 zwycięstwa",
+		5:  "5 zwycięstw",
+		7:  "7 zwycięstw",
+		22: "22 zwycięstwa",
+		25: "25 zwycięstw",
+	}
+	for n, want := range cases {
+		if got := escWinCountLabel(n); got != want {
+			t.Errorf("escWinCountLabel(%d) = %q, want %q", n, got, want)
+		}
+	}
+}
+
+func TestESCVoteCountLabel(t *testing.T) {
+	cases := map[int]string{
+		1:     "1 głos",
+		2:     "2 głosy",
+		5:     "5 głosów",
+		7:     "7 głosów",
+		22:    "22 głosy",
+		25:    "25 głosów",
+		30:    "30 głosów",
+		1234:  "1 234 głosy",
+		1230:  "1 230 głosów",
+		30000: "30 000 głosów",
+	}
+	for n, want := range cases {
+		if got := escVoteCountLabel(n); got != want {
+			t.Errorf("escVoteCountLabel(%d) = %q, want %q", n, got, want)
+		}
 	}
 }
 

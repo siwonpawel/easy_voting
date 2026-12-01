@@ -245,6 +245,21 @@ type ESCStore interface {
 	// ESCCountryGiven is the mirror of ESCCountryReceived: per country the
 	// given one voted for, its average points there, best average first.
 	ESCCountryGiven(ctx context.Context, countryCode string) ([]ESCVoteAverage, error)
+	// ESCWinnerCountries returns every country that ever won the contest
+	// with its number of wins, most wins first (the code breaks ties).
+	// Shared first places all count: the four 1969 winners each have one.
+	ESCWinnerCountries(ctx context.Context) ([]ESCWinner, error)
+	// ESCVoterFavourites returns, per country that ever received a vote, the
+	// average points of the votes cast for it across the whole history
+	// (finals and semi-finals together), best average first. Unfiltered: the
+	// dashboard applies its own minimum-vote threshold.
+	ESCVoterFavourites(ctx context.Context) ([]ESCVoteAverage, error)
+}
+
+// ESCWinner is one row of the all-time win table of the ESC dashboard.
+type ESCWinner struct {
+	CountryCode string
+	Wins        int
 }
 
 // ESCCountryVote is one country's vote for another country in one round.
