@@ -234,6 +234,17 @@ type ESCStore interface {
 	// given edition, all rounds at once, in query order (round, then points
 	// desc, then voter). The year page's vote pie groups them by round.
 	ESCCountryVotes(ctx context.Context, year int, countryCode string) ([]ESCCountryVote, error)
+	// ESCCountryEntries returns one country's whole contest history, oldest
+	// edition first. A code without entries yields an empty slice, not an
+	// error: the /esc/country page still exists for it (see ESCCountries).
+	ESCCountryEntries(ctx context.Context, countryCode string) ([]ESCEntry, error)
+	// ESCCountryReceived returns, per voting country, the average points it
+	// gave the given country across all rounds, best average first. Empty for
+	// a country nobody ever voted for.
+	ESCCountryReceived(ctx context.Context, countryCode string) ([]ESCVoteAverage, error)
+	// ESCCountryGiven is the mirror of ESCCountryReceived: per country the
+	// given one voted for, its average points there, best average first.
+	ESCCountryGiven(ctx context.Context, countryCode string) ([]ESCVoteAverage, error)
 }
 
 // ESCCountryVote is one country's vote for another country in one round.
@@ -256,4 +267,12 @@ type ESCCountryAverage struct {
 	CountryCode string
 	AvgPoints   int
 	Finals      int
+}
+
+// ESCVoteAverage is one country's average points towards (or from) another
+// country over the whole history, all rounds together.
+type ESCVoteAverage struct {
+	CountryCode string  // the other country of the pair
+	AvgPoints   float64 // mean of total_points over VoteCount votes
+	VoteCount   int
 }

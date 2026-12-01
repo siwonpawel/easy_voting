@@ -331,7 +331,8 @@ type escIndexRow struct {
 }
 
 type escIndexData struct {
-	Years []escIndexRow
+	Years     []escIndexRow
+	Countries []escCountryOption // every country, for the statistics links
 }
 
 // escIndexTemplate lists every edition, newest first.
@@ -346,6 +347,9 @@ var escIndexTemplate = template.Must(template.New("escIndex").Parse(`<!DOCTYPE h
   ul.editions li { padding: .3rem 0; border-bottom: 1px solid #26263a; }
   ul.editions li:last-child { border-bottom: none; }
   .year { font-weight: 600; color: #ffd76e; }
+  /* Country statistics: one compact, wrapped list of links. */
+  ul.countries { list-style: none; padding: 0; margin: 0; display: flex;
+                 flex-wrap: wrap; gap: .3rem .9rem; }
 </style>
 </head>
 <body>
@@ -361,6 +365,15 @@ var escIndexTemplate = template.Must(template.New("escIndex").Parse(`<!DOCTYPE h
     {{end}}
   </ul>
 </section>
+{{if .Countries}}
+<section>
+  <h3>Statystyki według kraju</h3>
+  <p class="hint">Wybór kraju pokazuje jego miejsca i punkty w finale oraz średnie punkty wymieniane z innymi krajami.</p>
+  <ul class="countries">
+    {{range .Countries}}<li><a href="/esc/country/{{.Code}}">{{.Label}}</a></li>{{end}}
+  </ul>
+</section>
+{{end}}
 <p><a href="/create">Utwórz głosowanie</a></p>
 </body>
 </html>
@@ -369,6 +382,7 @@ var escIndexTemplate = template.Must(template.New("escIndex").Parse(`<!DOCTYPE h
 // escYearEntry is one row of an edition's tables.
 type escYearEntry struct {
 	Place      string
+	Code       string // dataset country code, for the /esc/country links
 	Country    string
 	Performer  string
 	Song       string
@@ -430,6 +444,10 @@ var escYearTemplate = template.Must(template.New("escYear").Parse(`<!DOCTYPE htm
     .esc-tablewrap { display: none; }
     .esc-cards { display: grid; }
   }
+  /* Country cells link to that country's statistics page: same text colour
+     as the rest of the table, so the link does not fight the design. */
+  .esc-country-link { color: inherit; text-decoration: none; }
+  .esc-country-link:hover { color: #ffd76e; text-decoration: underline; }
   /* Edition pager: previous / all editions / next, always three slots. */
   .esc-nav { display: grid; grid-template-columns: 1fr auto 1fr; gap: .5rem; margin: .6rem 0 .2rem; }
   .esc-nav a { background: #37375a; color: #e8e8ef; border: 1px solid #4c4c7a;
@@ -479,7 +497,7 @@ var escYearTemplate = template.Must(template.New("escYear").Parse(`<!DOCTYPE htm
       {{range .Final}}
       <tr{{if .IsWinner}} class="top3"{{end}}>
         <td class="num">{{.Place}}</td>
-        <td>{{.Country}}</td>
+        <td><a class="esc-country-link" href="/esc/country/{{.Code}}">{{.Country}}</a></td>
         <td>{{.Performer}}</td>
         <td>{{.Song}}</td>
         <td class="num pts">{{.Points}}</td>
@@ -495,7 +513,7 @@ var escYearTemplate = template.Must(template.New("escYear").Parse(`<!DOCTYPE htm
     {{range .Final}}
     <li class="ecard{{if .IsWinner}} top{{end}}">
       <span class="ecard-place">{{.Place}}</span>
-      <span class="ecard-country">{{.Country}}</span>{{if .HasYouTube}}<a class="ecard-yt" href="{{.YouTubeURL}}">YouTube</a>{{end}}
+      <span class="ecard-country"><a class="esc-country-link" href="/esc/country/{{.Code}}">{{.Country}}</a></span>{{if .HasYouTube}}<a class="ecard-yt" href="{{.YouTubeURL}}">YouTube</a>{{end}}
       <span class="ecard-song">{{.Performer}} – {{.Song}}</span>
       {{if ne .Points "—"}}<span class="ecard-pts"><span class="pts">{{.Points}} pkt</span>{{if ne .Tele "—"}} · tele {{.Tele}}{{end}}{{if ne .Jury "—"}} · jury {{.Jury}}{{end}}</span>{{end}}
     </li>
@@ -889,7 +907,7 @@ var escYearTemplate = template.Must(template.New("escYear").Parse(`<!DOCTYPE htm
       {{range .Rows}}
       <tr>
         <td class="num">{{.Place}}</td>
-        <td>{{.Country}}</td>
+        <td><a class="esc-country-link" href="/esc/country/{{.Code}}">{{.Country}}</a></td>
         <td>{{.Performer}}</td>
         <td>{{.Song}}</td>
         <td class="num pts">{{.SFPoints}}</td>
@@ -903,7 +921,7 @@ var escYearTemplate = template.Must(template.New("escYear").Parse(`<!DOCTYPE htm
     {{range .Rows}}
     <li class="ecard">
       <span class="ecard-place">{{.Place}}</span>
-      <span class="ecard-country">{{.Country}}</span>{{if .HasYouTube}}<a class="ecard-yt" href="{{.YouTubeURL}}">YouTube</a>{{end}}
+      <span class="ecard-country"><a class="esc-country-link" href="/esc/country/{{.Code}}">{{.Country}}</a></span>{{if .HasYouTube}}<a class="ecard-yt" href="{{.YouTubeURL}}">YouTube</a>{{end}}
       <span class="ecard-song">{{.Performer}} – {{.Song}}</span>
       {{if ne .SFPoints "—"}}<span class="ecard-pts"><span class="pts">{{.SFPoints}} pkt</span></span>{{end}}
     </li>
@@ -923,7 +941,7 @@ var escYearTemplate = template.Must(template.New("escYear").Parse(`<!DOCTYPE htm
     <tbody>
       {{range .Songs}}
       <tr>
-        <td>{{.Country}}</td>
+        <td><a class="esc-country-link" href="/esc/country/{{.Code}}">{{.Country}}</a></td>
         <td>{{.Performer}}</td>
         <td>{{.Song}}</td>
         <td class="nowrap">{{if .HasYouTube}}<a href="{{.YouTubeURL}}">YouTube</a>{{else}}—{{end}}</td>
@@ -938,6 +956,414 @@ var escYearTemplate = template.Must(template.New("escYear").Parse(`<!DOCTYPE htm
 </body>
 </html>
 `))
+
+// --- country statistics page -------------------------------------------------
+
+// escCountryYearChartH is the pixel height of each of the two per-year charts
+// (the edition axis is the same in both).
+const escCountryYearChartH = 320
+
+// escCountryVoteTop is how many countries the average-vote charts draw before
+// merging the tail into one "Pozostałe (n)" bar.
+const escCountryVoteTop = 15
+
+// escCountryStat is one cell of the country page's summary row.
+type escCountryStat struct {
+	Label string
+	Value string
+}
+
+// escCountryOption is one entry of the country page's jump select and one link
+// of the /esc index's country list.
+type escCountryOption struct {
+	Code  string
+	Label string
+}
+
+type escCountryData struct {
+	Code         string // dataset code, to preselect it in the jump form
+	Name         string // Polish country name
+	Stats        []escCountryStat
+	Countries    []escCountryOption
+	YearJSON     template.JS // both per-year charts: every edition on the x axis
+	VoteReceived template.JS // average points this country received per country
+	VoteGiven    template.JS // average points it gave per country
+	PointsH      int         // pixel heights of the four canvases
+	PlacesH      int
+	ReceivedH    int
+	GivenH       int
+	HasCharts    bool
+}
+
+// escCountryTemplate renders one country's statistics: a summary row, the two
+// per-year charts (points and places, over every edition) and the two average
+// vote charts.
+var escCountryTemplate = template.Must(template.New("escCountry").Parse(`<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Eurowizja — {{.Name}} — Easy Voting</title>
+<style>` + panelStyle + `
+  a { color: #9fb3ff; text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  /* Country jump: a plain GET form, so it works without JavaScript; the
+     onchange only saves the extra click. */
+  .esc-jump { display: flex; flex-wrap: wrap; gap: .6rem; align-items: end; margin: .6rem 0 1rem; }
+  .esc-jump label { display: grid; gap: .2rem; font-size: .85rem; }
+  ul.esc-stats { list-style: none; padding: 0; margin: .4rem 0 0;
+                 display: grid; grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr)); gap: .5rem; }
+  ul.esc-stats li { background: #232335; border: 1px solid #2c2c44; border-radius: .4rem; padding: .5rem .7rem; }
+  .esc-stat-label { display: block; color: #a6a6c3; font-size: .8rem; }
+  .esc-stat-value { font-weight: 700; color: #ffd76e; font-size: 1.15rem; }
+</style>
+</head>
+<body>
+<header class="esc-site-header">
+  <a class="esc-home" href="/">← Easy Voting</a>
+</header>
+<h1>{{.Name}}</h1>
+<p class="count"><a href="/esc">← wszystkie edycje</a></p>
+<form class="esc-jump" method="get" action="/esc/country">
+  <label>Kraj
+    <select name="country" onchange="this.form.submit()">{{range .Countries}}<option value="{{.Code}}"{{if eq .Code $.Code}} selected{{end}}>{{.Label}}</option>{{end}}</select>
+  </label>
+  <button type="submit">Pokaż</button>
+</form>
+
+<section>
+  <h3>Statystyki</h3>
+  {{if .Stats}}
+  <ul class="esc-stats">
+    {{range .Stats}}<li><span class="esc-stat-label">{{.Label}}</span><span class="esc-stat-value">{{.Value}}</span></li>{{end}}
+  </ul>
+  {{else}}
+  <p class="hint">Ten kraj nie ma żadnego wpisu w bazie Eurowizji — nie brał udziału w żadnej edycji.</p>
+  {{end}}
+</section>
+
+{{if .YearJSON}}
+<section>
+  <h3>Punkty w finale według roku</h3>
+  <p class="hint">Punkty zdobyte w finale w każdym roku — oś pokrywa wszystkie edycje, także te bez udziału. Lata bez finału (brak udziału, brak awansu, odwołane 2020) zostają puste. Wymaga JavaScriptu.</p>
+  <div class="esc-chart" style="height: {{.PointsH}}px"><canvas id="esc-country-points" role="img" aria-label="Punkty w finale według roku — {{.Name}}"></canvas></div>
+</section>
+<section>
+  <h3>Miejsce w finale według roku</h3>
+  <p class="hint">Miejsce zdobyte w finale w każdym roku; oś jest odwrócona, więc pierwsze miejsce jest na górze. Wymaga JavaScriptu.</p>
+  <div class="esc-chart" style="height: {{.PlacesH}}px"><canvas id="esc-country-places" role="img" aria-label="Miejsce w finale według roku — {{.Name}}"></canvas></div>
+</section>
+{{end}}
+
+<section>
+  <h3>Średnia punktów otrzymanych od krajów (cała historia)</h3>
+  {{if .VoteReceived}}
+  <p class="hint">Średnia punktów, jakie ten kraj dostawał od każdego z pozostałych — ze wszystkich głosów, finałowych i półfinałowych razem. Najlepsza piętnastka, resztę zbiera jeden słupek „Pozostałe”. Wymaga JavaScriptu.</p>
+  <div class="esc-chart" style="height: {{.ReceivedH}}px"><canvas id="esc-country-received" role="img" aria-label="Średnia punktów otrzymanych od krajów — {{.Name}}"></canvas></div>
+  {{else}}
+  <p class="hint">Brak głosów oddanych na ten kraj w bazie.</p>
+  {{end}}
+</section>
+
+<section>
+  <h3>Średnia punktów przyznanych krajom (cała historia)</h3>
+  {{if .VoteGiven}}
+  <p class="hint">Średnia punktów, jakie ten kraj przyznawał każdemu z pozostałych — ze wszystkich głosów, finałowych i półfinałowych razem. Najlepsza piętnastka, resztę zbiera jeden słupek „Pozostałe”. Wymaga JavaScriptu.</p>
+  <div class="esc-chart" style="height: {{.GivenH}}px"><canvas id="esc-country-given" role="img" aria-label="Średnia punktów przyznanych krajom — {{.Name}}"></canvas></div>
+  {{else}}
+  <p class="hint">Ten kraj nie oddał jeszcze żadnego głosu w bazie.</p>
+  {{end}}
+</section>
+
+{{if .HasCharts}}
+<script src="/js/vendor/chart.umd.js"></script>
+<script>
+(function () {
+  if (typeof Chart === "undefined") return;
+  var GRID = "#2c2c44", TICKS = "#a6a6c3", LEGEND = "#c3c3dd";
+  var GOLD = "#ffd76e", BAR = "rgba(90,90,140,.85)";
+  {{if .VoteReceived}}
+  var received = {{.VoteReceived}};
+  {{end}}
+  {{if .VoteGiven}}
+  var given = {{.VoteGiven}};
+  {{end}}
+  {{if .YearJSON}}
+  var years = {{.YearJSON}};
+  /* Tooltip line of one edition: "wykonawca – tytuł · 3. miejsce", or null
+     for an edition the country was not in the final of. */
+  var yearTip = function (ctx) { return years.notes[ctx.dataIndex]; };
+  var c1 = document.getElementById("esc-country-points");
+  if (c1) {
+    new Chart(c1, {
+      type: "bar",
+      data: { labels: years.labels, datasets: [
+        { label: "Punkty w finale", data: years.points, backgroundColor: BAR, borderRadius: 3 }
+      ] },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        scales: {
+          x: { grid: { display: false }, ticks: { color: TICKS, maxRotation: 90, minRotation: 0 } },
+          y: { grid: { color: GRID }, ticks: { color: TICKS }, beginAtZero: true,
+               title: { display: true, text: "Punkty", color: TICKS } }
+        },
+        plugins: { legend: { display: false },
+                   tooltip: { callbacks: { label: yearTip } } }
+      }
+    });
+  }
+  var c2 = document.getElementById("esc-country-places");
+  if (c2) {
+    new Chart(c2, {
+      type: "line",
+      data: { labels: years.labels, datasets: [
+        { label: "Miejsce w finale", data: years.places, borderColor: GOLD,
+          backgroundColor: GOLD, spanGaps: false, pointRadius: 3, pointHoverRadius: 5 }
+      ] },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        scales: {
+          x: { grid: { display: false }, ticks: { color: TICKS, maxRotation: 90, minRotation: 0 } },
+          /* The place axis runs downwards: place 1 sits on top. */
+          y: { reverse: true, min: 1, grid: { color: GRID },
+               ticks: { color: TICKS, precision: 0 },
+               title: { display: true, text: "Miejsce", color: TICKS } }
+        },
+        plugins: { legend: { display: false },
+                   tooltip: { callbacks: { label: yearTip } } }
+      }
+    });
+  }
+  {{end}}
+  /* The two average-vote charts: one horizontal bar per country, best average
+     first, so the label order of the JSON is the y axis from top to bottom. */
+  var avgChart = function (canvas, json, colour, caption) {
+    if (!canvas || !json) return;
+    new Chart(canvas, {
+      type: "bar",
+      data: { labels: json.labels, datasets: [
+        { label: caption, data: json.averages, backgroundColor: colour, borderRadius: 3 }
+      ] },
+      options: {
+        indexAxis: "y",
+        responsive: true,
+        maintainAspectRatio: false,
+        scales: {
+          x: { grid: { color: GRID }, ticks: { color: TICKS }, beginAtZero: true,
+               title: { display: true, text: "Średnia punktów", color: TICKS } },
+          y: { grid: { display: false }, ticks: { color: LEGEND, autoSkip: false } }
+        },
+        plugins: { legend: { display: false },
+                   tooltip: { callbacks: { label: function (ctx) {
+                     return ctx.label + ": " + ctx.parsed.x.toFixed(1) + " pkt (" +
+                       json.votes[ctx.dataIndex] + " głosów)";
+                   } } } }
+      }
+    });
+  };
+  avgChart(document.getElementById("esc-country-received"),
+           typeof received === "undefined" ? null : received, BAR, "Średnia punktów otrzymanych");
+  avgChart(document.getElementById("esc-country-given"),
+           typeof given === "undefined" ? null : given, GOLD, "Średnia punktów przyznanych");
+})();
+</script>
+{{end}}
+
+<p><a href="/esc">← wszystkie edycje</a> · <a href="/create">Utwórz głosowanie</a></p>
+</body>
+</html>
+`))
+
+// escCountryChartData is the payload of the two per-year charts: every edition
+// of the dataset on the x axis, so the years the country missed stay visible as
+// gaps. Points/Places are null for those years and Notes carry the tooltip.
+type escCountryChartData struct {
+	Labels []string  `json:"labels"`
+	Points []*int    `json:"points"`
+	Places []*int    `json:"places"`
+	Notes  []*string `json:"notes"`
+}
+
+// escCountryVoteChartData is the payload of one average-vote chart.
+type escCountryVoteChartData struct {
+	Labels   []string  `json:"labels"`
+	Averages []float64 `json:"averages"`
+	Votes    []int     `json:"votes"`
+}
+
+// escCountryYearCharts marshals the two per-year charts of one country over the
+// full edition list (ascending, including editions it did not take part in).
+// Empty when the country has no entries at all.
+func escCountryYearCharts(entries []store.ESCEntry, years []store.ESCContestYear) template.JS {
+	if len(entries) == 0 || len(years) == 0 {
+		return ""
+	}
+	byYear := make(map[int]store.ESCEntry, len(entries))
+	for _, e := range entries {
+		// One point per edition: 1956 entered two songs per country, and any
+		// finalist outranks the entry that stayed in the semi-final.
+		if prev, ok := byYear[e.Year]; !ok || (prev.PlaceFinal == nil && e.PlaceFinal != nil) {
+			byYear[e.Year] = e
+		}
+	}
+	// The store returns editions newest first; the axis runs oldest first.
+	asc := append([]store.ESCContestYear(nil), years...)
+	sort.Slice(asc, func(i, j int) bool { return asc[i].Year < asc[j].Year })
+	cd := escCountryChartData{
+		Labels: make([]string, 0, len(asc)),
+		Points: make([]*int, 0, len(asc)),
+		Places: make([]*int, 0, len(asc)),
+		Notes:  make([]*string, 0, len(asc)),
+	}
+	for _, y := range asc {
+		cd.Labels = append(cd.Labels, strconv.Itoa(y.Year))
+		e, ok := byYear[y.Year]
+		if !ok {
+			cd.Points = append(cd.Points, nil)
+			cd.Places = append(cd.Places, nil)
+			cd.Notes = append(cd.Notes, nil)
+			continue
+		}
+		cd.Points = append(cd.Points, e.PointsFinal)
+		cd.Places = append(cd.Places, e.PlaceFinal)
+		cd.Notes = append(cd.Notes, escCountryYearNote(e))
+	}
+	raw, err := json.Marshal(cd)
+	if err != nil {
+		return ""
+	}
+	return template.JS(raw)
+}
+
+// escCountryYearNote renders one edition's tooltip line: the performer and song
+// plus the final place, or that the entry did not reach the final. nil when the
+// dataset knows neither.
+func escCountryYearNote(e store.ESCEntry) *string {
+	note := e.Performer
+	switch {
+	case note != "" && e.Song != "":
+		note += " – " + e.Song
+	case note == "":
+		note = e.Song
+	}
+	switch {
+	case e.PlaceFinal != nil:
+		note += " · " + strconv.Itoa(*e.PlaceFinal) + ". miejsce"
+	case e.SFNum != nil:
+		note += " · brak finału"
+	}
+	if note == "" {
+		return nil
+	}
+	return &note
+}
+
+// escCountryVoteChart marshals one average-vote chart: the escCountryVoteTop
+// best averages as bars of their own and everything below them merged into one
+// "Pozostałe (n)" bar, whose average is weighted by votes so a country that
+// voted twice cannot weigh as much as one that voted fifty times. The second
+// result is the pixel height of the canvas.
+func escCountryVoteChart(avgs []store.ESCVoteAverage, names map[string]string) (template.JS, int) {
+	if len(avgs) == 0 {
+		return "", 0
+	}
+	cd := escCountryVoteChartData{Labels: []string{}, Averages: []float64{}, Votes: []int{}}
+	top := avgs
+	if len(avgs) > escCountryVoteTop {
+		top = avgs[:escCountryVoteTop]
+	}
+	for _, a := range top {
+		cd.Labels = append(cd.Labels, escCountryLabel(names, a.CountryCode))
+		cd.Averages = append(cd.Averages, a.AvgPoints)
+		cd.Votes = append(cd.Votes, a.VoteCount)
+	}
+	if rest := avgs[len(top):]; len(rest) > 0 {
+		sum, votes := 0.0, 0
+		for _, a := range rest {
+			sum += a.AvgPoints * float64(a.VoteCount)
+			votes += a.VoteCount
+		}
+		avg := 0.0
+		if votes > 0 {
+			avg = sum / float64(votes)
+		}
+		cd.Labels = append(cd.Labels, "Pozostałe ("+strconv.Itoa(len(rest))+")")
+		cd.Averages = append(cd.Averages, avg)
+		cd.Votes = append(cd.Votes, votes)
+	}
+	raw, err := json.Marshal(cd)
+	if err != nil {
+		return "", 0
+	}
+	// ~24px per bar row plus the axis labels and the title.
+	return template.JS(raw), len(cd.Labels)*24 + 70
+}
+
+// escCountryLabel renders a country code with its Polish name, falling back to
+// the code itself for a country the name list does not know.
+func escCountryLabel(names map[string]string, code string) string {
+	if name := names[code]; name != "" {
+		return name
+	}
+	return strings.ToUpper(code)
+}
+
+// escCountryStats builds the summary row: participations, finals reached, wins,
+// best and average final place, and the final points total with its average per
+// final. Empty when the country has no entries at all (e.g. 'wld').
+func escCountryStats(entries []store.ESCEntry) []escCountryStat {
+	if len(entries) == 0 {
+		return nil
+	}
+	years := make(map[int]bool, len(entries))
+	finals, wins, points, best := 0, 0, 0, 0
+	placeSum := 0
+	for _, e := range entries {
+		years[e.Year] = true
+		if e.PlaceFinal != nil {
+			finals++
+			placeSum += *e.PlaceFinal
+			if *e.PlaceFinal == 1 {
+				wins++
+			}
+			if best == 0 || *e.PlaceFinal < best {
+				best = *e.PlaceFinal
+			}
+		}
+		if e.PointsFinal != nil {
+			points += *e.PointsFinal
+		}
+	}
+	stats := []escCountryStat{
+		{Label: "Udziały", Value: strconv.Itoa(len(years))},
+		{Label: "Finały", Value: strconv.Itoa(finals)},
+		{Label: "Zwycięstwa", Value: strconv.Itoa(wins)},
+	}
+	if best > 0 {
+		stats = append(stats, escCountryStat{Label: "Najlepsze miejsce w finale", Value: strconv.Itoa(best)})
+	}
+	if finals > 0 {
+		stats = append(stats, escCountryStat{
+			Label: "Średnie miejsce w finale",
+			Value: escDecimal(float64(placeSum) / float64(finals)),
+		})
+	}
+	stats = append(stats, escCountryStat{Label: "Punkty w finale (razem)", Value: strconv.Itoa(points)})
+	if finals > 0 {
+		stats = append(stats, escCountryStat{
+			Label: "Średnia punktów na finał",
+			Value: escDecimal(float64(points) / float64(finals)),
+		})
+	}
+	return stats
+}
+
+// escDecimal renders one decimal place with the Polish comma separator.
+func escDecimal(v float64) string {
+	return strings.Replace(strconv.FormatFloat(v, 'f', 1, 64), ".", ",", 1)
+}
 
 // --- browse handlers ---------------------------------------------------------
 
@@ -960,6 +1386,14 @@ func (s *Server) handleESCIndex(w http.ResponseWriter, r *http.Request) {
 			Host:  escHostLabel(y, hosts),
 			Songs: escSongCountLabel(y.EntryCount),
 		})
+	}
+	// The country statistics links: every country, Polish name order (the
+	// store's own order), 'wld' included — its page shows the votes it gave.
+	if countries, err := s.esc.ESCCountries(r.Context()); err == nil {
+		data.Countries = make([]escCountryOption, 0, len(countries))
+		for _, c := range countries {
+			data.Countries = append(data.Countries, escCountryOption{Code: c.Code, Label: escCountryListName(c)})
+		}
 	}
 	renderESCPage(w, escIndexTemplate, data)
 }
@@ -1017,6 +1451,94 @@ func (s *Server) handleESCYear(w http.ResponseWriter, r *http.Request) {
 		data.HasSplit, data.HasRunning = charts.Split, charts.Running
 	}
 	renderESCPage(w, escYearTemplate, data)
+}
+
+// handleESCCountry renders one country's statistics page: its summary row, the
+// two per-year charts over every edition and the average points it received
+// from and gave to each other country. A code the dataset does not know is a
+// 404; a known one without entries ('wld') still gets a page.
+func (s *Server) handleESCCountry(w http.ResponseWriter, r *http.Request) {
+	if s.esc == nil {
+		renderESCPage(w, escNoticeTemplate, nil)
+		return
+	}
+	code := r.PathValue("code")
+	countries, err := s.esc.ESCCountries(r.Context())
+	if err != nil {
+		http.Error(w, "failed to load esc countries", http.StatusInternalServerError)
+		return
+	}
+	options := make([]escCountryOption, 0, len(countries))
+	names := make(map[string]string, len(countries))
+	for _, c := range countries {
+		label := escCountryListName(c)
+		options = append(options, escCountryOption{Code: c.Code, Label: label})
+		names[c.Code] = label
+	}
+	name := names[code]
+	if name == "" {
+		http.NotFound(w, r)
+		return
+	}
+	entries, err := s.esc.ESCCountryEntries(r.Context(), code)
+	if err != nil {
+		http.Error(w, "failed to load esc country entries", http.StatusInternalServerError)
+		return
+	}
+	received, err := s.esc.ESCCountryReceived(r.Context(), code)
+	if err != nil {
+		http.Error(w, "failed to load esc country votes received", http.StatusInternalServerError)
+		return
+	}
+	given, err := s.esc.ESCCountryGiven(r.Context(), code)
+	if err != nil {
+		http.Error(w, "failed to load esc country votes given", http.StatusInternalServerError)
+		return
+	}
+	data := escCountryData{
+		Code:      code,
+		Name:      name,
+		Stats:     escCountryStats(entries),
+		Countries: options,
+		PointsH:   escCountryYearChartH,
+		PlacesH:   escCountryYearChartH,
+	}
+	// Without the edition list there is no full x axis to plot over: the year
+	// charts are dropped, the vote charts still draw.
+	if years, err := s.esc.ESCContestYears(r.Context()); err == nil {
+		data.YearJSON = escCountryYearCharts(entries, years)
+	}
+	data.VoteReceived, data.ReceivedH = escCountryVoteChart(received, names)
+	data.VoteGiven, data.GivenH = escCountryVoteChart(given, names)
+	data.HasCharts = data.YearJSON != "" || data.VoteReceived != "" || data.VoteGiven != ""
+	renderESCPage(w, escCountryTemplate, data)
+}
+
+// handleESCCountryJump answers GET /esc/country without a code: the jump form's
+// GET lands here and is redirected to the canonical page. An empty or unknown
+// code is a 404, the same answer the page itself gives.
+func (s *Server) handleESCCountryJump(w http.ResponseWriter, r *http.Request) {
+	if s.esc == nil {
+		renderESCPage(w, escNoticeTemplate, nil)
+		return
+	}
+	code := strings.TrimSpace(r.URL.Query().Get("country"))
+	if code == "" {
+		http.NotFound(w, r)
+		return
+	}
+	countries, err := s.esc.ESCCountries(r.Context())
+	if err != nil {
+		http.Error(w, "failed to load esc countries", http.StatusInternalServerError)
+		return
+	}
+	for _, c := range countries {
+		if c.Code == code {
+			http.Redirect(w, r, "/esc/country/"+code, http.StatusSeeOther)
+			return
+		}
+	}
+	http.NotFound(w, r)
 }
 
 // escCharts is what escYearCharts hands the template: the datasets as JSON
@@ -1120,16 +1642,21 @@ func (s *Server) escHostNames(r *http.Request) (map[string]string, error) {
 	}
 	names := make(map[string]string, len(countries))
 	for _, c := range countries {
-		name := c.NamePL
-		if name == "" {
-			name = c.NameEN
-		}
-		if name == "" {
-			name = strings.ToUpper(c.Code)
-		}
-		names[c.Code] = name
+		names[c.Code] = escCountryListName(c)
 	}
 	return names, nil
+}
+
+// escCountryListName renders a country of the name list: the Polish name, then
+// the English one, then the code.
+func escCountryListName(c store.ESCCountry) string {
+	if c.NamePL != "" {
+		return c.NamePL
+	}
+	if c.NameEN != "" {
+		return c.NameEN
+	}
+	return strings.ToUpper(c.Code)
 }
 
 // escHostLabel renders an edition's host as "Miasto, Kraj" ("Miasto" or
@@ -1165,6 +1692,7 @@ func groupESCEntries(entries []store.ESCEntry) ([]escYearEntry, []escYearSection
 	semis := map[int][]escYearEntry{}
 	for _, e := range entries {
 		base := escYearEntry{
+			Code:       e.CountryCode,
 			Country:    escCountryName(e),
 			Performer:  e.Performer,
 			Song:       e.Song,

@@ -262,3 +262,53 @@ FROM esc_votes v
 JOIN esc_countries c ON c.code = v.from_country
 WHERE v.year = $1 AND v.to_country = $2
 ORDER BY v.round, v.total_points DESC, v.from_country;
+
+-- name: ESCCountryEntries :many
+-- One country's whole contest history, oldest edition first (the country
+-- page plots it over every edition axis). Same column set and aliases as
+-- ESCYearEntries so the store maps both with one row mapper.
+SELECT
+  e.year,
+  e.country_code,
+  c.name_en,
+  c.name_pl,
+  e.performer,
+  e.song,
+  e.place_contest,
+  e.place_final,
+  e.points_final,
+  e.points_tele_final,
+  e.points_jury_final,
+  e.sf_num,
+  e.place_sf,
+  e.points_sf,
+  e.running_final,
+  e.youtube_url,
+  (e.youtube_url IS NOT NULL AND e.youtube_url <> '')::bool AS has_youtube
+FROM esc_entries e
+JOIN esc_countries c ON c.code = e.country_code
+WHERE e.country_code = $1
+ORDER BY e.year, e.sf_num ASC NULLS LAST, e.performer;
+
+-- name: ESCCountryReceivedAverages :many
+-- The country page's "average points received" chart: per voting country,
+-- the mean of every vote it ever gave this one, across all rounds (finals
+-- and semi-finals together), best average first.
+SELECT v.from_country,
+       AVG(v.total_points)::float8 AS avg_points,
+       COUNT(*)::int AS vote_count
+FROM esc_votes v
+WHERE v.to_country = $1
+GROUP BY v.from_country
+ORDER BY avg_points DESC, v.from_country;
+
+-- name: ESCCountryGivenAverages :many
+-- Mirror of ESCCountryReceivedAverages: per country this one voted for, the
+-- mean of every vote it gave there, all rounds together.
+SELECT v.to_country,
+       AVG(v.total_points)::float8 AS avg_points,
+       COUNT(*)::int AS vote_count
+FROM esc_votes v
+WHERE v.from_country = $1
+GROUP BY v.to_country
+ORDER BY avg_points DESC, v.to_country;

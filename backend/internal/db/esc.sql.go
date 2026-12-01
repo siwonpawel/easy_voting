@@ -31,6 +31,169 @@ func (q *Queries) DeleteESCYearVotes(ctx context.Context, year int32) error {
 	return err
 }
 
+const eSCCountryEntries = `-- name: ESCCountryEntries :many
+SELECT
+  e.year,
+  e.country_code,
+  c.name_en,
+  c.name_pl,
+  e.performer,
+  e.song,
+  e.place_contest,
+  e.place_final,
+  e.points_final,
+  e.points_tele_final,
+  e.points_jury_final,
+  e.sf_num,
+  e.place_sf,
+  e.points_sf,
+  e.running_final,
+  e.youtube_url,
+  (e.youtube_url IS NOT NULL AND e.youtube_url <> '')::bool AS has_youtube
+FROM esc_entries e
+JOIN esc_countries c ON c.code = e.country_code
+WHERE e.country_code = $1
+ORDER BY e.year, e.sf_num ASC NULLS LAST, e.performer
+`
+
+type ESCCountryEntriesRow struct {
+	Year            int32
+	CountryCode     string
+	NameEn          string
+	NamePl          string
+	Performer       string
+	Song            string
+	PlaceContest    *int32
+	PlaceFinal      *int32
+	PointsFinal     *int32
+	PointsTeleFinal *int32
+	PointsJuryFinal *int32
+	SfNum           *int32
+	PlaceSf         *int32
+	PointsSf        *int32
+	RunningFinal    *int32
+	YoutubeUrl      *string
+	HasYoutube      bool
+}
+
+// One country's whole contest history, oldest edition first (the country
+// page plots it over every edition axis). Same column set and aliases as
+// ESCYearEntries so the store maps both with one row mapper.
+func (q *Queries) ESCCountryEntries(ctx context.Context, countryCode string) ([]ESCCountryEntriesRow, error) {
+	rows, err := q.db.Query(ctx, eSCCountryEntries, countryCode)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ESCCountryEntriesRow
+	for rows.Next() {
+		var i ESCCountryEntriesRow
+		if err := rows.Scan(
+			&i.Year,
+			&i.CountryCode,
+			&i.NameEn,
+			&i.NamePl,
+			&i.Performer,
+			&i.Song,
+			&i.PlaceContest,
+			&i.PlaceFinal,
+			&i.PointsFinal,
+			&i.PointsTeleFinal,
+			&i.PointsJuryFinal,
+			&i.SfNum,
+			&i.PlaceSf,
+			&i.PointsSf,
+			&i.RunningFinal,
+			&i.YoutubeUrl,
+			&i.HasYoutube,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const eSCCountryGivenAverages = `-- name: ESCCountryGivenAverages :many
+SELECT v.to_country,
+       AVG(v.total_points)::float8 AS avg_points,
+       COUNT(*)::int AS vote_count
+FROM esc_votes v
+WHERE v.from_country = $1
+GROUP BY v.to_country
+ORDER BY avg_points DESC, v.to_country
+`
+
+type ESCCountryGivenAveragesRow struct {
+	ToCountry string
+	AvgPoints float64
+	VoteCount int32
+}
+
+// Mirror of ESCCountryReceivedAverages: per country this one voted for, the
+// mean of every vote it gave there, all rounds together.
+func (q *Queries) ESCCountryGivenAverages(ctx context.Context, fromCountry string) ([]ESCCountryGivenAveragesRow, error) {
+	rows, err := q.db.Query(ctx, eSCCountryGivenAverages, fromCountry)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ESCCountryGivenAveragesRow
+	for rows.Next() {
+		var i ESCCountryGivenAveragesRow
+		if err := rows.Scan(&i.ToCountry, &i.AvgPoints, &i.VoteCount); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const eSCCountryReceivedAverages = `-- name: ESCCountryReceivedAverages :many
+SELECT v.from_country,
+       AVG(v.total_points)::float8 AS avg_points,
+       COUNT(*)::int AS vote_count
+FROM esc_votes v
+WHERE v.to_country = $1
+GROUP BY v.from_country
+ORDER BY avg_points DESC, v.from_country
+`
+
+type ESCCountryReceivedAveragesRow struct {
+	FromCountry string
+	AvgPoints   float64
+	VoteCount   int32
+}
+
+// The country page's "average points received" chart: per voting country,
+// the mean of every vote it ever gave this one, across all rounds (finals
+// and semi-finals together), best average first.
+func (q *Queries) ESCCountryReceivedAverages(ctx context.Context, toCountry string) ([]ESCCountryReceivedAveragesRow, error) {
+	rows, err := q.db.Query(ctx, eSCCountryReceivedAverages, toCountry)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ESCCountryReceivedAveragesRow
+	for rows.Next() {
+		var i ESCCountryReceivedAveragesRow
+		if err := rows.Scan(&i.FromCountry, &i.AvgPoints, &i.VoteCount); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const eSCCountryRecentAverages = `-- name: ESCCountryRecentAverages :many
 SELECT country_code,
        ROUND(AVG(points_final))::int AS avg_points,

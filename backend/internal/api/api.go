@@ -97,6 +97,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/esc/votes", s.handleESCVotes)
 	mux.HandleFunc("GET /esc", s.handleESCIndex)
 	mux.HandleFunc("GET /esc/{year}", s.handleESCYear)
+	// Per-country statistics. "/esc/country" without a code is the jump form's
+	// target; it redirects to the canonical "/esc/country/{code}" page.
+	mux.HandleFunc("GET /esc/country", s.handleESCCountryJump)
+	mux.HandleFunc("GET /esc/country/{code}", s.handleESCCountry)
 	// Organizer side: public creation wizard and per-voting stats panels,
 	// registered alongside the API routes so they win over static files.
 	mux.HandleFunc("GET /create", s.handleCreatePage)

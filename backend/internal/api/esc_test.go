@@ -28,7 +28,11 @@ type escFake struct {
 	countries []store.ESCCountry
 	averages  []store.ESCCountryAverage
 	votes     map[string][]store.ESCCountryVote // "year:country" → votes in query order
-	err       error
+	// The country page's vote averages: "code" → the rows the real GROUP BY
+	// queries return for it.
+	received map[string][]store.ESCVoteAverage
+	given    map[string][]store.ESCVoteAverage
+	err      error
 	// fuzzyHits counts how often the stub fallback actually produced rows, so a
 	// test can tell the strict path from the fuzzy one.
 	fuzzyHits int
@@ -42,6 +46,10 @@ type escFake struct {
 	// last year and country the votes were asked for
 	voteYear    int
 	voteCountry string
+	// last country code the country page's three queries were asked for
+	countryEntries  string
+	countryReceived string
+	countryGiven    string
 }
 
 func intPtr(v int) *int { return &v }
@@ -56,6 +64,18 @@ func newESCFake() *escFake {
 			{CountryCode: "fi", AvgPoints: 150, Finals: 40},
 			{CountryCode: "pl", AvgPoints: 60, Finals: 17},
 		},
+		// The country page's vote averages. Poland's received votes: Sweden
+		// gives it 8.5 points per vote over four votes, Germany 2 over two.
+		// Poland's own votes go to Sweden only (10 points per vote, twice).
+		// 'wld' never received a point but does vote, so its page must render.
+		received: map[string][]store.ESCVoteAverage{
+			"pl":  {{CountryCode: "se", AvgPoints: 8.5, VoteCount: 4}, {CountryCode: "de", AvgPoints: 2, VoteCount: 2}},
+			"wld": {},
+		},
+		given: map[string][]store.ESCVoteAverage{
+			"pl":  {{CountryCode: "se", AvgPoints: 10, VoteCount: 2}},
+			"wld": {{CountryCode: "se", AvgPoints: 5, VoteCount: 3}},
+		},
 		// Sweden's 2023 votes: a full final (with published tele/jury for two
 		// voters) plus one semi-final-1 vote, in the query's order (round,
 		// then points desc).
@@ -69,6 +89,7 @@ func newESCFake() *escFake {
 		},
 		countries: []store.ESCCountry{
 			{Code: "ch", NameEN: "Switzerland", NamePL: "Szwajcaria"},
+			{Code: "de", NameEN: "Germany", NamePL: "Niemcy"},
 			{Code: "es", NameEN: "Spain", NamePL: "Hiszpania"},
 			{Code: "fi", NameEN: "Finland", NamePL: "Finlandia"},
 			{Code: "fr", NameEN: "France", NamePL: "Francja"},
@@ -77,10 +98,12 @@ func newESCFake() *escFake {
 			{Code: "nl", NameEN: "Netherlands", NamePL: "Holandia"},
 			{Code: "pl", NameEN: "Poland", NamePL: "Polska"},
 			{Code: "se", NameEN: "Sweden", NamePL: "Szwecja"},
+			{Code: "wld", NameEN: "Rest of the World", NamePL: "Reszta świata"},
 		},
 		years: []store.ESCContestYear{
 			{Year: 2023, HostCountry: "gb", HostCity: "Liverpool", EntryCount: 4},
 			{Year: 2022, HostCountry: "it", HostCity: "Turin", EntryCount: 1},
+			{Year: 2021, HostCountry: "nl", HostCity: "Rotterdam", EntryCount: 1},
 			{Year: 2020, HostCountry: "", HostCity: "", EntryCount: 2},
 			{Year: 1969, HostCountry: "es", HostCity: "Madrid", EntryCount: 4},
 			{Year: 1956, HostCountry: "ch", HostCity: "Lugano", EntryCount: 2},
@@ -109,6 +132,12 @@ func newESCFake() *escFake {
 			// so it must land in the plain line-up, not in a Półfinał table.
 			{Year: 2020, CountryCode: "nl", NameEN: "Netherlands", NamePL: "Holandia", Performer: "Jeangu Macrooy",
 				Song: "Grow", SFNum: intPtr(1), YouTubeURL: "https://youtube.com/watch?v=4F0t9B4mQ5I", HasYouTube: true},
+			// Poland's win: the country page needs one (the result is invented;
+			// the real 2021 winner was Italy). It also gives the year charts a
+			// populated edition between the 2020 blank and the 2023 final.
+			{Year: 2021, CountryCode: "pl", NameEN: "Poland", NamePL: "Polska", Performer: "Rafał",
+				Song: "The Ride", PlaceContest: intPtr(1), PlaceFinal: intPtr(1), PointsFinal: intPtr(300),
+				YouTubeURL: "https://youtube.com/watch?v=example2021", HasYouTube: true},
 			// The fuzzy-search fixture: "Alicja" matches strictly, and the typo
 			// "alcja" in TestESCSearchFuzzyFallback reaches it through the
 			// stub fallback only.
@@ -319,6 +348,45 @@ func (f *escFake) ESCCountryVotes(_ context.Context, year int, countryCode strin
 	}
 	f.voteYear, f.voteCountry = year, countryCode
 	return append([]store.ESCCountryVote(nil), f.votes[strconv.Itoa(year)+":"+countryCode]...), nil
+}
+
+// ESCCountryEntries mirrors the real query: one country's entries, oldest
+// edition first.
+func (f *escFake) ESCCountryEntries(_ context.Context, countryCode string) ([]store.ESCEntry, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return nil, f.err
+	}
+	f.countryEntries = countryCode
+	out := make([]store.ESCEntry, 0, len(f.entries))
+	for _, e := range f.entries {
+		if e.CountryCode == countryCode {
+			out = append(out, e)
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Year < out[j].Year })
+	return out, nil
+}
+
+func (f *escFake) ESCCountryReceived(_ context.Context, countryCode string) ([]store.ESCVoteAverage, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return nil, f.err
+	}
+	f.countryReceived = countryCode
+	return append([]store.ESCVoteAverage(nil), f.received[countryCode]...), nil
+}
+
+func (f *escFake) ESCCountryGiven(_ context.Context, countryCode string) ([]store.ESCVoteAverage, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return nil, f.err
+	}
+	f.countryGiven = countryCode
+	return append([]store.ESCVoteAverage(nil), f.given[countryCode]...), nil
 }
 
 // --- search endpoint ---------------------------------------------------------
@@ -1226,6 +1294,226 @@ func TestESCYearPageNotFound(t *testing.T) {
 		if status, _, _ := get(t, ts, url); status != http.StatusNotFound {
 			t.Errorf("%s: status = %d, want 404", url, status)
 		}
+	}
+}
+
+// --- country statistics page -------------------------------------------------
+
+// The country page: the jump form, the summary row, the four canvases and the
+// datasets behind them (the full edition axis with nulls where Poland missed).
+func TestESCCountryPage(t *testing.T) {
+	fake := newESCFake()
+	ts, _ := newTestServer(Config{ESCStore: fake})
+	defer ts.Close()
+
+	status, body, hdr := get(t, ts, "/esc/country/pl")
+	if status != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", status, body)
+	}
+	if ct := hdr.Get("Content-Type"); !strings.HasPrefix(ct, "text/html") {
+		t.Errorf("content type = %q", ct)
+	}
+	for _, want := range []string{
+		"<h1>Polska</h1>",
+		"← wszystkie edycje",
+		`<form class="esc-jump" method="get" action="/esc/country">`,
+		`<select name="country" onchange="this.form.submit()">`,
+		`<option value="pl" selected>Polska</option>`,
+		`<option value="de">Niemcy</option>`,
+		`<button type="submit">Pokaż</button>`,
+		// The summary row: Poland's 2020 semi-final, 2021 win and 2023 final.
+		`<span class="esc-stat-label">Udziały</span><span class="esc-stat-value">3</span>`,
+		`<span class="esc-stat-label">Finały</span><span class="esc-stat-value">2</span>`,
+		`<span class="esc-stat-label">Zwycięstwa</span><span class="esc-stat-value">1</span>`,
+		`<span class="esc-stat-label">Najlepsze miejsce w finale</span><span class="esc-stat-value">1</span>`,
+		`<span class="esc-stat-label">Średnie miejsce w finale</span><span class="esc-stat-value">10,0</span>`,
+		`<span class="esc-stat-label">Punkty w finale (razem)</span><span class="esc-stat-value">393</span>`,
+		`<span class="esc-stat-label">Średnia punktów na finał</span><span class="esc-stat-value">196,5</span>`,
+		// Four canvases with aria-labels and fixed heights.
+		`id="esc-country-points"`, `id="esc-country-places"`,
+		`id="esc-country-received"`, `id="esc-country-given"`,
+		`role="img" aria-label="Punkty w finale według roku — Polska"`,
+		`role="img" aria-label="Miejsce w finale według roku — Polska"`,
+		`role="img" aria-label="Średnia punktów otrzymanych od krajów — Polska"`,
+		`style="height: 320px"`,
+		"Punkty w finale według roku", "Miejsce w finale według roku",
+		"Średnia punktów otrzymanych od krajów (cała historia)",
+		"Średnia punktów przyznanych krajom (cała historia)",
+		`src="/js/vendor/chart.umd.js"`,
+		// The per-year charts run over every edition, null where Poland was
+		// not in the final (1956, 1969, the cancelled 2020, 2022).
+		`"labels":["1956","1969","2020","2021","2022","2023"]`,
+		`"points":[null,null,null,300,null,93]`,
+		`"places":[null,null,null,1,null,19]`,
+		// Tooltips name the entry and its place.
+		`"Rafał – The Ride · 1. miejsce"`,
+		`"Blanka – Solo · 19. miejsce"`,
+		// The average-vote charts, Polish labels first.
+		`"labels":["Szwecja","Niemcy"],"averages":[8.5,2],"votes":[4,2]`,
+		`"labels":["Szwecja"],"averages":[10],"votes":[2]`,
+		// The reverse place axis.
+		`reverse: true, min: 1`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("country page missing %q", want)
+		}
+	}
+	// The 2020 line-up had no final: its note says so instead of a place.
+	if !strings.Contains(body, `"Alicja Szemplińska – Empires · brak finału"`) {
+		t.Errorf("2020 note missing: %s", body)
+	}
+	// The code reaches the store unchanged for all three queries.
+	if fake.countryEntries != "pl" || fake.countryReceived != "pl" || fake.countryGiven != "pl" {
+		t.Errorf("store asked for %q/%q/%q, want pl/pl/pl",
+			fake.countryEntries, fake.countryReceived, fake.countryGiven)
+	}
+	// The jump form's plain GET redirects to the canonical page.
+	status, _, hdr = get(t, ts, "/esc/country?country=pl")
+	if status != http.StatusSeeOther {
+		t.Errorf("jump status = %d, want 303", status)
+	}
+	if loc := hdr.Get("Location"); loc != "/esc/country/pl" {
+		t.Errorf("jump location = %q, want /esc/country/pl", loc)
+	}
+	// An unknown or missing code is a 404, on both URLs.
+	for _, url := range []string{"/esc/country/xx", "/esc/country/", "/esc/country", "/esc/country?country=xx"} {
+		if status, _, _ := get(t, ts, url); status != http.StatusNotFound {
+			t.Errorf("%s: status = %d, want 404", url, status)
+		}
+	}
+}
+
+// A country that never competed ('wld') still gets a valid page: no summary
+// row, no received votes, but the votes it gave are charted.
+func TestESCCountryPageWithoutEntries(t *testing.T) {
+	ts, _ := newTestServer(Config{ESCStore: newESCFake()})
+	defer ts.Close()
+
+	status, body, _ := get(t, ts, "/esc/country/wld")
+	if status != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", status, body)
+	}
+	for _, want := range []string{
+		"<h1>Reszta świata</h1>",
+		"nie brał udziału w żadnej edycji",
+		"Brak głosów oddanych na ten kraj w bazie.",
+		`id="esc-country-given"`,
+		`"labels":["Szwecja"],"averages":[5],"votes":[3]`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("wld page missing %q", want)
+		}
+	}
+	// No entries: no summary values and no per-year canvases at all.
+	for _, unwanted := range []string{
+		`class="esc-stat-value"`, `id="esc-country-points"`,
+		`id="esc-country-places"`, `id="esc-country-received"`,
+	} {
+		if strings.Contains(body, unwanted) {
+			t.Errorf("wld page must not show %q", unwanted)
+		}
+	}
+}
+
+// Without an ESC store the country page falls back to the shared notice page,
+// like every other browse page.
+func TestESCCountryPageNilStore(t *testing.T) {
+	ts, _ := newTestServer(Config{})
+	defer ts.Close()
+
+	for _, url := range []string{"/esc/country/pl", "/esc/country?country=pl"} {
+		status, body, _ := get(t, ts, url)
+		if status != http.StatusOK {
+			t.Errorf("%s: status = %d", url, status)
+		}
+		if !strings.Contains(body, "Dane Eurowizji niedostępne.") {
+			t.Errorf("%s: no notice page: %s", url, body)
+		}
+	}
+}
+
+// The navigation to the new page: the /esc index lists every country, and the
+// year page's country cells (tables, phone cards) link to it.
+func TestESCCountryLinks(t *testing.T) {
+	ts, _ := newTestServer(Config{ESCStore: newESCFake()})
+	defer ts.Close()
+
+	status, index, _ := get(t, ts, "/esc")
+	if status != http.StatusOK {
+		t.Fatalf("index status = %d", status)
+	}
+	for _, want := range []string{
+		"Statystyki według kraju",
+		`href="/esc/country/pl">Polska</a>`,
+		`href="/esc/country/se">Szwecja</a>`,
+		`href="/esc/country/wld">Reszta świata</a>`,
+	} {
+		if !strings.Contains(index, want) {
+			t.Errorf("index missing %q", want)
+		}
+	}
+	// The year page links from the final table, the semi-final table and the
+	// phone cards.
+	status, year, _ := get(t, ts, "/esc/2023")
+	if status != http.StatusOK {
+		t.Fatalf("year status = %d", status)
+	}
+	for _, want := range []string{
+		`<td><a class="esc-country-link" href="/esc/country/pl">Polska</a></td>`,
+		`<span class="ecard-country"><a class="esc-country-link" href="/esc/country/nl">Holandia</a></span>`,
+	} {
+		if !strings.Contains(year, want) {
+			t.Errorf("year page missing %q", want)
+		}
+	}
+	// A finalist appears in the final table and in its semi-final table, and
+	// both rows link to the same page.
+	if got := strings.Count(year, `href="/esc/country/se"`); got < 2 {
+		t.Errorf("Sweden links = %d, want the final and semi tables", got)
+	}
+}
+
+// The average-vote chart keeps the top escCountryVoteTop bars and merges the
+// tail into one weighted "Pozostałe (n)" bar.
+func TestESCCountryVoteChartTopBars(t *testing.T) {
+	avgs := make([]store.ESCVoteAverage, 0, 20)
+	for i := 0; i < 20; i++ {
+		avgs = append(avgs, store.ESCVoteAverage{
+			CountryCode: "c" + strconv.Itoa(i),
+			AvgPoints:   float64(20 - i), // the query sorts best first
+			VoteCount:   2,
+		})
+	}
+	raw, height := escCountryVoteChart(avgs, map[string]string{"c0": "Kraj pierwszy"})
+	if raw == "" {
+		t.Fatal("no chart data")
+	}
+	var got escCountryVoteChartData
+	if err := json.Unmarshal([]byte(raw), &got); err != nil {
+		t.Fatalf("chart json %s: %v", raw, err)
+	}
+	if len(got.Labels) != escCountryVoteTop+1 {
+		t.Fatalf("labels = %d, want %d", len(got.Labels), escCountryVoteTop+1)
+	}
+	if got.Labels[0] != "Kraj pierwszy" || got.Labels[1] != "C1" {
+		t.Errorf("labels[0:2] = %v, want the Polish name then the code fallback", got.Labels[:2])
+	}
+	if last := got.Labels[len(got.Labels)-1]; last != "Pozostałe (5)" {
+		t.Errorf("last label = %q, want \"Pozostałe (5)\"", last)
+	}
+	// The tail averages 5,4,3,2,1 over ten votes: 3.
+	if avg := got.Averages[len(got.Averages)-1]; avg != 3 {
+		t.Errorf("tail average = %v, want 3", avg)
+	}
+	if votes := got.Votes[len(got.Votes)-1]; votes != 10 {
+		t.Errorf("tail votes = %d, want 10", votes)
+	}
+	if want := (escCountryVoteTop+1)*24 + 70; height != want {
+		t.Errorf("height = %d, want %d", height, want)
+	}
+	// Nothing to draw: no JSON, and the page shows its notice instead.
+	if raw, height := escCountryVoteChart(nil, nil); raw != "" || height != 0 {
+		t.Errorf("empty chart = %q/%d", raw, height)
 	}
 }
 
