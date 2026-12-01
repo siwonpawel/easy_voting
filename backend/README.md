@@ -254,11 +254,11 @@ part of the server: it applies the pending migrations itself, writes the
 dataset in one transaction through batched `pgx` pipelines, then verifies what
 it wrote. `/esc/{year}` also charts those numbers (`escYearCharts` → Chart.js
 v4, vendored at `js/vendor/chart.umd.js`): the finalists' points against their
-countries' all-time final average, the televote/jury split and the difference
-between the two, the points by final running order (`running_final`) and the
-jury × televote scatter — each chart is dropped when the edition lacks the
-data it needs (no final in 1956/2020, no split before 2016, no running order
-where the export has none).
+countries' final average over the 15 editions before the viewed one, the
+televote/jury split and the difference between the two, the points by final
+running order (`running_final`) and the jury × televote scatter — each chart is
+dropped when the edition lacks the data it needs (no final in 1956/2020, no
+split before 2016, no running order where the export has none).
 
 The importer has two sources, each behind its own flag:
 

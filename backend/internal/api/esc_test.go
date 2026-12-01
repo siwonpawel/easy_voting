@@ -30,6 +30,8 @@ type escFake struct {
 	lastYear   *int
 	lastTokens []string
 	lastLimit  int
+	// last year the averages were asked for
+	avgYear int
 }
 
 func intPtr(v int) *int { return &v }
@@ -198,12 +200,13 @@ func (f *escFake) ESCCountries(_ context.Context) ([]store.ESCCountry, error) {
 	return append([]store.ESCCountry(nil), f.countries...), nil
 }
 
-func (f *escFake) ESCCountryAverages(_ context.Context) ([]store.ESCCountryAverage, error) {
+func (f *escFake) ESCCountryAverages(_ context.Context, year int) ([]store.ESCCountryAverage, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.err != nil {
 		return nil, f.err
 	}
+	f.avgYear = year
 	return append([]store.ESCCountryAverage(nil), f.averages...), nil
 }
 
@@ -539,7 +542,8 @@ func TestESCIndexPage(t *testing.T) {
 }
 
 func TestESCYearPage(t *testing.T) {
-	ts, _ := newTestServer(Config{ESCStore: newESCFake()})
+	fake := newESCFake()
+	ts, _ := newTestServer(Config{ESCStore: fake})
 	defer ts.Close()
 
 	status, body, _ := get(t, ts, "/esc/2023")
@@ -586,8 +590,8 @@ func TestESCYearPage(t *testing.T) {
 	if strings.Contains(body, "/esc/2024") {
 		t.Error("year page must not link to a non-existent next edition")
 	}
-	// The chart block: datasets for the points chart (with the all-time
-	// averages), and — because the fake's 2023 final has televote/jury
+	// The chart block: datasets for the points chart (with the averages of
+	// the last 15 editions), and — because the fake's 2023 final has televote/jury
 	// points and running slots — the split, diff, running-order and
 	// jury×televote scatter charts too.
 	for _, want := range []string{
@@ -595,11 +599,21 @@ func TestESCYearPage(t *testing.T) {
 		`id="esc-chart-diff"`, `id="esc-chart-running"`, `id="esc-chart-scatter"`,
 		`"points":[583,526,93]`, `"averages":[214,150,60]`, `"running":[9,13,4]`,
 		"Teległosy − jury", "Punkty wg kolejności występów",
+		`label: "Średnia z ostatnich 15 lat"`,
+		"na tle średniej z ostatnich 15 lat",
 		"chart.umd.js",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("charts missing %q", want)
 		}
+	}
+	if strings.Contains(body, "Średnia historyczna") || strings.Contains(body, "historycznej średniej") {
+		t.Error("charts still label the baseline as the historical average")
+	}
+	// The averages are the ones of the last 15 editions, not all-time: the
+	// page must ask for them with the edition's own year.
+	if fake.avgYear != 2023 {
+		t.Errorf("averages asked for year %d, want 2023", fake.avgYear)
 	}
 	// 1969 has no televote/jury split: points and running-order charts only.
 	_, body69, _ := get(t, ts, "/esc/1969")

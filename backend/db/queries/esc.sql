@@ -189,13 +189,17 @@ SELECT code, name_en, name_pl
 FROM esc_countries
 ORDER BY name_pl;
 
--- name: ESCCountryFinalAverages :many
--- All-time average final points per country: how the current edition's
--- results compare against every final the country ever reached.
+-- name: ESCCountryRecentAverages :many
+-- Average final points per country across the 15 editions before the
+-- viewed one (editions are annual, so a year window equals an edition
+-- window; 2020 has no final points and simply does not count). This is
+-- the baseline the points chart draws for the current edition.
 SELECT country_code,
        ROUND(AVG(points_final))::int AS avg_points,
        COUNT(*)::int AS finals_count
 FROM esc_entries
 WHERE points_final IS NOT NULL
+  AND year > $1 - 15
+  AND year < $1
 GROUP BY country_code
 ORDER BY country_code;

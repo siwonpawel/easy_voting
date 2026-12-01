@@ -336,8 +336,8 @@ var escYearTemplate = template.Must(template.New("escYear").Parse(`<!DOCTYPE htm
 {{if .ChartsJSON}}
 <section>
   <h3>Wykresy</h3>
-  <p class="hint">Punkty finalistów na tle historycznej średniej ich krajów, teległosy i jury jako składowe wyniku, ich różnica, punkty wg kolejności występów oraz zestawienie głosów jury z teległosami. Wykresy wymagają JavaScriptu.</p>
-  <div class="esc-chart" style="height: {{.ChartH}}px"><canvas id="esc-chart-points" role="img" aria-label="Punkty finalistów na tle historycznej średniej"></canvas></div>
+  <p class="hint">Punkty finalistów na tle średniej z ostatnich 15 lat, teległosy i jury jako składowe wyniku, ich różnica, punkty wg kolejności występów oraz zestawienie głosów jury z teległosami. Wykresy wymagają JavaScriptu.</p>
+  <div class="esc-chart" style="height: {{.ChartH}}px"><canvas id="esc-chart-points" role="img" aria-label="Punkty finalistów na tle średniej z ostatnich 15 lat"></canvas></div>
   {{if .HasSplit}}
   <div class="esc-chart" style="height: {{.ChartH}}px"><canvas id="esc-chart-split" role="img" aria-label="Teległosy i głosy jury finalistów"></canvas></div>
   <div class="esc-chart" style="height: {{.ChartH}}px"><canvas id="esc-chart-diff" role="img" aria-label="Różnica teległosów i głosów jury finalistów"></canvas></div>
@@ -374,7 +374,7 @@ var escYearTemplate = template.Must(template.New("escYear").Parse(`<!DOCTYPE htm
       data: { labels: data.labels, datasets: [
         { label: "Punkty w finale", data: data.points,
           backgroundColor: BAR, borderRadius: 3 },
-        { type: "line", label: "Średnia historyczna", data: data.averages,
+        { type: "line", label: "Średnia z ostatnich 15 lat", data: data.averages,
           showLine: false, pointStyle: "rectRot", pointRadius: 6,
           pointHoverRadius: 8, borderColor: "transparent",
           backgroundColor: GOLD }
@@ -634,7 +634,7 @@ func (s *Server) handleESCYear(w http.ResponseWriter, r *http.Request) {
 	}
 	data.Final, data.Semis, data.Songs = groupESCEntries(entries)
 	if len(data.Final) > 0 {
-		avgs, _ := s.esc.ESCCountryAverages(r.Context()) // missing history = no markers, not a failure
+		avgs, _ := s.esc.ESCCountryAverages(r.Context(), year) // missing history = no markers, not a failure
 		charts := escYearCharts(entries, avgs)
 		data.ChartsJSON, data.ChartH = charts.JSON, charts.Height
 		data.HasSplit, data.HasRunning = charts.Split, charts.Running
@@ -652,7 +652,9 @@ type escCharts struct {
 }
 
 // escYearCharts marshals the chart datasets for one edition: the finalists'
-// points and places, their countries' all-time final averages and — when the
+// points and places, their countries' average final points over the 15 editions
+// before the viewed one (handleESCYear passes that year to ESCCountryAverages,
+// so the entries it plots are the ones the averages exclude) and — when the
 // edition publishes them — the televote/jury split and the final running-order
 // slot (null for entries the dataset has no slot for). Zero value when there
 // is nothing to draw (no final place with points).

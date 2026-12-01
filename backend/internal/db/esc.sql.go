@@ -31,33 +31,37 @@ func (q *Queries) DeleteESCYearVotes(ctx context.Context, year int32) error {
 	return err
 }
 
-const eSCCountryFinalAverages = `-- name: ESCCountryFinalAverages :many
+const eSCCountryRecentAverages = `-- name: ESCCountryRecentAverages :many
 SELECT country_code,
        ROUND(AVG(points_final))::int AS avg_points,
        COUNT(*)::int AS finals_count
 FROM esc_entries
 WHERE points_final IS NOT NULL
+  AND year > $1 - 15
+  AND year < $1
 GROUP BY country_code
 ORDER BY country_code
 `
 
-type ESCCountryFinalAveragesRow struct {
+type ESCCountryRecentAveragesRow struct {
 	CountryCode string
 	AvgPoints   int32
 	FinalsCount int32
 }
 
-// All-time average final points per country: how the current edition's
-// results compare against every final the country ever reached.
-func (q *Queries) ESCCountryFinalAverages(ctx context.Context) ([]ESCCountryFinalAveragesRow, error) {
-	rows, err := q.db.Query(ctx, eSCCountryFinalAverages)
+// Average final points per country across the 15 editions before the
+// viewed one (editions are annual, so a year window equals an edition
+// window; 2020 has no final points and simply does not count). This is
+// the baseline the points chart draws for the current edition.
+func (q *Queries) ESCCountryRecentAverages(ctx context.Context, dollar_1 interface{}) ([]ESCCountryRecentAveragesRow, error) {
+	rows, err := q.db.Query(ctx, eSCCountryRecentAverages, dollar_1)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ESCCountryFinalAveragesRow
+	var items []ESCCountryRecentAveragesRow
 	for rows.Next() {
-		var i ESCCountryFinalAveragesRow
+		var i ESCCountryRecentAveragesRow
 		if err := rows.Scan(&i.CountryCode, &i.AvgPoints, &i.FinalsCount); err != nil {
 			return nil, err
 		}

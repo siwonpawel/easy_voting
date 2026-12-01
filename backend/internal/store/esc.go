@@ -122,8 +122,8 @@ func derefString(v *string) string {
 }
 
 // ESCCountryAverages implements ESCStore.
-func (s *PostgresStore) ESCCountryAverages(ctx context.Context) ([]ESCCountryAverage, error) {
-	rows, err := s.q.ESCCountryFinalAverages(ctx)
+func (s *PostgresStore) ESCCountryAverages(ctx context.Context, year int) ([]ESCCountryAverage, error) {
+	rows, err := s.q.ESCCountryRecentAverages(ctx, int32(year))
 	if err != nil {
 		return nil, fmt.Errorf("query esc country averages: %w", err)
 	}

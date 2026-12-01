@@ -222,14 +222,16 @@ type ESCStore interface {
 	// name, ordered by the Polish name. The browse pages use it to render
 	// an edition's host country in Polish.
 	ESCCountries(ctx context.Context) ([]ESCCountry, error)
-	// ESCCountryAverages returns, per country, the all-time average points
-	// of its final entries and how many such finals it has (2020 and
-	// semi-only entries never carry final points). The year page draws it
-	// over the current edition's points.
-	ESCCountryAverages(ctx context.Context) ([]ESCCountryAverage, error)
+	// ESCCountryAverages returns, per country, the average points of its
+	// final entries over the last 15 editions before the given year, and
+	// how many such finals it has (2020 and semi-only entries never carry
+	// final points). The year page draws it over the current edition's
+	// points.
+	ESCCountryAverages(ctx context.Context, year int) ([]ESCCountryAverage, error)
 }
 
-// ESCCountryAverage is one country's all-time final-points average.
+// ESCCountryAverage is one country's final-points average over a 15-edition
+// window.
 type ESCCountryAverage struct {
 	CountryCode string
 	AvgPoints   int
