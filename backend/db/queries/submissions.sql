@@ -18,16 +18,19 @@ WHERE voting_key = $1 AND voter = $2 AND user_id IS NULL;
 DELETE FROM submissions
 WHERE voting_key = $1 AND user_id = $2;
 
--- name: DeleteSubmission :execrows
+-- name: DeleteSubmission :one
 -- The organizer's "remove this voter's votes" action on the stats panel: one
 -- submission of the voting with the given code, and nothing else (its
 -- song_votes follow through ON DELETE CASCADE). It matches through the
 -- voting's canonical key rather than submissions.voting_code, which stays
 -- NULL for a submission sent without the code — a vote the panel shows is
--- thus always removable from it.
+-- thus always removable from it. RETURNING hands back the account the row
+-- belonged to (NULL for an anonymous vote) as it disappears, so the caller
+-- can drop that account in the same transaction without a second read.
 DELETE FROM submissions s
 USING votings v
-WHERE s.id = $1 AND v.code = $2 AND s.voting_key = v.voting_key;
+WHERE s.id = $1 AND v.code = $2 AND s.voting_key = v.voting_key
+RETURNING s.user_id;
 
 -- name: InsertSongVotes :copyfrom
 INSERT INTO song_votes (submission_id, video_id, position, points)

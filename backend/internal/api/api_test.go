@@ -432,6 +432,8 @@ func (m *memStore) DeleteVoting(_ context.Context, code string) error {
 // DeleteSubmission mirrors the postgres implementation: one submission of the
 // voting with that code (matched through its voting key), with its votes; an
 // id of another voting or of no submission reports false and changes nothing.
+// The account the submission was linked to goes too when no submission of any
+// voting is left pointing at it (the postgres store's DeleteOrphanUser).
 func (m *memStore) DeleteSubmission(_ context.Context, votingCode string, submissionID int64) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -444,9 +446,11 @@ func (m *memStore) DeleteSubmission(_ context.Context, votingCode string, submis
 	}
 	kept := make([]store.Submission, 0, len(m.items))
 	found := false
+	owner := ""
 	for _, it := range m.items {
 		if it.ID == submissionID && it.VotingKey == v.VotingKey {
 			found = true
+			owner = it.UserID
 			continue
 		}
 		kept = append(kept, it)
@@ -456,7 +460,21 @@ func (m *memStore) DeleteSubmission(_ context.Context, votingCode string, submis
 	}
 	m.items = kept
 	delete(m.songVotes, submissionID)
+	if owner != "" && !m.userHasSubmissions(owner) {
+		delete(m.users, owner)
+	}
 	return true, nil
+}
+
+// userHasSubmissions reports whether any submission of any voting is still
+// linked to the account. Callers must hold m.mu.
+func (m *memStore) userHasSubmissions(username string) bool {
+	for _, it := range m.items {
+		if it.UserID == username {
+			return true
+		}
+	}
+	return false
 }
 
 // SetVotingDeadline mirrors the postgres implementation: only the deadline of

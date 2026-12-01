@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"database/sql"
@@ -9,6 +10,7 @@ import (
 	"fmt"
 	"html/template"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -493,14 +495,42 @@ type voteDeleteTarget struct {
 
 // panelNoteKeys maps the ?note= key a panel redirect carries onto the Polish
 // note the panel shows. It is an allow-list, so a crafted query string can
-// never put its own text on the page.
+// never put its own text on the page. The one note that names the account a
+// removal also deleted carries it at noteAccountSlot, filled from the
+// redirect's ?konto= field (see panelNote).
 var panelNoteKeys = map[string]string{
-	"glos-usuniety": "Głos usunięty.",
+	noteVoteDeleted:            "Głos usunięty.",
+	noteVoteDeletedWithAccount: "Głos usunięty. Konto " + noteAccountSlot + " też usunięte — nie miało już żadnych głosów.",
 }
+
+// The ?note= keys the vote-removal redirect can carry, and the slot in the
+// note text that holds the deleted account's username.
+const (
+	noteVoteDeleted            = "glos-usuniety"
+	noteVoteDeletedWithAccount = "glos-usuniety-konto"
+	noteAccountSlot            = "%s"
+)
 
 // panelNote returns the note a redirect asked for ("" for none or unknown).
 func panelNote(r *http.Request) string {
-	return panelNoteKeys[r.URL.Query().Get("note")]
+	q := r.URL.Query()
+	text, ok := panelNoteKeys[q.Get("note")]
+	if !ok {
+		return ""
+	}
+	if !strings.Contains(text, noteAccountSlot) {
+		return text
+	}
+	// The account name travels as data of its own (?konto=), never as part of
+	// the message, and it has to look like a username: a hand-made URL cannot
+	// put arbitrary text into the note (the template escapes what it does
+	// show). Without a usable name the plain removal note still tells the
+	// organizer the vote is gone.
+	account := q.Get("konto")
+	if !usernamePattern.MatchString(account) {
+		return panelNoteKeys[noteVoteDeleted]
+	}
+	return strings.Replace(text, noteAccountSlot, account, 1)
 }
 
 // --- auth --------------------------------------------------------------------
@@ -730,17 +760,20 @@ func (s *Server) handleStatsVoteDeleteAsk(w http.ResponseWriter, r *http.Request
 // handleStatsVoteDelete removes the confirmed submission and returns to the
 // panel with a note. The submission id comes from the same form the ask page
 // posted, and the store scopes the delete to this voting, so a foreign id is
-// a 404 rather than someone else's votes.
+// a 404 rather than someone else's votes. A vote that left its account with no
+// votes anywhere took that account with it (the store's rule), which the note
+// says: the account's username is read off the submission before the delete,
+// and the store is asked afterwards whether the account is really gone.
 func (s *Server) handleStatsVoteDelete(w http.ResponseWriter, r *http.Request) {
 	v, ok := s.statsAuth(w, r)
 	if !ok {
 		return
 	}
-	id, ok := submissionIDForm(w, r)
+	target, ok := s.voteDeleteTarget(w, r, v)
 	if !ok {
 		return
 	}
-	deleted, err := s.store.DeleteSubmission(r.Context(), v.Code, id)
+	deleted, err := s.store.DeleteSubmission(r.Context(), v.Code, target.SubmissionID)
 	if err != nil {
 		http.Error(w, "failed to delete submission", http.StatusInternalServerError)
 		return
@@ -749,7 +782,18 @@ func (s *Server) handleStatsVoteDelete(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	http.Redirect(w, r, "/stats/"+v.Code+"?note=glos-usuniety", http.StatusSeeOther)
+	note := "?note=" + noteVoteDeleted
+	if target.User != "" && s.accountGone(r.Context(), target.User) {
+		note = "?note=" + noteVoteDeletedWithAccount + "&konto=" + url.QueryEscape(target.User)
+	}
+	http.Redirect(w, r, "/stats/"+v.Code+note, http.StatusSeeOther)
+}
+
+// accountGone reports whether a username no longer exists, i.e. the removal
+// just deleted that account because it had no submission left.
+func (s *Server) accountGone(ctx context.Context, username string) bool {
+	_, err := s.store.GetUserAuth(ctx, username)
+	return errors.Is(err, store.ErrNotFound)
 }
 
 // voteDeleteTarget resolves the submission a vote-delete form carries, or

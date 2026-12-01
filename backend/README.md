@@ -134,6 +134,14 @@ env vars are gone and `/dashboard` returns 404. The organizer side is:
   another voting (or of nothing at all) answers 404. The delete removes that
   one submission and the `song_votes` rows it owns (the foreign key is
   `ON DELETE CASCADE`) — no other voter's votes, no voting row.
+  An account exists only to own its votes, so the same transaction also deletes
+  the `users` row when the removed vote was its last submission **in any
+  voting** (an anonymous vote leaves `users` alone, and an account that still
+  votes elsewhere stays). The note then says so instead:
+  "Głos usunięty. Konto `<username>` też usunięte — nie miało już żadnych
+  głosów." Both notes are allow-listed `?note=` keys
+  (`glos-usuniety`, `glos-usuniety-konto` + `konto=<username>`), never free
+  text in the URL.
   The panel also carries the **"Termin głosowania"** section (only while the
   panel cookie is valid — a closed voting's panel is public, its deadline is
   not): the current deadline or "brak", the same 24-hour date + time controls,
@@ -554,7 +562,7 @@ keeps only the newest submission per voter and voting, written before the
 | `votings`      | Managed votings created through the wizard: short `code`, `title`, ordered `video_ids`, canonical `voting_key` (unique), the stats-panel `pin_hash` (bcrypt; `''` = panel disabled for that voting), optional `deadline`. |
 | `voting_songs` | A voting's song catalog: one row per `(voting_code, video_id)` with creation `position` (1..N). `song_id` links to the canonical `songs` record when the song has a country+year identity (its own artist/title stay empty — display goes through `songs`); otherwise artist/title are the fallback, filled opportunistically from the first submission that carries them. `ON DELETE CASCADE` from the voting, `ON DELETE SET NULL` from the song. |
 | `song_votes`   | Normalized votes: one row per `(submission_id, video_id)` — `position` (NULL = unranked) and `points` (`ON DELETE CASCADE`). |
-| `users`        | Personal accounts: `username` (3–64 chars, `[A-Za-z0-9._-]`, case-sensitive, PK), `pin_hash` (bcrypt, cost 10 — the 4–8 digit PIN is never stored in plaintext), `display_name`, `created_at`. Created automatically on a voter's first submission with `"username"`+`"pin"`; afterwards `POST /api/login` (and every vote) verifies the PIN against it. |
+| `users`        | Personal accounts: `username` (3–64 chars, `[A-Za-z0-9._-]`, case-sensitive, PK), `pin_hash` (bcrypt, cost 10 — the 4–8 digit PIN is never stored in plaintext), `display_name`, `created_at`. Created automatically on a voter's first submission with `"username"`+`"pin"`; afterwards `POST /api/login` (and every vote) verifies the PIN against it. Deleted by the organizer's vote removal when it leaves the account without a single submission in any voting (`submissions.user_id` is `ON DELETE SET NULL`). |
 
 Song link semantics: on voting creation every review row with both country
 and year is upserted into `songs` (non-empty artist/title from the review

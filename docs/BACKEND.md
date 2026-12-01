@@ -150,10 +150,14 @@ row of the panel's "Głosy" list carries an "Usuń" button (a plain POST form, n
 JS) behind the same PIN cookie, which opens a Polish confirmation page naming
 the voter and their song/point totals. Confirming drops that one submission and
 its `song_votes` rows and returns to the panel with "Głos usunięty." — the
-voting and every other voter's vote stay as they were. The public panel of a
-closed voting shows the votes without those buttons, and both
-`/stats/{code}/votes/delete[/confirm]` still answer 401 (PIN page) without the
-cookie.
+voting and every other voter's vote stay as they were. An account exists only
+to own its votes, so removing the vote that was an account's last submission in
+**any** voting deletes the account in the same transaction (anonymous votes
+never touch accounts, and an account that still votes elsewhere stays); the
+panel then notes "Głos usunięty. Konto `<username>` też usunięte — nie miało już
+żadnych głosów." The public panel of a closed voting shows the votes without
+those buttons, and both `/stats/{code}/votes/delete[/confirm]` still answer 401
+(PIN page) without the cookie.
 
 The exact endpoint reference is documented in
 [backend/README.md](../backend/README.md).
