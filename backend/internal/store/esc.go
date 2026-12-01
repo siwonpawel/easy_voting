@@ -335,3 +335,20 @@ func (s *PostgresStore) ESCVoterFavourites(ctx context.Context) ([]ESCVoteAverag
 	}
 	return avgs, nil
 }
+
+// ESCJuryFavourites implements ESCStore.
+func (s *PostgresStore) ESCJuryFavourites(ctx context.Context) ([]ESCVoteAverage, error) {
+	rows, err := s.q.ESCJuryFavourites(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("query esc jury favourites: %w", err)
+	}
+	avgs := make([]ESCVoteAverage, 0, len(rows))
+	for _, r := range rows {
+		avgs = append(avgs, ESCVoteAverage{
+			CountryCode: r.ToCountry,
+			AvgPoints:   r.AvgPoints,
+			VoteCount:   int(r.VoteCount),
+		})
+	}
+	return avgs, nil
+}

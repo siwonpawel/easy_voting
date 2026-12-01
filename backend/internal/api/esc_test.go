@@ -38,7 +38,11 @@ type escFake struct {
 	// return them (wins desc / average desc, the country code breaking ties).
 	winners    []store.ESCWinner
 	favourites []store.ESCVoteAverage
-	err        error
+	// The jury half of the favourites, same ordering rules. Its rows count
+	// published jury scores only, so a country whose jury_points are NULL
+	// arrives here with fewer votes than it has received overall.
+	juryFavourites []store.ESCVoteAverage
+	err            error
 	// fuzzyHits counts how often the stub fallback actually produced rows, so a
 	// test can tell the strict path from the fuzzy one.
 	fuzzyHits int
@@ -122,6 +126,34 @@ func newESCFake() *escFake {
 			{CountryCode: "aa", AvgPoints: 5.4, VoteCount: 240},
 			{CountryCode: "bb", AvgPoints: 5.3, VoteCount: 100},
 			{CountryCode: "cc", AvgPoints: 5.2, VoteCount: 30},
+		},
+		// The jury ranking: same order rule. 'zz' averages 11.5 over 29 jury
+		// votes, one short of the threshold, and 'yy' has the best average of
+		// all but only 12 of its many received votes carry a jury score (the
+		// pre-2016 editions publish none), so neither may be ranked. 'cc' has
+		// exactly 30 and stays. Eighteen countries qualify, so the jury chart
+		// also merges a weighted "Pozostałe (3)" bar.
+		juryFavourites: []store.ESCVoteAverage{
+			{CountryCode: "zz", AvgPoints: 11.5, VoteCount: 29},
+			{CountryCode: "se", AvgPoints: 9.4, VoteCount: 400},
+			{CountryCode: "yy", AvgPoints: 9, VoteCount: 12},
+			{CountryCode: "ie", AvgPoints: 8.2, VoteCount: 380},
+			{CountryCode: "gb", AvgPoints: 7.6, VoteCount: 360},
+			{CountryCode: "fr", AvgPoints: 7, VoteCount: 340},
+			{CountryCode: "nl", AvgPoints: 6.4, VoteCount: 320},
+			{CountryCode: "it", AvgPoints: 6, VoteCount: 300},
+			{CountryCode: "es", AvgPoints: 5.6, VoteCount: 280},
+			{CountryCode: "de", AvgPoints: 5, VoteCount: 260},
+			{CountryCode: "no", AvgPoints: 4.4, VoteCount: 240},
+			{CountryCode: "dk", AvgPoints: 4, VoteCount: 220},
+			{CountryCode: "ua", AvgPoints: 3.6, VoteCount: 200},
+			{CountryCode: "at", AvgPoints: 3, VoteCount: 180},
+			{CountryCode: "pl", AvgPoints: 2.6, VoteCount: 160},
+			{CountryCode: "fi", AvgPoints: 2, VoteCount: 140},
+			{CountryCode: "ch", AvgPoints: 1.6, VoteCount: 120},
+			{CountryCode: "aa", AvgPoints: 1, VoteCount: 100},
+			{CountryCode: "bb", AvgPoints: 0.9, VoteCount: 60},
+			{CountryCode: "cc", AvgPoints: 0.8, VoteCount: 30},
 		},
 		// The country page's vote averages. Poland's received votes: Sweden
 		// gives it 8.5 points per vote over four votes, Germany 2 over two.
@@ -469,6 +501,18 @@ func (f *escFake) ESCVoterFavourites(_ context.Context) ([]store.ESCVoteAverage,
 		return nil, f.err
 	}
 	return append([]store.ESCVoteAverage(nil), f.favourites...), nil
+}
+
+// ESCJuryFavourites returns the jury half, best average first. The real query
+// drops the rows without a jury score, which is why the fake's counts are
+// already the published-jury-score counts.
+func (f *escFake) ESCJuryFavourites(_ context.Context) ([]store.ESCVoteAverage, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return nil, f.err
+	}
+	return append([]store.ESCVoteAverage(f.juryFavourites[:0:0]), f.juryFavourites...), nil
 }
 
 // --- search endpoint ---------------------------------------------------------
@@ -1688,6 +1732,22 @@ func TestESCCountryVoteChartTopBars(t *testing.T) {
 
 // --- overall statistics dashboard --------------------------------------------
 
+// statsPayload extracts one inline chart payload ("var wins = {...};") from a
+// rendered dashboard, so a test can assert on that chart alone instead of on the
+// whole page (the two sections share their label/value shapes).
+func statsPayload(t *testing.T, body, variable string) string {
+	t.Helper()
+	start := strings.Index(body, "var "+variable+" = ")
+	if start < 0 {
+		t.Fatalf("no %q payload in the page", variable)
+	}
+	end := strings.Index(body[start:], "};")
+	if end < 0 {
+		t.Fatalf("%q payload is not closed", variable)
+	}
+	return body[start+len("var "+variable+" = ") : start+end+1]
+}
+
 // The dashboard: the summary row, the two rankings with every country linked,
 // the two horizontal bar charts and the merged tail bars.
 func TestESCStatsPage(t *testing.T) {
@@ -1710,23 +1770,35 @@ func TestESCStatsPage(t *testing.T) {
 		`<span class="esc-stat-label">Edycje</span><span class="esc-stat-value">6</span>`,
 		`<span class="esc-stat-label">Kraje ze zwycięstwem</span><span class="esc-stat-value">21</span>`,
 		`<span class="esc-stat-label">Ulubieniec głosujących</span><span class="esc-stat-value"><a href="/esc/country/se">Szwecja (9,4 pkt)</a></span>`,
-		// Both canvases, both sections and one vendored Chart.js.
-		"<h3>Najwięcej zwycięstw</h3>", "<h3>Ulubieńcy głosujących</h3>",
-		`id="esc-stats-winners"`, `id="esc-stats-favourites"`,
+		// Every canvas, every section and one vendored Chart.js.
+		"<h3>Najwięcej zwycięstw</h3>", "<h3>Ulubieńcy głosujących</h3>", "<h3>Ulubieńcy jury</h3>",
+		`id="esc-stats-winners"`, `id="esc-stats-favourites"`, `id="esc-stats-jury"`,
 		`role="img" aria-label="Najwięcej zwycięstw w Eurowizji"`,
 		`role="img" aria-label="Ulubieńcy głosujących — średnia punktów na głos"`,
+		`role="img" aria-label="Ulubieńcy jury — średnia punktów jury na głos"`,
 		`src="/js/vendor/chart.umd.js"`, `indexAxis: "y"`,
 		`type: "bar"`,
-		// The win chart: fifteen bars of their own (Polish names first, the
-		// unknown codes uppercase) plus the tail merged into one bar worth the
-		// six wins it stands for.
-		`"labels":["Irlandia","Szwecja","Wielka Brytania","Francja","Holandia","AT","Niemcy","DK","Hiszpania","Włochy","NO","UA","AA","BB","CC","Pozostałe (6)"]`,
-		`"wins":[7,7,5,3,3,2,2,2,2,2,2,2,1,1,1,6]`,
+		// The win chart: one bar per winning country — all twenty-one of the
+		// fixture, no 15-bar cap and no "Pozostałe" aggregate (Polish names
+		// first, unknown codes uppercase) — in a canvas that grows with the
+		// table (21 rows * 24px + 70px chrome).
+		`"labels":["Irlandia","Szwecja","Wielka Brytania","Francja","Holandia","AT","Niemcy","DK","Hiszpania","Włochy","NO","UA","AA","BB","CC","Szwajcaria","DD","EE","FF","Finlandia","Polska"]`,
+		`"wins":[7,7,5,3,3,2,2,2,2,2,2,2,1,1,1,1,1,1,1,1,1]`,
+		`id="esc-stats-winners"`, `style="height: 574px"`,
 		// The favourites chart: the eighteen countries above the threshold, the
 		// tail weighted by votes (240+100+30 = 370 votes) into "Pozostałe (3)".
 		`"labels":["Szwecja","Irlandia","Wielka Brytania","Francja","Włochy","Holandia","Hiszpania","Niemcy","NO","DK","UA","AT","Polska","Finlandia","Szwajcaria","Pozostałe (3)"]`,
 		`"averages":[9.41,8.25,7,6.8,6.5,6.4,6.3,6.2,6.1,6,5.9,5.8,5.7,5.6,5.5,`,
 		`"votes":[1234,900,500,480,460,440,420,400,380,360,340,320,300,280,260,370]`,
+		// The jury ranking: same shape, jury averages only, and the note that
+		// the split exists only for the editions the EBU published it in.
+		`"labels":["Szwecja","Irlandia","Wielka Brytania","Francja","Holandia","Włochy","Hiszpania","Niemcy","NO","DK","UA","AT","Polska","Finlandia","Szwajcaria","Pozostałe (3)"]`,
+		`"averages":[9.4,8.2,7.6,7,6.4,6,5.6,5,4.4,4,3.6,3,2.6,2,1.6,`,
+		`"votes":[400,380,360,340,320,300,280,260,240,220,200,180,160,140,120,190]`,
+		`<li>1. <a href="/esc/country/se">Szwecja</a> — <span class="esc-rank-detail">średnio 9,4 pkt na głos (400 głosów)</span></li>`,
+		`<li>18. <a href="/esc/country/cc">CC</a> — <span class="esc-rank-detail">średnio 0,8 pkt na głos (30 głosów)</span></li>`,
+		"co najmniej 30 głosów jury",
+		"istnieje tylko w edycjach, w których EBU go publikowała",
 		// The threshold the query leaves to Go is spelled out on the page.
 		"co najmniej 30 głosów",
 		// Ranked lists: every row a link, with the figure of the ranking.
@@ -1742,17 +1814,67 @@ func TestESCStatsPage(t *testing.T) {
 			t.Errorf("dashboard missing %q", want)
 		}
 	}
+	// The win chart has no cutoff: every winning country is a bar of its own.
+	var winChart escStatsWinnerChartData
+	if err := json.Unmarshal([]byte(statsPayload(t, body, "wins")), &winChart); err != nil {
+		t.Fatalf("wins payload: %v", err)
+	}
+	if got, want := len(winChart.Labels), len(newESCFake().winners); got != want {
+		t.Errorf("win chart bars = %d, want one per winning country (%d)", got, want)
+	}
+	if got := len(winChart.Wins); got != len(winChart.Labels) {
+		t.Errorf("win chart has %d values for %d labels", got, len(winChart.Labels))
+	}
+	for i := 1; i < len(winChart.Wins); i++ {
+		if winChart.Wins[i] > winChart.Wins[i-1] {
+			t.Errorf("win chart is not sorted by wins: %v", winChart.Wins)
+			break
+		}
+	}
+	if strings.Contains(statsPayload(t, body, "wins"), "Pozostałe") {
+		t.Error("the win chart still merges a Pozostałe tail")
+	}
+	// The 16th winner would be swallowed by a 15-bar cap: it must be its own bar.
+	if winChart.Labels[15] != "Szwajcaria" || winChart.Wins[15] != 1 {
+		t.Errorf("16th bar = %q %d, want Szwajcaria 1", winChart.Labels[15], winChart.Wins[15])
+	}
+	// The favourites charts keep their 15 bars plus the weighted tail, so the
+	// sections read differently from the all-bars win chart.
+	for _, variable := range []string{"favourites", "jury"} {
+		payload := statsPayload(t, body, variable)
+		if !strings.Contains(payload, `"Pozostałe (3)"`) {
+			t.Errorf("the %s chart lost its merged tail", variable)
+		}
+		for _, excluded := range []string{"/esc/country/zz", "/esc/country/yy", `"ZZ"`, `"YY"`} {
+			if strings.Contains(payload, excluded) {
+				t.Errorf("the %s chart ranks a sub-threshold country (%s)", variable, excluded)
+			}
+		}
+	}
+	// The jury ranking is its own list: 'yy' has the best jury average of the
+	// fixture but only 12 published jury scores, and 'zz' 29, so neither
+	// appears there either (the top 20 of the 18 qualifying countries).
+	var juryChart escCountryVoteChartData
+	if err := json.Unmarshal([]byte(statsPayload(t, body, "jury")), &juryChart); err != nil {
+		t.Fatalf("jury payload: %v", err)
+	}
+	if len(juryChart.Labels) != 16 || len(juryChart.Votes) != 16 {
+		t.Errorf("jury chart = %d labels / %d votes, want 15 bars plus the tail", len(juryChart.Labels), len(juryChart.Votes))
+	}
+	if juryChart.Averages[0] != 9.4 || juryChart.Votes[0] != 400 {
+		t.Errorf("jury #1 = %v pkt over %d votes, want 9.4/400", juryChart.Averages[0], juryChart.Votes[0])
+	}
 	// A count of one never takes the 5+ form (21 zwycięstw is fine, 1 is not).
 	if strings.Contains(body, ">1 zwycięstw<") {
 		t.Error("a single win is spelled with the genitive plural")
 	}
-	// Everything above the win chart is listed, not just the fifteen bars.
-	if got, want := strings.Count(body, `class="esc-rank-detail"`), len(newESCFake().winners)+18; got != want {
-		t.Errorf("ranked rows = %d, want the %d winning countries and 18 favourites", got, want)
+	// Every winner and both eighteen-row favourites rankings are listed.
+	if got, want := strings.Count(body, `class="esc-rank-detail"`), len(newESCFake().winners)+18+18; got != want {
+		t.Errorf("ranked rows = %d, want the %d winning countries and 18 favourites twice", got, want)
 	}
-	// Every country name of the page is a link: the two rankings plus the
+	// Every country name of the page is a link: the three rankings plus the
 	// summary cell of the all-time favourite.
-	if got, want := strings.Count(body, `href="/esc/country/`), 21+18+1; got != want {
+	if got, want := strings.Count(body, `href="/esc/country/`), 21+18+18+1; got != want {
 		t.Errorf("country links = %d, want %d", got, want)
 	}
 	// Countries under the 30-vote threshold are ranked nowhere: not as a bar
@@ -1761,6 +1883,50 @@ func TestESCStatsPage(t *testing.T) {
 		if strings.Contains(body, unwanted) {
 			t.Errorf("dashboard must not rank the sub-threshold country, found %q", unwanted)
 		}
+	}
+}
+
+// The win chart draws every winning country as its own bar and sizes its canvas
+// from that count: no top-15 cutoff and no aggregated tail, unlike the
+// favourites chart.
+func TestESCStatsWinnerChartAllBars(t *testing.T) {
+	winners := newESCFake().winners
+	names := map[string]string{"se": "Szwecja", "ch": "Szwajcaria"}
+
+	raw, height := escStatsWinnerChart(winners, names)
+	if raw == "" {
+		t.Fatal("no chart data")
+	}
+	var got escStatsWinnerChartData
+	if err := json.Unmarshal([]byte(raw), &got); err != nil {
+		t.Fatalf("chart json %s: %v", raw, err)
+	}
+	if len(got.Labels) != len(winners) || len(got.Wins) != len(winners) {
+		t.Fatalf("bars = %d/%d, want one per winning country (%d)",
+			len(got.Labels), len(got.Wins), len(winners))
+	}
+	for i, w := range winners {
+		if got.Wins[i] != w.Wins {
+			t.Errorf("bar %d = %d wins, want %d (query order)", i, got.Wins[i], w.Wins)
+		}
+	}
+	if strings.Contains(string(raw), "Pozostałe") {
+		t.Errorf("the win chart merges a tail: %s", raw)
+	}
+	// The 16th winner is beyond the old cutoff, so it proves there is none.
+	if got.Labels[1] != "Szwecja" || got.Labels[15] != "Szwajcaria" {
+		t.Errorf("labels[1] and labels[15] = %q/%q, want Szwecja/Szwajcaria", got.Labels[1], got.Labels[15])
+	}
+	if want := len(winners)*escStatsWinnerBarH + escStatsWinnerChromeH; height != want {
+		t.Errorf("height = %d, want %d (24px per bar plus chrome)", height, want)
+	}
+	// A young dataset's two or three bars keep the floor height instead.
+	if _, height := escStatsWinnerChart(winners[:2], names); height != escStatsWinnerMinH {
+		t.Errorf("two winners: height = %d, want the %d floor", height, escStatsWinnerMinH)
+	}
+	// Nothing to draw: no payload, no canvas.
+	if raw, height := escStatsWinnerChart(nil, nil); raw != "" || height != 0 {
+		t.Errorf("empty chart = %q/%d", raw, height)
 	}
 }
 

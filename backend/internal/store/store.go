@@ -254,6 +254,12 @@ type ESCStore interface {
 	// (finals and semi-finals together), best average first. Unfiltered: the
 	// dashboard applies its own minimum-vote threshold.
 	ESCVoterFavourites(ctx context.Context) ([]ESCVoteAverage, error)
+	// ESCJuryFavourites is the jury half of ESCVoterFavourites: per country
+	// that ever received a published jury score, the average of those jury
+	// points, best average first. Rows without a jury split (NULL, mostly
+	// pre-2016 editions) do not count as jury votes, so the ranking covers
+	// fewer editions. Unfiltered, thresholded by the dashboard.
+	ESCJuryFavourites(ctx context.Context) ([]ESCVoteAverage, error)
 }
 
 // ESCWinner is one row of the all-time win table of the ESC dashboard.
@@ -285,7 +291,10 @@ type ESCCountryAverage struct {
 }
 
 // ESCVoteAverage is one country's average points towards (or from) another
-// country over the whole history, all rounds together.
+// country over the whole history, all rounds together. The dashboard's two
+// favourites rankings reuse it for the total vote and for the jury half (where
+// AvgPoints averages jury_points and VoteCount counts the rows that published
+// one).
 type ESCVoteAverage struct {
 	CountryCode string  // the other country of the pair
 	AvgPoints   float64 // mean of total_points over VoteCount votes

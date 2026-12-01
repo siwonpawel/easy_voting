@@ -1405,6 +1405,17 @@ const escStatsMinVotes = 30
 // its chart.
 const escStatsFavouriteList = 20
 
+// The win chart draws one bar per winning country, so its canvas height follows
+// the number of winners: escStatsWinnerBarH px per row keeps each bar and its
+// label apart at any length (28 winners on the real dataset),
+// escStatsWinnerChromeH is the axis, title and tick-label room around the plot,
+// and escStatsWinnerMinH is the floor under a dataset with a couple of winners.
+const (
+	escStatsWinnerBarH    = 24
+	escStatsWinnerChromeH = 70
+	escStatsWinnerMinH    = 220
+)
+
 // escStatsStat is one cell of the dashboard's summary row. Href, when set,
 // makes the value a link (the all-time favourite links to its country page).
 type escStatsStat struct {
@@ -1430,6 +1441,9 @@ type escStatsData struct {
 	FavJSON    template.JS       // empty when no country reaches MinVotes
 	FavH       int
 	FavRows    []escStatsRankRow
+	JuryJSON   template.JS // the jury half; empty when nobody reaches MinVotes
+	JuryH      int
+	JuryRows   []escStatsRankRow
 	MinVotes   int
 	HasCharts  bool
 }
@@ -1476,7 +1490,7 @@ var escStatsTemplate = template.Must(template.New("escStats").Parse(`<!DOCTYPE h
 <section>
   <h3>Najwięcej zwycięstw</h3>
   {{if .WinnerJSON}}
-  <p class="hint">Zwycięstwa w finale w całej historii konkursu — każde pierwsze miejsce liczy się osobno, więc czterej zwycięzcy remisowego 1969 roku mają po jednym. Najlepsza piętnastka, resztę zbiera jeden słupek „Pozostałe”. Wymaga JavaScriptu.</p>
+  <p class="hint">Zwycięstwa w finale w całej historii konkursu — każde pierwsze miejsce liczy się osobno, więc czterej zwycięzcy remisowego 1969 roku mają po jednym. Wykres pokazuje wszystkie zwycięskie kraje, po jednym słupku na kraj. Wymaga JavaScriptu.</p>
   <div class="esc-chart" style="height: {{.WinnerH}}px"><canvas id="esc-stats-winners" role="img" aria-label="Najwięcej zwycięstw w Eurowizji"></canvas></div>
   {{else}}
   <p class="hint">Baza nie ma jeszcze żadnego zwycięzcy.</p>
@@ -1499,6 +1513,21 @@ var escStatsTemplate = template.Must(template.New("escStats").Parse(`<!DOCTYPE h
   {{if .FavRows}}
   <ol class="esc-rank">
     {{range .FavRows}}<li>{{.Rank}}. <a href="/esc/country/{{.Code}}">{{.Name}}</a> — <span class="esc-rank-detail">{{.Detail}}</span></li>{{end}}
+  </ol>
+  {{end}}
+</section>
+
+<section>
+  <h3>Ulubieńcy jury</h3>
+  {{if .JuryJSON}}
+  <p class="hint">Kraje uszeregowane według średniej punktów jury, jakie dostawały za każdy oddany przez jury głos. Liczą się tylko kraje, które dostały co najmniej {{.MinVotes}} głosów jury. Podział na głosy jury istnieje tylko w edycjach, w których EBU go publikowała (głównie 2016 i późniejsze), więc ten ranking obejmuje mniej lat niż zestawienie łączne. Najlepsza piętnastka, resztę zbiera jeden słupek „Pozostałe”. Wymaga JavaScriptu.</p>
+  <div class="esc-chart" style="height: {{.JuryH}}px"><canvas id="esc-stats-jury" role="img" aria-label="Ulubieńcy jury — średnia punktów jury na głos"></canvas></div>
+  {{else}}
+  <p class="hint">Żaden kraj nie dostał jeszcze {{.MinVotes}} głosów jury w bazie.</p>
+  {{end}}
+  {{if .JuryRows}}
+  <ol class="esc-rank">
+    {{range .JuryRows}}<li>{{.Rank}}. <a href="/esc/country/{{.Code}}">{{.Name}}</a> — <span class="esc-rank-detail">{{.Detail}}</span></li>{{end}}
   </ol>
   {{end}}
 </section>
@@ -1562,6 +1591,24 @@ var escStatsTemplate = template.Must(template.New("escStats").Parse(`<!DOCTYPE h
     });
   }
   {{end}}
+  {{if .JuryJSON}}
+  var jury = {{.JuryJSON}};
+  var juryCanvas = document.getElementById("esc-stats-jury");
+  if (juryCanvas) {
+    var juryOpts = horizontal("Średnia punktów jury na głos");
+    juryOpts.plugins.tooltip = { callbacks: { label: function (ctx) {
+      return ctx.label + ": " + decimals(ctx.parsed.x) + " pkt jury (" +
+        jury.votes[ctx.dataIndex] + " głosów)";
+    } } };
+    new Chart(juryCanvas, {
+      type: "bar",
+      data: { labels: jury.labels, datasets: [
+        { label: "Średnia punktów jury", data: jury.averages, backgroundColor: GOLD, borderRadius: 3 }
+      ] },
+      options: juryOpts
+    });
+  }
+  {{end}}
 })();
 </script>
 {{end}}
@@ -1577,37 +1624,34 @@ type escStatsWinnerChartData struct {
 	Wins   []int    `json:"wins"`
 }
 
-// escStatsWinnerChart marshals the all-time win chart: the escCountryVoteTop
-// winning countries as bars of their own and every country below them merged
-// into one "Pozostałe (n)" bar worth the wins they share (the favourites chart
-// merges its tail the same way). The second result is the pixel height of the
-// canvas (~24px per bar row plus axis and title).
+// escStatsWinnerChart marshals the all-time win chart: every country that ever
+// won gets a bar of its own — no cutoff and no "Pozostałe" tail, because the win
+// table is short even for the whole history (28 countries on the real dataset)
+// and merging its tail would hide countries the page lists in full right below
+// the chart. The favourites chart, with its fifty-odd countries, does merge a
+// tail. The second result is the pixel height of the canvas.
 func escStatsWinnerChart(winners []store.ESCWinner, names map[string]string) (template.JS, int) {
 	if len(winners) == 0 {
 		return "", 0
 	}
 	cd := escStatsWinnerChartData{Labels: []string{}, Wins: []int{}}
-	top := winners
-	if len(winners) > escCountryVoteTop {
-		top = winners[:escCountryVoteTop]
-	}
-	for _, w := range top {
+	for _, w := range winners {
 		cd.Labels = append(cd.Labels, escCountryLabel(names, w.CountryCode))
 		cd.Wins = append(cd.Wins, w.Wins)
-	}
-	if rest := winners[len(top):]; len(rest) > 0 {
-		wins := 0
-		for _, w := range rest {
-			wins += w.Wins
-		}
-		cd.Labels = append(cd.Labels, "Pozostałe ("+strconv.Itoa(len(rest))+")")
-		cd.Wins = append(cd.Wins, wins)
 	}
 	raw, err := json.Marshal(cd)
 	if err != nil {
 		return "", 0
 	}
-	return template.JS(raw), len(cd.Labels)*24 + 70
+	// One row per winner, so the canvas grows with the table:
+	// escStatsWinnerBarH px per bar keeps every label readable however long the
+	// list gets, and the floor keeps a young dataset's two or three bars from
+	// collapsing into the axis.
+	height := len(cd.Labels)*escStatsWinnerBarH + escStatsWinnerChromeH
+	if height < escStatsWinnerMinH {
+		height = escStatsWinnerMinH
+	}
+	return template.JS(raw), height
 }
 
 // escStatsSummary builds the summary row: the number of editions, the number of
@@ -1639,6 +1683,19 @@ func escStatsWinnerRows(winners []store.ESCWinner, names map[string]string) []es
 		})
 	}
 	return rows
+}
+
+// escStatsAboveThreshold keeps the countries with at least escStatsMinVotes
+// votes received, in the store's order (best average first): below the
+// threshold a handful of twelves would put a country on top of the table.
+func escStatsAboveThreshold(avgs []store.ESCVoteAverage) []store.ESCVoteAverage {
+	ranked := make([]store.ESCVoteAverage, 0, len(avgs))
+	for _, a := range avgs {
+		if a.VoteCount >= escStatsMinVotes {
+			ranked = append(ranked, a)
+		}
+	}
+	return ranked
 }
 
 // escStatsFavouriteRows renders the top escStatsFavouriteList of the
@@ -1812,7 +1869,8 @@ func (s *Server) handleESCCountry(w http.ResponseWriter, r *http.Request) {
 
 // handleESCStats renders the all-countries dashboard: a summary row, the
 // all-time win chart with the full ranking, and the countries the voters like
-// best (at least escStatsMinVotes votes received) with their top 20.
+// best — over every vote and, separately, over the published jury votes — each
+// with at least escStatsMinVotes votes received and their top 20.
 func (s *Server) handleESCStats(w http.ResponseWriter, r *http.Request) {
 	if s.esc == nil {
 		renderESCPage(w, escNoticeTemplate, nil)
@@ -1833,6 +1891,11 @@ func (s *Server) handleESCStats(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to load esc voter favourites", http.StatusInternalServerError)
 		return
 	}
+	jury, err := s.esc.ESCJuryFavourites(r.Context())
+	if err != nil {
+		http.Error(w, "failed to load esc jury favourites", http.StatusInternalServerError)
+		return
+	}
 	countries, err := s.esc.ESCCountries(r.Context())
 	if err != nil {
 		http.Error(w, "failed to load esc countries", http.StatusInternalServerError)
@@ -1842,24 +1905,19 @@ func (s *Server) handleESCStats(w http.ResponseWriter, r *http.Request) {
 	for _, c := range countries {
 		names[c.Code] = escCountryListName(c)
 	}
-	// The store returns every country that ever received a vote; only those
-	// above the threshold are ranked (a country with a handful of votes would
-	// otherwise top the table on one lucky run).
-	ranked := make([]store.ESCVoteAverage, 0, len(favourites))
-	for _, f := range favourites {
-		if f.VoteCount >= escStatsMinVotes {
-			ranked = append(ranked, f)
-		}
-	}
+	ranked := escStatsAboveThreshold(favourites)
+	juryRanked := escStatsAboveThreshold(jury)
 	data := escStatsData{
 		Stats:      escStatsSummary(len(years), len(winners), ranked, names),
 		WinnerRows: escStatsWinnerRows(winners, names),
 		FavRows:    escStatsFavouriteRows(ranked, names),
+		JuryRows:   escStatsFavouriteRows(juryRanked, names),
 		MinVotes:   escStatsMinVotes,
 	}
 	data.WinnerJSON, data.WinnerH = escStatsWinnerChart(winners, names)
 	data.FavJSON, data.FavH = escCountryVoteChart(ranked, names)
-	data.HasCharts = data.WinnerJSON != "" || data.FavJSON != ""
+	data.JuryJSON, data.JuryH = escCountryVoteChart(juryRanked, names)
+	data.HasCharts = data.WinnerJSON != "" || data.FavJSON != "" || data.JuryJSON != ""
 	renderESCPage(w, escStatsTemplate, data)
 }
 

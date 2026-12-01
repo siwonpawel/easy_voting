@@ -294,6 +294,48 @@ func (q *Queries) ESCCountryYearVotes(ctx context.Context, arg ESCCountryYearVot
 	return items, nil
 }
 
+const eSCJuryFavourites = `-- name: ESCJuryFavourites :many
+SELECT v.to_country,
+       AVG(v.jury_points)::float8 AS avg_points,
+       COUNT(*)::int AS vote_count
+FROM esc_votes v
+WHERE v.jury_points IS NOT NULL
+GROUP BY v.to_country
+ORDER BY avg_points DESC, v.to_country
+`
+
+type ESCJuryFavouritesRow struct {
+	ToCountry string
+	AvgPoints float64
+	VoteCount int32
+}
+
+// The dashboard's "Ulubieńcy jury": per country that ever received a jury
+// score, the mean of those jury points over the whole history, best average
+// first. Only rows the dataset fills in count (jury_points IS NULL = the
+// edition published no jury split, mostly before 2016), so this ranking covers
+// fewer editions than ESCVoterFavourites. The 30-vote threshold the page
+// documents is applied in Go, like there.
+func (q *Queries) ESCJuryFavourites(ctx context.Context) ([]ESCJuryFavouritesRow, error) {
+	rows, err := q.db.Query(ctx, eSCJuryFavourites)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ESCJuryFavouritesRow
+	for rows.Next() {
+		var i ESCJuryFavouritesRow
+		if err := rows.Scan(&i.ToCountry, &i.AvgPoints, &i.VoteCount); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const eSCPointsVerification = `-- name: ESCPointsVerification :many
 SELECT
   e.year,

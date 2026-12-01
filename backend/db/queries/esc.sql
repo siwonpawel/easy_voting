@@ -336,3 +336,18 @@ SELECT v.to_country,
 FROM esc_votes v
 GROUP BY v.to_country
 ORDER BY avg_points DESC, v.to_country;
+
+-- name: ESCJuryFavourites :many
+-- The dashboard's "Ulubieńcy jury": per country that ever received a jury
+-- score, the mean of those jury points over the whole history, best average
+-- first. Only rows the dataset fills in count (jury_points IS NULL = the
+-- edition published no jury split, mostly before 2016), so this ranking covers
+-- fewer editions than ESCVoterFavourites. The 30-vote threshold the page
+-- documents is applied in Go, like there.
+SELECT v.to_country,
+       AVG(v.jury_points)::float8 AS avg_points,
+       COUNT(*)::int AS vote_count
+FROM esc_votes v
+WHERE v.jury_points IS NOT NULL
+GROUP BY v.to_country
+ORDER BY avg_points DESC, v.to_country;
