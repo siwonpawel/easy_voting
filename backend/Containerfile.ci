@@ -1,0 +1,36 @@
+# CI/production image for the Easy Voting backend, published to ghcr.io by
+# .github/workflows/docker.yml.
+#
+# backend/Containerfile is the local dev variant and copies the whole build
+# context, which includes the 25 MB escdata/ dataset. This one copies only the
+# packages the binaries compile against, so the build context stays small.
+# escdata/ is not embedded in the binaries: cmd/escimport reads it from disk at
+# import time (see backend/README.md, "ESC reference data").
+#
+#   podman build -f Containerfile.ci -t easy-voting-backend .
+
+FROM golang:1.27-alpine AS build
+WORKDIR /src
+ENV CGO_ENABLED=0
+COPY go.mod go.sum ./
+RUN go mod download
+# db/ holds the golang-migrate files embedded in the server binary (applied on
+# boot by internal/store.Migrate).
+COPY db ./db
+COPY internal ./internal
+COPY cmd ./cmd
+RUN go build -trimpath -ldflags="-s -w" -o /out/server ./cmd/server \
+ && go build -trimpath -ldflags="-s -w" -o /out/escimport ./cmd/escimport
+
+FROM alpine:3.22
+# ca-certificates: the server calls YouTube's oEmbed endpoint over HTTPS for the
+# create wizard (internal/voting/oembed.go).
+RUN apk add --no-cache ca-certificates \
+ && adduser -D -H -u 10001 appuser
+COPY --from=build /out/server /usr/local/bin/server
+# The one-shot ESC importer travels with the server so the reference data can be
+# loaded from the published image; the dataset itself is mounted, not bundled.
+COPY --from=build /out/escimport /usr/local/bin/escimport
+USER appuser
+EXPOSE 8080
+ENTRYPOINT ["server"]

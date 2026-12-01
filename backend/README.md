@@ -22,8 +22,9 @@ backend/
 ├── internal/voting/      # points scale + voting key logic (mirrors js/logic)
 ├── internal/store/           # Store interface + sqlc-backed PostgreSQL implementation
 ├── escdata/                  # the bundled ESC dataset (snapshot) + its provenance README
-├── Containerfile             # multi-stage podman build
-└── compose.yaml              # app + postgres:17-alpine stack
+├── Containerfile             # multi-stage podman build (dev: whole context)
+├── Containerfile.ci          # lean image for CI/ghcr (server + escimport only)
+└── compose.yaml              # dev stack: app + postgres:17-alpine, built locally
 ```
 
 ## Configuration (env vars)
@@ -305,6 +306,13 @@ podman-compose up -d --build   # or: podman compose up -d --build
 # app on http://localhost:8080, postgres not published to the host
 podman logs -f easy-voting-app
 ```
+
+That stack builds the image from source, which is what you want while changing
+the Go code. Released images are published to ghcr.io by
+`.github/workflows/docker.yml` and consumed by `compose.yaml` in the repository
+root (see the main [README](../README.md#container-images-ghcrio)); it builds
+`Containerfile.ci`, which copies only the packages the binaries need instead of
+the whole context (the 25 MB `escdata/` is not part of the image).
 
 `compose.yaml` runs `postgres:17-alpine` with a named volume
 (`easy-voting-pgdata`) for persistence, and the app with

@@ -38,6 +38,25 @@ The Go server can also serve the SPA itself: point its `STATIC_DIR` environment
 variable at the repository root (see `backend/README.md` for all options and
 the exposed port).
 
+### Prebuilt images
+
+`.github/workflows/docker.yml` publishes two images to ghcr.io on every push —
+`ghcr.io/<owner>/<repo>-backend` (from `backend/Containerfile.ci`) and
+`ghcr.io/<owner>/<repo>-frontend` (the static SPA in nginx, `Containerfile` at
+the repository root) — for `linux/amd64` and `linux/arm64`, tagged `latest`. The
+repository root's `compose.yaml` runs them with `postgres:17-alpine`:
+
+```bash
+podman compose up -d   # SPA on :8081, API on :8080, db not published
+```
+
+The frontend container is only the voter SPA; it reaches the API through the
+`api` query parameter (`http://localhost:8081/?v=…&api=http://localhost:8080`),
+and the organizer pages (`/create`, `/esc`, `/stats/{code}`, `/me`) live on the
+backend's own origin. `backend/compose.yaml` remains the local-build dev stack.
+`backend/escdata/` is not in the image — the bundled `escimport` binary reads it
+from a mounted volume, as described in the root `README.md`.
+
 ## The voting flow
 
 1. **Create** — the organizer opens the **`/create` wizard** on the backend and
