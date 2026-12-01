@@ -110,6 +110,11 @@ env vars are gone and `/dashboard` returns 404. The organizer side is:
   `Max-Age=2592000` (30 days), and **not**
   `Secure` — the app is meant to run on plain `http://localhost` too. Set
   `Secure` at your reverse proxy if you serve the panel over HTTPS.
+  Both lock pages — this panel and the personal `GET /me` dashboard — use
+  that one scheme, implemented once in `internal/api/authcookie.go`: the MAC
+  is keyed by the stored bcrypt hash and domain-separated by a message prefix
+  (`stats-panel:` here, `user-panel:` for `/me`), so neither cookie opens the
+  other page and neither needs a configured server secret.
   **After the voting's `deadline` has passed the panel opens without the
   PIN** (results are public once voting closes; the page notes
   "Głosowanie zakończone <deadline>"). The delete flow stays PIN-only even
@@ -273,12 +278,34 @@ through the canonical label built from the normalized record:
 - `GET /v/{code}` — public short link → 303 to
   `/?v=<videoIds>&api=<base>&c=<code>`; unknown code → 404. `<base>` is
   `PUBLIC_BASE_URL` when set, else the request's scheme+host.
-- `GET /me` — personal dashboard, always on, behind browser-native HTTP
-  Basic auth (`username:pin`): every submission the user ever sent, newest
-  first, across all votings, with the voting title and the ranked songs.
-  Wrong/missing credentials → 401 with
-  `WWW-Authenticate: Basic realm="easy-voting-user"`. Example:
-  `curl -u ola.n:1234 http://localhost:8080/me`.
+- `GET /me` (+ the `POST /me` login form) — the personal dashboard, always
+  on, unlocked by an **in-page login form** exactly like the stats panel (no
+  HTTP Basic auth, so no browser user/password popup). Without a valid
+  dashboard cookie `GET /me` answers 200 with a Polish login page
+  (`Twoje głosowania — zaloguj się`, fields `username` and `pin`, submit
+  "Zaloguj się"). `POST /me` bcrypt-compares the pair against the stored
+  `pin_hash`: wrong credentials re-render that page with "Nieprawidłowa nazwa
+  użytkownika lub PIN." and status 401, a correct pair sets the cookie and
+  303-redirects to `GET /me`. Unknown usernames and wrong PINs answer the
+  same page, so the form cannot enumerate accounts, and there is no
+  `WWW-Authenticate` header anywhere in this flow.
+  The cookie (`easy_voting_user`) is **stateless and needs no server
+  secret**, on the very same scheme as the panel's: its value is
+  `username.hmac` with
+  `hmac = hex(HMAC-SHA256(key: pin_hash, message: "user-panel:" + username))`.
+  The bcrypt hash is the MAC key, the server recomputes and constant-time
+  compares it on every request, and changing the PIN (a new hash) invalidates
+  outstanding cookies. Attributes: `HttpOnly`, `SameSite=Lax`, `Path=/me`,
+  `Max-Age=2592000` (30 days), and **not** `Secure` — the app is meant to run
+  on plain `http://localhost` too. The two cookies share the MAC scheme but
+  not their message prefix, so a stats cookie never opens a dashboard and
+  vice versa.
+  The page lists every submission the account ever sent, newest first, across
+  all votings, with the ranked songs and their points; each section's title
+  links to that voting's public short link `/v/{code}` (a submission whose
+  voting is no longer managed keeps its heading as the voting key, without a
+  link). Example: `curl -c jar -d 'username=ola.n&pin=1234'
+  http://localhost:8080/me && curl -b jar http://localhost:8080/me`.
 - `GET /api/esc/search?q=…&limit=…` — Eurovision reference data search behind
   the create-wizard picker: every whitespace token must match (accent-folded)
   a country name, performer or song, and a 4-digit token inside 1956–2030

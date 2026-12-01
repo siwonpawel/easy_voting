@@ -275,12 +275,10 @@ func TestPrivatePagesNoIndex(t *testing.T) {
 	if code, submitBody := submitWithAccount(t, ts, "aaaaaaaaaaa,bbbbbbbbbbb", "ola.n", "1234", "Ola", "aaaaaaaaaaa"); code != http.StatusCreated {
 		t.Fatalf("account vote: status = %d, body = %s", code, submitBody)
 	}
-	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/me", nil)
-	req.SetBasicAuth("ola.n", "1234")
-	status, body, _ = doRequest(t, ts, req)
+	status, body, _ = getWithCookie(t, ts, "/me", meLogin(t, ts, "ola.n", "1234"))
 	record("/me", "Twoje głosowania", status, body)
 
-	req, _ = http.NewRequest(http.MethodPost, ts.URL+"/stats/"+v.Code+"/delete", nil)
+	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/stats/"+v.Code+"/delete", nil)
 	req.AddCookie(cookie)
 	status, body, _ = doRequest(t, ts, req)
 	record("delete confirmation", "Usunąć głosowanie?", status, body)

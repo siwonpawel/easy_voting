@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -290,54 +291,233 @@ func TestAccountFieldValidation(t *testing.T) {
 
 // --- GET /me -------------------------------------------------------------------
 
-func TestMeAuth(t *testing.T) {
+// meLogin posts the dashboard's own login form (POST /me) and returns the
+// cookie it sets. It fails the test on anything but the expected 303.
+func meLogin(t *testing.T, ts *httptest.Server, username, pin string) *http.Cookie {
+	t.Helper()
+	status, body, hdr := postFormAuth(t, ts, "/me", "", "",
+		url.Values{"username": {username}, "pin": {pin}})
+	if status != http.StatusSeeOther {
+		t.Fatalf("dashboard login: status = %d, want 303 (body: %s)", status, body)
+	}
+	if got := hdr.Get("Location"); got != userCookiePath {
+		t.Errorf("login redirects to %q, want %q", got, userCookiePath)
+	}
+	for _, c := range (&http.Response{Header: hdr}).Cookies() {
+		if c.Name == userCookieName {
+			return c
+		}
+	}
+	t.Fatalf("login set no %q cookie (Set-Cookie: %v)", userCookieName, hdr.Values("Set-Cookie"))
+	return nil
+}
+
+// userPinHash is the stored bcrypt hash of a fake account, the MAC key of its
+// dashboard cookie.
+func userPinHash(t *testing.T, st *memStore, username string) string {
+	t.Helper()
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	u, ok := st.users[username]
+	if !ok {
+		t.Fatalf("the fake store has no account %q", username)
+	}
+	return u.PinHash
+}
+
+// TestMeLoginPage covers the lock itself: /me without a cookie answers the
+// in-page login form (200), never a browser-native Basic auth challenge.
+func TestMeLoginPage(t *testing.T) {
+	ts, _ := newTestServer(Config{})
+	defer ts.Close()
+
+	code, body, hdr := getWithCookie(t, ts, "/me", nil)
+	if code != http.StatusOK {
+		t.Errorf("no cookie: status = %d, want 200 login page", code)
+	}
+	if got := hdr.Get("WWW-Authenticate"); got != "" {
+		t.Errorf("WWW-Authenticate = %q, want none", got)
+	}
+	if got := hdr.Get("Content-Type"); !strings.Contains(got, "text/html") {
+		t.Errorf("Content-Type = %q", got)
+	}
+	for _, want := range []string{
+		`<header class="site-header">`,
+		"← Easy Voting",
+		"Twoje głosowania — zaloguj się",
+		`<form method="post" action="/me">`,
+		`name="username"`,
+		`type="password" name="pin"`,
+		`>Zaloguj się</button>`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("login page missing %q", want)
+		}
+	}
+	// Nothing of the dashboard leaks into the lock.
+	if strings.Contains(body, "Nie masz jeszcze żadnych głosów.") {
+		t.Errorf("login page renders the dashboard:\n%s", body)
+	}
+	if !strings.Contains(body, `<meta name="robots" content="noindex">`) {
+		t.Errorf("login page is indexable:\n%s", body)
+	}
+}
+
+// TestMeLoginRejectsBadCredentials: an unknown username, a wrong PIN and a
+// malformed pair all re-render the form with a Polish error, set no cookie and
+// answer 401 — the same answer for an unknown account, so /me cannot be used
+// to enumerate usernames.
+func TestMeLoginRejectsBadCredentials(t *testing.T) {
 	ts, _ := newTestServer(Config{})
 	defer ts.Close()
 
 	submitWithAccount(t, ts, "aaaaaaaaaaa", "ola.n", "1234", "Ola", "aaaaaaaaaaa")
 
-	check401 := func(name string, req *http.Request) {
+	check := func(name, username, pin, wantError string) {
 		t.Helper()
-		code, _, hdr := doRequest(t, ts, req)
+		code, body, hdr := postFormAuth(t, ts, "/me", "", "",
+			url.Values{"username": {username}, "pin": {pin}})
 		if code != http.StatusUnauthorized {
 			t.Errorf("%s: status = %d, want 401", name, code)
 		}
-		if got := hdr.Get("WWW-Authenticate"); got != `Basic realm="easy-voting-user"` {
-			t.Errorf("%s: WWW-Authenticate = %q", name, got)
+		if !strings.Contains(body, wantError) {
+			t.Errorf("%s: page missing %q:\n%s", name, wantError, body)
+		}
+		if !strings.Contains(body, `<form method="post" action="/me">`) {
+			t.Errorf("%s: the answer is not the login form:\n%s", name, body)
+		}
+		if got := hdr.Values("Set-Cookie"); len(got) != 0 {
+			t.Errorf("%s: set a cookie on failure: %v", name, got)
+		}
+		if got := hdr.Get("WWW-Authenticate"); got != "" {
+			t.Errorf("%s: WWW-Authenticate = %q, want none", name, got)
 		}
 	}
+	check("wrong pin", "ola.n", "0000", invalidLoginMsg)
+	check("unknown user", "ghost", "1234", invalidLoginMsg)
+	check("short username", "ab", "1234", "Podaj nazwę użytkownika")
+	check("bad pin shape", "ola.n", "12ab", "Podaj nazwę użytkownika")
+	check("empty form", "", "", "Podaj nazwę użytkownika")
 
-	// No credentials.
-	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/me", nil)
-	check401("no creds", req)
-	// Unknown user.
-	req, _ = http.NewRequest(http.MethodGet, ts.URL+"/me", nil)
-	req.SetBasicAuth("ghost", "1234")
-	check401("unknown user", req)
-	// Wrong pin.
-	req, _ = http.NewRequest(http.MethodGet, ts.URL+"/me", nil)
-	req.SetBasicAuth("ola.n", "0000")
-	check401("wrong pin", req)
-
-	// Correct credentials -> 200 with the user's page.
-	req, _ = http.NewRequest(http.MethodGet, ts.URL+"/me", nil)
-	req.SetBasicAuth("ola.n", "1234")
-	code, body, hdr := doRequest(t, ts, req)
-	if code != http.StatusOK {
-		t.Fatalf("status = %d", code)
+	// The typed username survives the error so the form can be retried.
+	_, body, _ := postFormAuth(t, ts, "/me", "", "", url.Values{"username": {"ghost"}, "pin": {"1234"}})
+	if !strings.Contains(body, `value="ghost"`) {
+		t.Errorf("the retried form does not keep the username:\n%s", body)
 	}
-	if got := hdr.Get("Content-Type"); !strings.Contains(got, "text/html") {
-		t.Errorf("Content-Type = %q", got)
-	}
-	for _, want := range []string{"Twoje głosowania", "Ola", "12 pkt"} {
-		if !strings.Contains(body, want) {
-			t.Errorf("page missing %q", want)
-		}
-	}
-	// The route is always on — even with the admin dashboard disabled
-	// (which is the default here: no DASHBOARD_USER/PASS set).
 }
 
+// TestMeCookieFlow covers the documented cookie and the dashboard it opens:
+// "username.hmac" (HMAC-SHA256 keyed by the stored bcrypt hash, message
+// "user-panel:"+username), Path=/me, 30 days, HttpOnly, SameSite=Lax, not
+// Secure.
+func TestMeCookieFlow(t *testing.T) {
+	ts, st := newTestServer(Config{})
+	defer ts.Close()
+
+	submitWithAccount(t, ts, "aaaaaaaaaaa", "ola.n", "1234", "Ola", "aaaaaaaaaaa")
+
+	cookie := meLogin(t, ts, "ola.n", "1234")
+	if want := "ola.n." + userToken(userPinHash(t, st, "ola.n"), "ola.n"); cookie.Value != want {
+		t.Errorf("cookie value = %q, want %q", cookie.Value, want)
+	}
+	for _, c := range []struct {
+		name string
+		ok   bool
+		why  string
+	}{
+		{"Path", cookie.Path == userCookiePath, "Path = " + cookie.Path},
+		{"HttpOnly", cookie.HttpOnly, "cookie is not HttpOnly"},
+		{"SameSite", cookie.SameSite == http.SameSiteLaxMode, "cookie SameSite is not Lax"},
+		{"MaxAge", cookie.MaxAge == authCookieMaxAge, "cookie is not a 30-day cookie"},
+		{"Secure", !cookie.Secure, "cookie is Secure; the app also runs on http://localhost"},
+	} {
+		if !c.ok {
+			t.Errorf("%s: %s", c.name, c.why)
+		}
+	}
+
+	code, body, hdr := getWithCookie(t, ts, "/me", cookie)
+	if code != http.StatusOK {
+		t.Fatalf("dashboard with cookie: status = %d", code)
+	}
+	if got := hdr.Get("WWW-Authenticate"); got != "" {
+		t.Errorf("dashboard sent WWW-Authenticate = %q", got)
+	}
+	for _, want := range []string{"Twoje głosowania", "Ola", "12 pkt", "Poza rankingiem: 0"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("dashboard missing %q", want)
+		}
+	}
+	if strings.Contains(body, `action="/me"`) {
+		t.Errorf("the dashboard still shows the login form:\n%s", body)
+	}
+}
+
+// TestMePinChangeInvalidatesCookie: the cookie is keyed by the stored hash, so
+// a new PIN (a new hash) ends every session opened with the old one.
+func TestMePinChangeInvalidatesCookie(t *testing.T) {
+	ts, st := newTestServer(Config{})
+	defer ts.Close()
+
+	submitWithAccount(t, ts, "aaaaaaaaaaa", "ola.n", "1234", "Ola", "aaaaaaaaaaa")
+	cookie := meLogin(t, ts, "ola.n", "1234")
+
+	hash, err := bcrypt.GenerateFromPassword([]byte("5678"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.mu.Lock()
+	st.users["ola.n"].PinHash = string(hash)
+	st.mu.Unlock()
+
+	code, body, _ := getWithCookie(t, ts, "/me", cookie)
+	if code != http.StatusOK || !strings.Contains(body, "Twoje głosowania — zaloguj się") {
+		t.Errorf("stale cookie: status = %d, want the login page again", code)
+	}
+	if strings.Contains(body, "12 pkt") {
+		t.Errorf("a stale cookie still opened the dashboard:\n%s", body)
+	}
+}
+
+// TestMeRejectsForgedCookies covers the MAC: no value, no MAC, a truncated or
+// wrong MAC, another account's MAC and a swapped username all answer the login
+// page instead of the dashboard.
+func TestMeRejectsForgedCookies(t *testing.T) {
+	ts, st := newTestServer(Config{})
+	defer ts.Close()
+
+	submitWithAccount(t, ts, "aaaaaaaaaaa", "ola.n", "1234", "Ola", "aaaaaaaaaaa")
+	submitWithAccount(t, ts, "ccccccccccc,ddddddddddd", "ola.two", "1234", "Ola", "ccccccccccc")
+
+	olaHash := userPinHash(t, st, "ola.n")
+	twoHash := userPinHash(t, st, "ola.two")
+	cases := []struct {
+		name  string
+		value string
+	}{
+		{"empty", ""},
+		{"username only", "ola.n"},
+		{"trailing dot", "ola.n."},
+		{"wrong hmac", "ola.n." + strings.Repeat("0", 64)},
+		{"truncated hmac", "ola.n." + userToken(olaHash, "ola.n")[:32]},
+		{"another account's hmac", "ola.n." + userToken(twoHash, "ola.two")},
+		{"username swapped, hmac kept", "ola.two." + userToken(olaHash, "ola.n")},
+		{"unknown account", "ghost." + userToken(olaHash, "ola.n")},
+	}
+	for _, tc := range cases {
+		code, body, _ := getWithCookie(t, ts, "/me", &http.Cookie{Name: userCookieName, Value: tc.value})
+		if code != http.StatusOK || !strings.Contains(body, "Twoje głosowania — zaloguj się") {
+			t.Errorf("%s: status = %d, want the login page", tc.name, code)
+		}
+		if strings.Contains(body, "12 pkt") {
+			t.Errorf("%s: a forged cookie opened the dashboard:\n%s", tc.name, body)
+		}
+	}
+}
+
+// TestMeRendersSubmissionsAcrossVotings: every voting section links its title
+// to that voting's public short link /v/{code}; a submission without a managed
+// voting keeps its heading but has no link.
 func TestMeRendersSubmissionsAcrossVotings(t *testing.T) {
 	ts, st := newTestServer(Config{})
 	defer ts.Close()
@@ -350,9 +530,7 @@ func TestMeRendersSubmissionsAcrossVotings(t *testing.T) {
 	postJSON(t, ts, "/api/votings/eeeeeeeeeee,ffffffffffg/submissions",
 		`{"voter":"Ola","username":"ola.n","pin":"1234","ranked":[{"id":"eeeeeeeeeee","artist":"E","title":"EE"}],"unranked":[{"id":"ffffffffffg","artist":"","title":""}]}`)
 
-	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/me", nil)
-	req.SetBasicAuth("ola.n", "1234")
-	code, body, _ := doRequest(t, ts, req)
+	code, body, _ := getWithCookie(t, ts, "/me", meLogin(t, ts, "ola.n", "1234"))
 	if code != http.StatusOK {
 		t.Fatalf("status = %d", code)
 	}
@@ -360,14 +538,18 @@ func TestMeRendersSubmissionsAcrossVotings(t *testing.T) {
 	if !strings.Contains(body, `<header class="site-header">`) || !strings.Contains(body, "← Easy Voting") {
 		t.Errorf("/me has no site header")
 	}
-	// Titles resolved from the managed votings, the codeless one falls
-	// back to its voting key; sections are newest first.
-	if !strings.Contains(body, "Ćwierćfinał 1") || !strings.Contains(body, "Ćwierćfinał 2") {
-		t.Errorf("managed voting titles missing:\n%s", body)
+	// Titles resolved from the managed votings link to their short link; the
+	// codeless one falls back to its voting key, without a link.
+	if want := `<h2><a href="/v/` + created1.Code + `">Ćwierćfinał 1</a></h2>`; !strings.Contains(body, want) {
+		t.Errorf("/me missing %q:\n%s", want, body)
 	}
-	if !strings.Contains(body, "eeeeeeeeeee") {
-		t.Errorf("codeless voting key missing")
+	if want := `<h2><a href="/v/` + created2.Code + `">Ćwierćfinał 2</a></h2>`; !strings.Contains(body, want) {
+		t.Errorf("/me missing %q:\n%s", want, body)
 	}
+	if want := "Głosowanie: <code>eeeeeeeeeee,ffffffffffg</code>"; !strings.Contains(body, want) {
+		t.Errorf("/me missing %q", want)
+	}
+	// Sections are newest first.
 	idx1 := strings.Index(body, "Ćwierćfinał 1")
 	idx2 := strings.Index(body, "Ćwierćfinał 2")
 	idx3 := strings.Index(body, "eeeeeeeeeee")
@@ -377,30 +559,23 @@ func TestMeRendersSubmissionsAcrossVotings(t *testing.T) {
 	if !strings.Contains(body, "Poza rankingiem: 1") {
 		t.Errorf("unranked count missing")
 	}
-	_ = body
-	_ = created1
-	_ = created2
 }
 
 func TestMeEmptyState(t *testing.T) {
 	ts, st := newTestServer(Config{})
 	defer ts.Close()
-	// A user exists (created through a vote) but the empty state is about
-	// submissions; use a fresh user via store-level creation through a vote
-	// then delete its submission is overkill — instead check a user with no
-	// submissions: create account via a vote in voting X, then verify the
-	// page of a second user created directly in the fake.
+	// An account that never voted (created directly in the fake): the empty
+	// state is about submissions, not about the login.
 	st.mu.Lock()
 	hash, err := bcrypt.GenerateFromPassword([]byte("9911"), bcrypt.MinCost)
 	if err != nil {
+		st.mu.Unlock()
 		t.Fatal(err)
 	}
 	st.users["pusto"] = &fakeUser{Username: "pusto", PinHash: string(hash), DisplayName: "Pusto"}
 	st.mu.Unlock()
 
-	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/me", nil)
-	req.SetBasicAuth("pusto", "9911")
-	code, body, _ := doRequest(t, ts, req)
+	code, body, _ := getWithCookie(t, ts, "/me", meLogin(t, ts, "pusto", "9911"))
 	if code != http.StatusOK {
 		t.Fatalf("status = %d", code)
 	}
@@ -419,9 +594,7 @@ func TestMeWorksAlongsideStaticDir(t *testing.T) {
 
 	submitWithAccount(t, ts, "aaaaaaaaaaa", "ola.n", "1234", "Ola", "aaaaaaaaaaa")
 
-	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/me", nil)
-	req.SetBasicAuth("ola.n", "1234")
-	code, _, _ := doRequest(t, ts, req)
+	code, _, _ := getWithCookie(t, ts, "/me", meLogin(t, ts, "ola.n", "1234"))
 	if code != http.StatusOK {
 		t.Errorf("/me with STATIC_DIR set: status = %d, want 200", code)
 	}

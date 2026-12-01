@@ -310,7 +310,8 @@ func (q *Queries) ListUserSubmissionVotes(ctx context.Context, userID *string) (
 }
 
 const listUserSubmissions = `-- name: ListUserSubmissions :many
-SELECT s.id, s.created_at, s.voting_key, COALESCE(v.title, '') AS voting_title, s.voter
+SELECT s.id, s.created_at, s.voting_key, COALESCE(v.code, '') AS voting_code,
+	COALESCE(v.title, '') AS voting_title, s.voter
 FROM submissions s
 LEFT JOIN votings v ON v.code = s.voting_code
 WHERE s.user_id = $1
@@ -321,10 +322,13 @@ type ListUserSubmissionsRow struct {
 	ID          int64
 	CreatedAt   pgtype.Timestamptz
 	VotingKey   string
+	VotingCode  string
 	VotingTitle string
 	Voter       string
 }
 
+// One user's whole history (/me): every submission it ever sent, with the
+// managed voting's short code and title when the submission is linked to one.
 func (q *Queries) ListUserSubmissions(ctx context.Context, userID *string) ([]ListUserSubmissionsRow, error) {
 	rows, err := q.db.Query(ctx, listUserSubmissions, userID)
 	if err != nil {
@@ -338,6 +342,7 @@ func (q *Queries) ListUserSubmissions(ctx context.Context, userID *string) ([]Li
 			&i.ID,
 			&i.CreatedAt,
 			&i.VotingKey,
+			&i.VotingCode,
 			&i.VotingTitle,
 			&i.Voter,
 		); err != nil {

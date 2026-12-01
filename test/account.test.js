@@ -205,3 +205,34 @@ test('app.js logs in on the main page and locks the dialog to that account', asy
   // The login panel belongs to the main page only.
   assert.match(app, /els\.account\.hidden = hasVoting \|\| ui\.accountBase === null/);
 });
+
+test('the logged-in panel links to the personal dashboard', async () => {
+  const html = await readFile(new URL('../index.html', import.meta.url), 'utf8');
+  // The link ships inside the session block, which is hidden until the voter
+  // logs in — renderAccount reveals it together with the greeting.
+  const session = html.match(/<div id="account-session" class="account-session" hidden>([\s\S]*?)<\/div>/);
+  assert.ok(session, 'the panel has no hidden #account-session block');
+  const link = session[1].match(/<a id="account-me-link"[^>]*>[\s\S]*?<\/a\s*>/);
+  assert.ok(link, 'the session block has no #account-me-link');
+  assert.match(link[0], /target="_blank"/);
+  assert.match(link[0], /rel="noopener noreferrer"/);
+  assert.match(link[0], />Twoje głosowania</);
+
+  const app = await readFile(new URL('../js/app.js', import.meta.url), 'utf8');
+  assert.match(app, /accountMeLink: \$\('#account-me-link'\)/);
+  // The href follows the ?api= base, so the cookie of that backend is sent.
+  assert.match(app, /els\.accountMeLink\.href = `\$\{ui\.accountBase \?\? ''\}\/me`/);
+  assert.match(app, /els\.accountSession\.hidden = !account/);
+});
+
+test('the send dialog links to the dashboard instead of spelling out a login', async () => {
+  const app = await readFile(new URL('../js/app.js', import.meta.url), 'utf8');
+  const hint = app.match(/<p class="me-hint">([\s\S]*?)<\/p>/);
+  assert.ok(hint, 'the send dialog has no .me-hint');
+  assert.match(hint[1], /href="\$\{esc\(`\$\{ui\.apiBase\}\/me`\)\}"/);
+  assert.match(hint[1], />Twoje głosowania</);
+  // The dashboard asks for the credentials on its own page now, so the hint
+  // does not instruct anyone to log in with them here.
+  assert.ok(!hint[1].includes('nazwa użytkownika + PIN'), 'the hint still spells out the login');
+  assert.ok(!app.includes('nazwa użytkownika + PIN'), 'app.js still spells out the login');
+});

@@ -363,8 +363,8 @@ func TestStatsPanelCookieFlow(t *testing.T) {
 	if cookie.SameSite != http.SameSiteLaxMode {
 		t.Errorf("cookie SameSite = %v, want Lax", cookie.SameSite)
 	}
-	if cookie.MaxAge != statsCookieMaxAge {
-		t.Errorf("cookie MaxAge = %d, want %d", cookie.MaxAge, statsCookieMaxAge)
+	if cookie.MaxAge != authCookieMaxAge {
+		t.Errorf("cookie MaxAge = %d, want %d", cookie.MaxAge, authCookieMaxAge)
 	}
 	if cookie.Secure {
 		t.Errorf("cookie is Secure; the app also runs on http://localhost")

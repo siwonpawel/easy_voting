@@ -887,7 +887,7 @@ function votingKey() {
  * that an existing username keeps its PIN. Shown while the box is off.
  */
 const ACCOUNT_HINT =
-  'Nowa nazwa zakłada konto, a istniejąca wymaga jej dotychczasowego PIN-u. Z kontem zobaczysz historię wszystkich swoich głosowań (panel „Twoje głosowania”, nazwa + PIN).';
+  'Nowa nazwa zakłada konto, a istniejąca wymaga jej dotychczasowego PIN-u. Z kontem zobaczysz historię wszystkich swoich głosowań (panel „Twoje głosowania”).';
 
 /**
  * The standings chart's palette, taken from the ESC year pages
@@ -911,8 +911,6 @@ function setupSendFeature() {
   els.resetBtn.before(button);
   button.addEventListener('click', openSendDialog);
 
-  // ui.apiBase is a validated http(s) URL, so its origin always parses.
-  const meOrigin = new URL(ui.apiBase).origin;
   const dialog = document.createElement('dialog');
   dialog.id = 'send-dialog';
   dialog.className = 'send-dialog';
@@ -956,7 +954,7 @@ function setupSendFeature() {
       </div>
     </div>
     <p id="account-validation" class="account-validation" role="status" aria-live="polite" hidden></p>
-    <p class="me-hint">Zaloguj się na <a href="${esc(`${ui.apiBase}/me`)}" target="_blank" rel="noopener noreferrer">${esc(meOrigin)}</a> (nazwa użytkownika + PIN), aby zobaczyć wszystkie swoje głosowania.</p>
+    <p class="me-hint">Wszystkie swoje głosowania znajdziesz w panelu <a href="${esc(`${ui.apiBase}/me`)}" target="_blank" rel="noopener noreferrer">Twoje głosowania</a>.</p>
     <div class="dialog-actions">
       <button class="btn btn-primary" id="send-submit-btn" type="button" disabled>Wyślij</button>
       <button class="btn btn-ghost" id="show-history-btn" type="button" disabled>Pokaż historię</button>
