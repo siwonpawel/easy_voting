@@ -1358,6 +1358,11 @@ func TestESCCountryPage(t *testing.T) {
 		`yAxisID: "y"`, `yAxisID: "y2"`, `type: "line"`,
 		`y2: { position: "right", reverse: true, min: 1`,
 		`interaction: { mode: "index", intersect: false }`,
+		// Winning editions are painted gold in both series, derived from the
+		// places array in the script (no extra payload), and the hint says so.
+		"Złote słupki i złote punkty to zwycięskie edycje (miejsce 1)",
+		`var wonFinal = function (i) { return results.places[i] === 1; };`,
+		`backgroundColor: barColour`, `pointBackgroundColor: pointColour`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("country page missing %q", want)

@@ -1046,7 +1046,7 @@ var escCountryTemplate = template.Must(template.New("escCountry").Parse(`<!DOCTY
 <section>
   <h3>Wyniki w finale według roku</h3>
   {{if .ResultsJSON}}
-  <p class="hint">Punkty w finale (słupki, lewa oś) i miejsce w finale (linia, prawa oś — odwrócona, więc pierwsze miejsce jest na górze) w każdym roku. Oś pokrywa wszystkie edycje, także te bez udziału; lata bez finału (brak udziału, brak awansu, odwołane 2020) zostają puste. Wymaga JavaScriptu.</p>
+  <p class="hint">Punkty w finale (słupki, lewa oś) i miejsce w finale (linia, prawa oś — odwrócona, więc pierwsze miejsce jest na górze) w każdym roku. Złote słupki i złote punkty to zwycięskie edycje (miejsce 1). Oś pokrywa wszystkie edycje, także te bez udziału; lata bez finału (brak udziału, brak awansu, odwołane 2020) zostają puste. Wymaga JavaScriptu.</p>
   <div class="esc-chart" style="height: {{.ResultsH}}px"><canvas id="esc-country-results" role="img" aria-label="Wyniki w finale według roku — {{.Name}}"></canvas></div>
   {{else}}
   <p class="hint">Ten kraj nie ma żadnego wyniku w finale w bazie — w edycjach, w których startował, zatrzymał się w półfinale.</p>
@@ -1080,7 +1080,7 @@ var escCountryTemplate = template.Must(template.New("escCountry").Parse(`<!DOCTY
 (function () {
   if (typeof Chart === "undefined") return;
   var GRID = "#2c2c44", TICKS = "#a6a6c3", LEGEND = "#c3c3dd";
-  var GOLD = "#ffd76e", BAR = "rgba(90,90,140,.85)";
+  var GOLD = "#ffd76e", BAR = "rgba(90,90,140,.85)", LINE = "#7fb3ff";
   {{if .VoteReceived}}
   var received = {{.VoteReceived}};
   {{end}}
@@ -1096,6 +1096,15 @@ var escCountryTemplate = template.Must(template.New("escCountry").Parse(`<!DOCTY
     var note = results.notes[items[0].dataIndex];
     return note ? [note] : [];
   };
+  /* A winning edition is a final place of 1; both series mark those years in
+     the same gold the year page uses for top places, so the colour reads as
+     "won" wherever it shows up. */
+  var wonFinal = function (i) { return results.places[i] === 1; };
+  var barColour = function (ctx) { return wonFinal(ctx.dataIndex) ? GOLD : BAR; };
+  var pointColour = function (ctx) { return wonFinal(ctx.dataIndex) ? GOLD : LINE; };
+  var pointSize = function (base) {
+    return function (ctx) { return wonFinal(ctx.dataIndex) ? base + 2 : base; };
+  };
   /* One chart, two axes: the final points as bars on the left linear axis and
      the final place as a line on its own reversed right axis, so place 1 sits
      on top. Both series carry null for the years the country was not in the
@@ -1106,10 +1115,12 @@ var escCountryTemplate = template.Must(template.New("escCountry").Parse(`<!DOCTY
       type: "bar",
       data: { labels: results.labels, datasets: [
         { type: "bar", label: "Punkty w finale", data: results.points, yAxisID: "y",
-          backgroundColor: BAR, borderRadius: 3 },
+          backgroundColor: barColour, borderRadius: 3 },
         { type: "line", label: "Miejsce w finale", data: results.places, yAxisID: "y2",
-          borderColor: GOLD, backgroundColor: GOLD, borderWidth: 2, fill: false,
-          spanGaps: false, tension: 0, pointRadius: 3, pointHoverRadius: 5 }
+          borderColor: LINE, backgroundColor: LINE, borderWidth: 2, fill: false,
+          spanGaps: false, tension: 0,
+          pointBackgroundColor: pointColour, pointBorderColor: pointColour,
+          pointRadius: pointSize(3), pointHoverRadius: pointSize(5) }
       ] },
       options: {
         responsive: true,
@@ -1123,8 +1134,8 @@ var escCountryTemplate = template.Must(template.New("escCountry").Parse(`<!DOCTY
           /* The place axis runs downwards (place 1 on top) and keeps its grid
              off, so it cannot be read as the points grid. */
           y2: { position: "right", reverse: true, min: 1, grid: { display: false },
-                ticks: { color: GOLD, precision: 0 },
-                title: { display: true, text: "Miejsce", color: GOLD } }
+                ticks: { color: LINE, precision: 0 },
+                title: { display: true, text: "Miejsce", color: LINE } }
         },
         plugins: {
           legend: { labels: { color: LEGEND } },
