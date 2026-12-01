@@ -905,41 +905,56 @@ func TestESCYearPage(t *testing.T) {
 	if strings.Contains(body, "/esc/2024") {
 		t.Error("year page must not link to a non-existent next edition")
 	}
-	// The chart block: datasets for the points chart (with the averages of
-	// the last 10 editions), and — because the fake's 2023 final has televote/jury
-	// points and running slots — the split, diff, running-order and
-	// jury×televote scatter charts too.
+	// The chart block: one merged points chart (with the averages of the last
+	// 10 editions) whose datasets — because the fake's 2023 final has
+	// televote/jury points — are the stacked televote and jury halves plus the
+	// average markers, then the diff, running-order and jury×televote scatter
+	// charts.
 	for _, want := range []string{
-		`id="esc-chart-points"`, `id="esc-chart-split"`,
+		`id="esc-chart-points"`,
+		`aria-label="Punkty finalistów (teległosy i jury) na tle średniej z ostatnich 15 lat"`,
 		`id="esc-chart-diff"`, `id="esc-chart-running"`, `id="esc-chart-scatter"`,
 		`"points":[583,526,93]`, `"averages":[214,150,60]`, `"running":[9,13,4]`,
+		`label: "Teległosy"`, `label: "Głosy jury"`, `stack: "bars"`, `stack: "marker"`,
 		"Teległosy − jury", "Punkty wg kolejności występów",
-		`label: "Średnia z ostatnich 10 lat"`,
-		"na tle średniej z ich ostatnich 10 lat",
+		`label: "Średnia z ostatnich 15 lat"`,
+		"na tle średniej z ich ostatnich 15 lat",
+		"teległosy i jury jako składowe wyniku",
 		`<select id="esc-chart-avg">`,
-		`<option value="10" selected>`,
+		`<option value="15" selected>`,
 		"chart.umd.js",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("charts missing %q", want)
 		}
 	}
+	// The televote/jury halves are no longer a chart of their own: they are
+	// stacked into the points chart, so its canvas is the only place for them.
+	if strings.Contains(body, `id="esc-chart-split"`) {
+		t.Error("2023 page still has a separate split chart canvas")
+	}
 	if strings.Contains(body, "Średnia historyczna") || strings.Contains(body, "historycznej średniej") {
 		t.Error("charts still label the baseline as the historical average")
 	}
-	// The averages are the ones of the last 10 editions, not all-time: the
+	// The averages are the ones of the last 15 editions, not all-time: the
 	// page must ask for them with the edition's own year and that window.
-	if fake.avgYear != 2023 || fake.avgWindow != 10 {
-		t.Errorf("averages asked for year %d window %d, want 2023/10", fake.avgYear, fake.avgWindow)
+	if fake.avgYear != 2023 || fake.avgWindow != 15 {
+		t.Errorf("averages asked for year %d window %d, want 2023/15", fake.avgYear, fake.avgWindow)
 	}
-	// 1969 has no televote/jury split: points and running-order charts only.
+	// 1969 has no televote/jury split: the merged points chart falls back to the
+	// single total bar, and only the running-order chart joins it.
 	_, body69, _ := get(t, ts, "/esc/1969")
-	for _, want := range []string{`id="esc-chart-points"`, `id="esc-chart-running"`, `"running":[`} {
+	for _, want := range []string{`id="esc-chart-points"`, `id="esc-chart-running"`, `"running":[`,
+		`label: "Punkty w finale"`} {
 		if !strings.Contains(body69, want) {
 			t.Errorf("1969 page missing %q", want)
 		}
 	}
-	for _, unwanted := range []string{`id="esc-chart-split"`, `id="esc-chart-diff"`, `id="esc-chart-scatter"`} {
+	// The script is shared, so the chart data is what tells the two cases
+	// apart: without the televote/jury points the merged chart has no halves
+	// to stack.
+	for _, unwanted := range []string{`id="esc-chart-split"`, `id="esc-chart-diff"`, `id="esc-chart-scatter"`,
+		`"tele":[`, `"jury":[`} {
 		if strings.Contains(body69, unwanted) {
 			t.Errorf("1969 page must not show %q", unwanted)
 		}
@@ -1068,7 +1083,7 @@ func TestParseESCAvgWindow(t *testing.T) {
 		raw  string
 		want int
 	}{
-		{"", 10}, {"abc", 10}, {" 7 ", 7}, {"2", 2}, {"10", 10}, {"20", 20},
+		{"", 15}, {"abc", 15}, {" 7 ", 7}, {"2", 2}, {"10", 10}, {"20", 20},
 		{"1", 2}, {"0", 2}, {"-3", 2}, {"21", 20}, {"999", 20},
 	} {
 		if got := parseESCAvgWindow(tc.raw); got != tc.want {
@@ -1142,6 +1157,18 @@ func TestESCYearPageSharedFirstPlaces(t *testing.T) {
 	// Table row, phone card and the vote-split pick label.
 	if got := strings.Count(body, "Boom Bang-a-Bang"); got != 3 {
 		t.Fatalf("1969 page should contain the four winners in table and cards, got %d mentions of one", got)
+	}
+	// The merged points chart and the running-order chart still draw, but the
+	// split/diff/scatter charts need televote/jury points this edition lacks.
+	for _, want := range []string{`id="esc-chart-points"`, `id="esc-chart-running"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("1969 page missing %q", want)
+		}
+	}
+	for _, unwanted := range []string{`id="esc-chart-split"`, `id="esc-chart-diff"`, `id="esc-chart-scatter"`} {
+		if strings.Contains(body, unwanted) {
+			t.Errorf("1969 page must not show %q", unwanted)
+		}
 	}
 	if got := strings.Count(body, `<tr class="top3">`); got != 4 {
 		t.Errorf("winner rows = %d, want 4", got)

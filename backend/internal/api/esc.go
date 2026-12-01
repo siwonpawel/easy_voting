@@ -28,11 +28,11 @@ const (
 )
 
 // The points chart draws each finalist against its country's average final
-// points over a window of editions before the browsed one: 10 by default, and
-// the page's select offers every width from escAvgWindowMin to
+// points over a window of editions before the browsed one: 15 by default,
+// and the page's select offers every width from escAvgWindowMin to
 // escAvgWindowMax.
 const (
-	escAvgWindowDefault = 10
+	escAvgWindowDefault = 15
 	escAvgWindowMin     = 2
 	escAvgWindowMax     = 20
 )
@@ -507,12 +507,11 @@ var escYearTemplate = template.Must(template.New("escYear").Parse(`<!DOCTYPE htm
 {{if .ChartsJSON}}
 <section>
   <h3>Wykresy</h3>
-  <p class="hint">Punkty finalistów na tle średniej z ich ostatnich {{.AvgWindow}} lat, teległosy i jury jako składowe wyniku, ich różnica, punkty wg kolejności występów oraz zestawienie głosów jury z teległosami. Wykresy wymagają JavaScriptu.</p>
+  <p class="hint">Punkty finalistów {{if .HasSplit}}— teległosy i jury jako składowe wyniku — {{end}}na tle średniej z ich ostatnich {{.AvgWindow}} lat{{if .HasSplit}}. Osobno różnica teległosów i głosów jury, punkty wg kolejności występów oraz zestawienie głosów jury z teległosami{{else if .HasRunning}}. Osobno punkty wg kolejności występów{{end}}. Wykresy wymagają JavaScriptu.</p>
   <p class="esc-avg-window"><label for="esc-chart-avg">Średnia z ostatnich</label>
     <select id="esc-chart-avg">{{range .AvgWindows}}<option value="{{.}}"{{if eq . $.AvgWindow}} selected{{end}}>{{.}}</option>{{end}}</select> lat</p>
-  <div class="esc-chart" style="height: {{.ChartH}}px"><canvas id="esc-chart-points" role="img" aria-label="Punkty finalistów na tle średniej z ich ostatnich {{.AvgWindow}} lat"></canvas></div>
+  <div class="esc-chart" style="height: {{.ChartH}}px"><canvas id="esc-chart-points" role="img" aria-label="Punkty finalistów {{if .HasSplit}}(teległosy i jury) {{end}}na tle średniej z ostatnich {{.AvgWindow}} lat"></canvas></div>
   {{if .HasSplit}}
-  <div class="esc-chart" style="height: {{.ChartH}}px"><canvas id="esc-chart-split" role="img" aria-label="Teległosy i głosy jury finalistów"></canvas></div>
   <div class="esc-chart" style="height: {{.ChartH}}px"><canvas id="esc-chart-diff" role="img" aria-label="Różnica teległosów i głosów jury finalistów"></canvas></div>
   {{end}}
   {{if .HasRunning}}
@@ -561,33 +560,34 @@ var escYearTemplate = template.Must(template.New("escYear").Parse(`<!DOCTYPE htm
     },
     plugins: { legend: { labels: { color: LEGEND } } }
   };
+  // One chart for the finalist points. A split edition stacks its televote and
+  // jury halves into the final total (their sum is data.points); an older one
+  // draws the single total bar. The average baseline rides along as gold
+  // diamonds and must stay out of the bar stack, so it gets its own "marker"
+  // stack group while the bars share "bars": with a stacked scale, datasets
+  // only add up inside the same group.
   var c1 = document.getElementById("esc-chart-points");
   if (c1) {
+    var bars = [], pointsOpts = opts;
+    if (data.tele) {
+      bars = [
+        { label: "Teległosy", data: data.tele, backgroundColor: TELE, borderRadius: 3, stack: "bars" },
+        { label: "Głosy jury", data: data.jury, backgroundColor: JURY, borderRadius: 3, stack: "bars" }
+      ];
+      pointsOpts = JSON.parse(JSON.stringify(opts));
+      pointsOpts.scales.x.stacked = true;
+      pointsOpts.scales.y.stacked = true;
+    } else {
+      bars = [{ label: "Punkty w finale", data: data.points,
+                backgroundColor: BAR, borderRadius: 3 }];
+    }
+    bars.push({ type: "line", label: "Średnia z ostatnich {{.AvgWindow}} lat", data: data.averages,
+      stack: "marker", showLine: false, pointStyle: "rectRot", pointRadius: 6,
+      pointHoverRadius: 8, borderColor: "transparent", backgroundColor: GOLD });
     new Chart(c1, {
       type: "bar",
-      data: { labels: data.labels, datasets: [
-        { label: "Punkty w finale", data: data.points,
-          backgroundColor: BAR, borderRadius: 3 },
-        { type: "line", label: "Średnia z ostatnich {{.AvgWindow}} lat", data: data.averages,
-          showLine: false, pointStyle: "rectRot", pointRadius: 6,
-          pointHoverRadius: 8, borderColor: "transparent",
-          backgroundColor: GOLD }
-      ]},
-      options: opts
-    });
-  }
-  var c2 = document.getElementById("esc-chart-split");
-  if (c2 && data.tele) {
-    var stacked = JSON.parse(JSON.stringify(opts));
-    stacked.scales.x.stacked = true;
-    stacked.scales.y.stacked = true;
-    new Chart(c2, {
-      type: "bar",
-      data: { labels: data.labels, datasets: [
-        { label: "Teległosy", data: data.tele, backgroundColor: TELE, borderRadius: 3 },
-        { label: "Głosy jury", data: data.jury, backgroundColor: JURY, borderRadius: 3 }
-      ]},
-      options: stacked
+      data: { labels: data.labels, datasets: bars },
+      options: pointsOpts
     });
   }
   // Televote minus jury, one diverging bar per finalist: cyan to the right
@@ -926,7 +926,7 @@ func (s *Server) handleESCIndex(w http.ResponseWriter, r *http.Request) {
 
 // handleESCYear renders one edition: final table, semi-final tables and the
 // plain line-up of editions without results. The chart baseline covers the
-// ?avg= editions before it (10 by default).
+// ?avg= editions before it (15 by default).
 func (s *Server) handleESCYear(w http.ResponseWriter, r *http.Request) {
 	if s.esc == nil {
 		renderESCPage(w, escNoticeTemplate, nil)
