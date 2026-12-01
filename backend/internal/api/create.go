@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"html/template"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -38,13 +39,18 @@ func countryYearKey(country, year string) string {
 	return country + "|" + year
 }
 
-// wizardForm is the state of the create-voting wizard's fields.
+// wizardForm is the state of the create-voting wizard's fields. Deadline is
+// the combined "2006-01-02T15:04" value the wizard round-trips between its
+// steps; DeadlineDate and DeadlineTime are its 24-hour halves, which step 1
+// edits (see deadline.go).
 type wizardForm struct {
-	Title    string
-	Videos   string
-	Deadline string
-	Pin      string
-	Pin2     string
+	Title        string
+	Videos       string
+	Deadline     string
+	DeadlineDate string
+	DeadlineTime string
+	Pin          string
+	Pin2         string
 }
 
 // wizardRow is one parsed song line on the review step, editable.
@@ -72,6 +78,12 @@ type wizardData struct {
 	Dropped   []wizardDropped
 	Warning   string // summary line about dropped lines
 	SongCount int
+	// Deadline is the 24-hour date + time pair of step 1, prefilled from
+	// the form.
+	Deadline deadlineFields
+	// CopyFrom is the code of the voting whose songs were prefilled
+	// (GET /create?from=<code>), "" for a blank wizard.
+	CopyFrom string
 }
 
 // successData drives the final page after a voting is persisted.
@@ -131,6 +143,8 @@ var wizardStep1Template = template.Must(template.New("create1").Parse(`<!DOCTYPE
 <h1>Nowe głosowanie</h1>
 <p class="hint">Krok 1 z 3 — wybierz tryb, dodaj utwory, ustaw PIN statystyk, a potem sprawdź rozpoznane dane.</p>
 {{if .Error}}<p class="error">{{.Error}}</p>{{end}}
+{{if .CopyFrom}}<p class="hint">Utwory skopiowane z głosowania <code>{{.CopyFrom}}</code> — popraw listę,
+  ustaw nowy tytuł, PIN i termin, a potem zapisz to jako nowe głosowanie (dostanie własny kod).</p>{{end}}
 <section>
 <form class="wizard" method="post" action="/create/preview">
   <fieldset class="mode-switch">
@@ -178,10 +192,22 @@ var wizardStep1Template = template.Must(template.New("create1").Parse(`<!DOCTYPE
       <ul id="esc-mode-list" class="esc-list" aria-label="Utwory w głosowaniu"></ul>
     </div>
   </div>
-  <label>Deadline (opcjonalnie)
-    <input type="datetime-local" name="deadline" value="{{.Form.Deadline}}">
-    <span class="hint">Po tym terminie głosy w tym głosowaniu będą odrzucane.</span>
-  </label>
+  <fieldset class="deadline">
+    <legend>Termin głosowania (opcjonalnie)</legend>
+    <div class="deadline-fields">
+      <label>Data
+        <input type="date" name="deadline_date" value="{{.Deadline.Date}}">
+      </label>
+      <label>Godzina (24h)
+        <select name="deadline_time">
+          <option value="">—</option>
+          {{range .Deadline.Times}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Value}}</option>{{end}}
+        </select>
+      </label>
+    </div>
+    <span class="hint">Po tym terminie głosy w tym głosowaniu będą odrzucane. Godzina jest 24-godzinna
+      (00:00–23:45); bez terminu głosowanie trwa do usunięcia.</span>
+  </fieldset>
   <label>PIN do statystyk (4–8 cyfr)
     <input type="password" name="pin" required value="{{.Form.Pin}}">
     <span class="hint">Statystyki tego głosowania będą dostępne tylko po podaniu PIN-u.</span>
@@ -670,9 +696,67 @@ var wizardSuccessTemplate = template.Must(template.New("create3").Parse(`<!DOCTY
 
 // --- handlers ------------------------------------------------------------------
 
-// handleCreatePage renders step 1 of the wizard.
+// handleCreatePage renders step 1 of the wizard. With ?from=<code> it prefills
+// the "Filmy" textarea with that voting's songs — the copy flow: an organizer
+// cannot edit the songs of a live voting, so the panel links here instead and
+// the copied list is saved as a NEW voting by the normal persist flow.
 func (s *Server) handleCreatePage(w http.ResponseWriter, r *http.Request) {
-	renderWizardStep1(w, http.StatusOK, wizardForm{}, "")
+	data := wizardData{}
+	if from := strings.TrimSpace(r.URL.Query().Get("from")); from != "" {
+		data.Form.Videos = s.prefillVideos(r, from)
+		if data.Form.Videos != "" {
+			data.CopyFrom = from
+		}
+	}
+	renderWizardStep1Data(w, http.StatusOK, data)
+}
+
+// votingCodePattern is the URL-safe shape of a voting's short code (8 base62
+// characters, see store.GenerateVotingCode). A ?from= value outside it is
+// ignored instead of reaching the store.
+var votingCodePattern = regexp.MustCompile(`^[A-Za-z0-9]{1,32}$`)
+
+// prefillVideos renders the "Filmy" textarea content of a copy: one canonical
+// line per song of the voting identified by code, in catalog order. An unknown
+// or malformed code prefills nothing (the wizard renders empty). Only the song
+// list is copied: the title and the PIN are deliberately NOT prefilled — the
+// new voting needs its own, and the store never exposes the PIN hash to a
+// page.
+func (s *Server) prefillVideos(r *http.Request, code string) string {
+	if !votingCodePattern.MatchString(code) {
+		return ""
+	}
+	songs, err := s.store.ListSongs(r.Context(), code)
+	if err != nil || len(songs) == 0 {
+		return ""
+	}
+	lines := make([]string, 0, len(songs))
+	for _, song := range songs {
+		lines = append(lines, songLineFor(song))
+	}
+	return strings.Join(lines, "\n") + "\n"
+}
+
+// songLineFor renders one catalog row as a canonical "Filmy" line, so a copied
+// voting round-trips through voting.ParseSongLine:
+//
+//	country + year + artist + title  → "Kraj Rok - wykonawca - tytuł <url>"
+//	artist + title                   → "wykonawca - tytuł <url>"
+//	anything less                    → the bare link
+//
+// The segments a row does not know are omitted, exactly as ParseSongLine
+// tolerates them. A country/year without an artist and title has no shape the
+// parser carries back (a dash-less descriptor reads as unrecognized), so such a
+// row copies as its bare link and the organizer refills the names in review.
+func songLineFor(song store.VotingSong) string {
+	url := "https://www.youtube.com/watch?v=" + song.VideoID
+	switch {
+	case song.Country != "" && song.Year != nil && song.Artist != "" && song.Title != "":
+		return fmt.Sprintf("%s %d - %s - %s %s", song.Country, *song.Year, song.Artist, song.Title, url)
+	case song.Artist != "" && song.Title != "":
+		return song.Artist + " - " + song.Title + " " + url
+	}
+	return url
 }
 
 // handleCreateBack returns from the review step to step 1, values kept.
@@ -932,20 +1016,42 @@ func (s *Server) renderWizardStep2(w http.ResponseWriter, r *http.Request, statu
 }
 
 func renderWizardStep1(w http.ResponseWriter, status int, form wizardForm, errMsg string) {
+	renderWizardStep1Data(w, status, wizardData{Form: form, Error: errMsg})
+}
+
+// renderWizardStep1Data writes step 1, completing the 24-hour deadline pair
+// from whatever the form carries — the submitted values, or the halves split
+// back out of a value a later step round-tripped.
+func renderWizardStep1Data(w http.ResponseWriter, status int, data wizardData) {
+	data.Deadline = deadlineFieldsFor(data.Form.DeadlineDate, data.Form.DeadlineTime)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
-	wizardStep1Template.Execute(w, wizardData{Form: form, Error: errMsg})
+	wizardStep1Template.Execute(w, data)
 }
 
 // wizardFormFromRequest reads the wizard fields and validates the basics
 // (title, PIN pair, deadline). An empty message means the form is valid.
 func wizardFormFromRequest(r *http.Request) (wizardForm, string) {
 	form := wizardForm{
-		Title:    strings.TrimSpace(r.PostFormValue("title")),
-		Videos:   r.PostFormValue("videos"),
-		Deadline: strings.TrimSpace(r.PostFormValue("deadline")),
-		Pin:      r.PostFormValue("pin"),
-		Pin2:     r.PostFormValue("pin2"),
+		Title:        strings.TrimSpace(r.PostFormValue("title")),
+		Videos:       r.PostFormValue("videos"),
+		Deadline:     strings.TrimSpace(r.PostFormValue("deadline")),
+		DeadlineDate: strings.TrimSpace(r.PostFormValue("deadline_date")),
+		DeadlineTime: strings.TrimSpace(r.PostFormValue("deadline_time")),
+		Pin:          r.PostFormValue("pin"),
+		Pin2:         r.PostFormValue("pin2"),
+	}
+	// Step 1 edits the 24-hour date + time pair; steps 2 and 3 carry the
+	// combined value in one hidden field. Whichever arrived, both halves are
+	// filled so a re-rendered step 1 shows what was picked.
+	if form.DeadlineDate != "" || form.DeadlineTime != "" {
+		combined, err := combineDeadline(form.DeadlineDate, form.DeadlineTime)
+		if err != nil {
+			return form, "Nieprawidłowy termin — wybierz datę i godzinę (24h)."
+		}
+		form.Deadline = combined
+	} else {
+		form.DeadlineDate, form.DeadlineTime = splitDeadline(form.Deadline)
 	}
 	if form.Title == "" {
 		return form, "Podaj tytuł głosowania."
@@ -965,8 +1071,8 @@ func wizardFormFromRequest(r *http.Request) (wizardForm, string) {
 	return form, ""
 }
 
-// parseDeadline parses the optional deadline field: RFC3339, or the
-// datetime-local shape "2006-01-02T15:04" in the server's local timezone.
+// parseDeadline parses the optional deadline field: RFC3339, or the combined
+// shape "2006-01-02T15:04" in the server's local timezone.
 func parseDeadline(raw string) (*time.Time, error) {
 	if raw == "" {
 		return nil, nil
@@ -974,7 +1080,7 @@ func parseDeadline(raw string) (*time.Time, error) {
 	if t, err := time.Parse(time.RFC3339, raw); err == nil {
 		return &t, nil
 	}
-	t, err := time.ParseInLocation("2006-01-02T15:04", raw, time.Local)
+	t, err := time.ParseInLocation(deadlineValueLayout, raw, time.Local)
 	if err != nil {
 		return nil, errors.New("invalid deadline format")
 	}

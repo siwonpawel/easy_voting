@@ -42,3 +42,9 @@ ORDER BY deadline DESC, code DESC;
 
 -- name: DeleteVoting :exec
 DELETE FROM votings WHERE code = $1;
+
+-- name: SetVotingDeadline :exec
+-- The panel's deadline editor. It touches the deadline column only, so no
+-- other field of the voting can change through it; NULL clears the deadline
+-- (the voting then never closes).
+UPDATE votings SET deadline = $1 WHERE code = $2;

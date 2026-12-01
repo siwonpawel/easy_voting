@@ -203,6 +203,11 @@ type Store interface {
 	SongCatalogByKey(ctx context.Context, votingKey string) ([]VotingSong, error)
 	// DeleteVoting removes a managed voting (never its submissions).
 	DeleteVoting(ctx context.Context, code string) error
+	// SetVotingDeadline changes one voting's deadline and nothing else (a
+	// dedicated UPDATE of the deadline column): nil clears it, any other
+	// value opens or closes the voting relative to now. ErrNotFound when no
+	// voting carries the code.
+	SetVotingDeadline(ctx context.Context, code string, deadline *time.Time) error
 	// VotingStats returns per-song statistics for a managed voting, ordered
 	// by total points desc, then video id asc. Songs of the catalog that
 	// never received a vote appear with zeros.
