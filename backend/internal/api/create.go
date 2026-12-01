@@ -55,6 +55,10 @@ type wizardRow struct {
 	Artist   string
 	Title    string
 	Warnings []string
+	// VideoTitle is the raw YouTube title (oEmbed), shown on the review step
+	// together with the thumbnail so the organizer can recognise the video
+	// without opening YouTube in another tab. It is never persisted.
+	VideoTitle string
 }
 
 // wizardDropped is a line that could not be used (no YouTube link or a
@@ -72,6 +76,9 @@ type wizardData struct {
 	Dropped   []wizardDropped
 	Warning   string // summary line about dropped lines
 	SongCount int
+	// Countries are the suggestions offered by the review step's country
+	// field, so an undetected country can be picked instead of typed free-form.
+	Countries []string
 }
 
 // successData drives the final page after a voting is persisted.
@@ -135,6 +142,11 @@ var wizardStep2Template = template.Must(template.New("create2").Parse(`<!DOCTYPE
 <title>Sprawdź utwory — Easy Voting</title>
 <style>` + panelStyle + `
   input.cell { width: 100%; box-sizing: border-box; }
+  .song-cell { display: flex; gap: .6rem; align-items: flex-start; }
+  .thumb { display: block; flex: 0 0 auto; width: 8rem; aspect-ratio: 16 / 9; object-fit: cover;
+           border: 1px solid #2c2c44; border-radius: .3rem; background: #14141c; }
+  .song-meta { display: grid; gap: .25rem; min-width: 11rem; }
+  .video-title { margin: 0; color: #c3c3dd; font-size: .85em; }
   .actions { display: flex; gap: .6rem; margin-top: 1rem; }
 </style>
 </head>
@@ -155,16 +167,33 @@ var wizardStep2Template = template.Must(template.New("create2").Parse(`<!DOCTYPE
   <input type="hidden" name="songcount" value="{{.SongCount}}">
 
   <h3>Utwory ({{.SongCount}})</h3>
+  <p class="hint">Kraj podpowiadamy z opisu wideo — jeśli pole jest puste albo się nie zgadza,
+    wpisz kilka liter i wybierz właściwy kraj z listy podpowiedzi.</p>
   <table>
     <thead>
-      <tr><th>YouTube ID</th><th>Kraj</th><th>Rok</th><th>Artysta</th><th>Tytuł</th><th>Uwagi</th></tr>
+      <tr><th>Utwór</th><th>Kraj</th><th>Rok</th><th>Artysta</th><th>Tytuł</th><th>Uwagi</th></tr>
     </thead>
     <tbody>
       {{range $i, $row := .Rows}}
       <tr>
-        <td class="nowrap"><input class="cell" readonly name="song_{{$i}}_id" value="{{$row.VideoID}}">
-          <a href="https://youtu.be/{{$row.VideoID}}">YouTube</a></td>
-        <td><input class="cell" name="song_{{$i}}_country" value="{{$row.Country}}"></td>
+        <td>
+          <div class="song-cell">
+            <img class="thumb" src="https://i.ytimg.com/vi/{{$row.VideoID}}/hqdefault.jpg"
+                 alt="" width="128" height="72" loading="lazy" decoding="async">
+            <div class="song-meta">
+              <input class="cell" readonly name="song_{{$i}}_id" value="{{$row.VideoID}}">
+              <input type="hidden" name="song_{{$i}}_videotitle" value="{{$row.VideoTitle}}">
+              {{if $row.VideoTitle}}
+              <p class="video-title">{{$row.VideoTitle}}</p>
+              {{else}}
+              <p class="hint">Brak tytułu z YouTube — sprawdź film.</p>
+              {{end}}
+              <a href="https://youtu.be/{{$row.VideoID}}" target="_blank" rel="noopener noreferrer">YouTube ↗</a>
+            </div>
+          </div>
+        </td>
+        <td><input class="cell" name="song_{{$i}}_country" value="{{$row.Country}}"
+                   list="country-options" placeholder="wybierz kraj" autocomplete="off"></td>
         <td><input class="cell" name="song_{{$i}}_year" value="{{$row.Year}}"></td>
         <td><input class="cell" name="song_{{$i}}_artist" value="{{$row.Artist}}"></td>
         <td><input class="cell" name="song_{{$i}}_title" value="{{$row.Title}}"></td>
@@ -173,6 +202,9 @@ var wizardStep2Template = template.Must(template.New("create2").Parse(`<!DOCTYPE
       {{end}}
     </tbody>
   </table>
+  <datalist id="country-options">
+    {{range $.Countries}}<option value="{{.}}"></option>{{end}}
+  </datalist>
 
   {{if .Dropped}}
   <h3>Pominięte wiersze</h3>
@@ -245,7 +277,6 @@ func (s *Server) handleCreatePreview(w http.ResponseWriter, r *http.Request) {
 
 	data := wizardData{Form: form, Rows: []wizardRow{}, Dropped: []wizardDropped{}}
 	seen := map[string]bool{}
-	seenCountryYear := map[string]bool{}
 	for i, rawLine := range strings.Split(form.Videos, "\n") {
 		line := strings.TrimSpace(rawLine)
 		if line == "" {
@@ -268,18 +299,6 @@ func (s *Server) handleCreatePreview(w http.ResponseWriter, r *http.Request) {
 		for _, warn := range parsed.Warnings {
 			row.Warnings = append(row.Warnings, fmt.Sprintf("wiersz %d: %s", i+1, warn))
 		}
-		// One song per (country, year) per voting: warn at preview, the
-		// persist step rejects the paste outright if still duplicated.
-		if row.Country != "" && row.Year != "" {
-			key := countryYearKey(row.Country, row.Year)
-			if seenCountryYear[key] {
-				row.Warnings = append(row.Warnings,
-					fmt.Sprintf("drugi utwór z krajem %s (%s) — jeden kraj może wystąpić tylko raz",
-						row.Country, row.Year))
-			} else {
-				seenCountryYear[key] = true
-			}
-		}
 		data.Rows = append(data.Rows, row)
 	}
 	if len(data.Rows) == 0 {
@@ -290,23 +309,52 @@ func (s *Server) handleCreatePreview(w http.ResponseWriter, r *http.Request) {
 		data.Warning = fmt.Sprintf("Pominięto %d wiersz(e) — głosowanie powstanie z %d utworu/ów poniżej.", len(data.Dropped), len(data.Rows))
 	}
 	s.prefillSongDetails(r.Context(), data.Rows)
+	// One song per (country, year) per voting: warn about a duplicate at
+	// preview — after the prefill, so a country coming from the video title
+	// counts too — and let the persist step reject the paste outright.
+	seenCountryYear := map[string]bool{}
+	for i := range data.Rows {
+		row := &data.Rows[i]
+		// A country that neither the pasted line nor the video title revealed
+		// is picked from the suggestions instead of typed from memory.
+		if row.Country == "" {
+			row.Warnings = append(row.Warnings,
+				"Nie rozpoznano kraju — wybierz go z listy podpowiedzi.")
+			continue
+		}
+		if row.Year == "" {
+			continue
+		}
+		key := countryYearKey(row.Country, row.Year)
+		if seenCountryYear[key] {
+			row.Warnings = append(row.Warnings,
+				fmt.Sprintf("drugi utwór z krajem %s (%s) — jeden kraj może wystąpić tylko raz",
+					row.Country, row.Year))
+			continue
+		}
+		seenCountryYear[key] = true
+	}
+	data.Countries = voting.ContestCountries
 	data.SongCount = len(data.Rows)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
 	wizardStep2Template.Execute(w, data)
 }
 
-// prefillSongDetails fills the artist/title fields of the review rows from
-// YouTube's public oEmbed endpoint (organizer-time only, once per song at
-// creation). Parsed values are never overwritten; rows whose fields are
-// already complete are not fetched at all. Lookups run with bounded
-// concurrency inside an overall budget so a huge paste cannot hang the
-// preview; failures are graceful — the fields stay empty and the row gets
-// a warning asking the organizer to fill them in by hand.
+// prefillSongDetails fills the review rows from YouTube's public oEmbed
+// endpoint (organizer-time only, once per song at creation). Every row is
+// looked up: the raw video title is shown on the review step next to the
+// thumbnail, so the organizer recognises the video without opening YouTube in
+// another tab, and empty artist/title/country/year fields are filled from its
+// "Artist - Title (Country) … Year …" shape. Parsed values are never
+// overwritten. Lookups run with bounded concurrency inside an overall budget
+// so a huge paste cannot hang the preview; failures are graceful — a row whose
+// artist or title stays empty gets a warning asking the organizer to fill it
+// in by hand.
 func (s *Server) prefillSongDetails(ctx context.Context, rows []wizardRow) {
 	needed := 0
 	for i := range rows {
-		if rows[i].Artist == "" || rows[i].Title == "" {
+		if rows[i].VideoID != "" {
 			needed++
 		}
 	}
@@ -332,10 +380,13 @@ func (s *Server) prefillSongDetails(ctx context.Context, rows []wizardRow) {
 				// own hard per-request timeout on top.
 				author, videoTitle, err := s.oembed.SongDetails(budget, rows[i].VideoID)
 				if err != nil {
-					rows[i].Warnings = append(rows[i].Warnings,
-						"Nie udało się pobrać szczegółów z YouTube — uzupełnij ręcznie.")
+					if rows[i].Artist == "" || rows[i].Title == "" {
+						rows[i].Warnings = append(rows[i].Warnings,
+							"Nie udało się pobrać szczegółów z YouTube — uzupełnij ręcznie.")
+					}
 					continue
 				}
+				rows[i].VideoTitle = truncateField(videoTitle, maxSongFieldLength)
 				// Prefer values derived from the video title's
 				// "Artist - Title (Country) … Year …" shape; fall back to
 				// the channel name / raw title for whatever it did not
@@ -368,7 +419,7 @@ func (s *Server) prefillSongDetails(ctx context.Context, rows []wizardRow) {
 		}()
 	}
 	for i := range rows {
-		if rows[i].Artist == "" || rows[i].Title == "" {
+		if rows[i].VideoID != "" {
 			jobs <- i
 		}
 	}
@@ -468,13 +519,15 @@ func (s *Server) renderWizardStep2(w http.ResponseWriter, r *http.Request, statu
 			continue
 		}
 		data.Rows = append(data.Rows, wizardRow{
-			VideoID: id,
-			Country: strings.TrimSpace(r.PostFormValue(prefix + "country")),
-			Year:    strings.TrimSpace(r.PostFormValue(prefix + "year")),
-			Artist:  strings.TrimSpace(r.PostFormValue(prefix + "artist")),
-			Title:   strings.TrimSpace(r.PostFormValue(prefix + "title")),
+			VideoID:    id,
+			Country:    strings.TrimSpace(r.PostFormValue(prefix + "country")),
+			Year:       strings.TrimSpace(r.PostFormValue(prefix + "year")),
+			Artist:     strings.TrimSpace(r.PostFormValue(prefix + "artist")),
+			Title:      strings.TrimSpace(r.PostFormValue(prefix + "title")),
+			VideoTitle: truncateField(r.PostFormValue(prefix+"videotitle"), maxSongFieldLength),
 		})
 	}
+	data.Countries = voting.ContestCountries
 	data.SongCount = len(data.Rows)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
