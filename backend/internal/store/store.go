@@ -41,7 +41,22 @@ type UserSubmission struct {
 	CreatedAt   time.Time
 	VotingKey   string
 	VotingTitle string // "" when the submission has no managed voting
-	Payload     voting.SubmissionPayload
+	Voter       string
+	Votes       []SongVote
+}
+
+// SongVote is one normalized song_votes row together with the song's own
+// names, resolved from the voting's catalog (voting_songs joined with the
+// canonical songs record). Names stay empty for videos the catalog does not
+// know; callers render those as the video id.
+type SongVote struct {
+	VideoID  string
+	Position *int // nil = the voter left the song unranked (0 points)
+	Points   int
+	Country  string
+	Year     *int
+	Artist   string
+	Title    string
 }
 
 // DistPoints is the points column order of SongStats.Distribution.
@@ -70,13 +85,34 @@ type SongStats struct {
 	Distribution    [11]int // counts aligned with DistPoints
 }
 
-// Submission is one stored voting submission.
+// StoredSubmission is what CreateSubmission wrote: the new row's id and
+// timestamp, and whether it replaced an earlier submission of the same voter
+// for that voting (the "newest wins" rule).
+type StoredSubmission struct {
+	ID        int64
+	CreatedAt time.Time
+	Replaced  bool
+}
+
+// Submission is one stored voting submission: who voted and the normalized
+// song_votes rows, with the catalog names already resolved.
 type Submission struct {
 	ID        int64
 	VotingKey string
 	UserID    string // username the submission is linked to ("" = anonymous)
+	Voter     string
 	CreatedAt time.Time
-	Payload   voting.SubmissionPayload
+	Votes     []SongVote
+}
+
+// ListedVoting is one voting as the public home-page lists show it: the short
+// code, the title and the deadline. OpenVotings returns entries whose deadline
+// may be nil ("no deadline", always open); RecentVotings returns closed ones,
+// whose deadline is always set.
+type ListedVoting struct {
+	Code     string
+	Title    string
+	Deadline *time.Time
 }
 
 // VotingSummary names a voting that has at least one submission.
@@ -120,15 +156,19 @@ type NewSong struct {
 
 // Store persists and reads voting submissions, oldest first.
 type Store interface {
-	// CreateSubmission stores one submission (its payload for audit, plus
-	// the normalized song_votes rows) and returns the row id and creation
-	// timestamp assigned by the database. code, when non-empty and matching
-	// a managed voting with the same voting key, is recorded on the row.
-	// acct, when non-nil, links the submission to a user account: the PIN
-	// is verified (user created on first use) inside the transaction and
-	// ErrInvalidPin is returned on mismatch.
-	CreateSubmission(ctx context.Context, votingKey, code string, acct *Account, payload voting.SubmissionPayload) (int64, time.Time, error)
-	// ListSubmissions returns all submissions for a voting key, oldest first.
+	// CreateSubmission stores one submission (its song_votes rows, never a
+	// copy of the whole ranking) and returns the new row. Only the newest
+	// submission of a voter counts: the previous one for the same voting is
+	// replaced in the same transaction — an anonymous submission replaces the
+	// anonymous rows of its voter name, an account submission replaces that
+	// account's rows (see the store implementation for the exact rule).
+	// code, when non-empty and matching a managed voting with the same voting
+	// key, is recorded on the row. acct, when non-nil, links the submission
+	// to a user account: the PIN is verified (user created on first use)
+	// inside the transaction and ErrInvalidPin is returned on mismatch.
+	CreateSubmission(ctx context.Context, votingKey, code string, acct *Account, sub voting.Submission) (StoredSubmission, error)
+	// ListSubmissions returns all submissions for a voting key, oldest
+	// first, each with its votes read from song_votes.
 	ListSubmissions(ctx context.Context, votingKey string) ([]Submission, error)
 	// VoterSubmissions returns the newest submissions of one voter for a
 	// voting key (at most limit), plus the total matching count.
@@ -148,6 +188,13 @@ type Store interface {
 	GetVoting(ctx context.Context, code string) (Voting, error)
 	// ListAllVotings returns every managed voting, oldest first.
 	ListAllVotings(ctx context.Context) ([]Voting, error)
+	// OpenVotings returns the votings still accepting votes (no deadline, or
+	// a deadline in the future), newest first. It is the public list the SPA
+	// home page shows, so it carries no PIN and no vote data.
+	OpenVotings(ctx context.Context) ([]ListedVoting, error)
+	// RecentVotings is the closed half of that list: votings whose deadline
+	// has passed, the most recently closed first.
+	RecentVotings(ctx context.Context) ([]ListedVoting, error)
 	// ListSongs returns a voting's song catalog (artist/title may be
 	// empty until known; country/year from the structured line).
 	ListSongs(ctx context.Context, code string) ([]VotingSong, error)
@@ -234,6 +281,38 @@ type ESCStore interface {
 	// given edition, all rounds at once, in query order (round, then points
 	// desc, then voter). The year page's vote pie groups them by round.
 	ESCCountryVotes(ctx context.Context, year int, countryCode string) ([]ESCCountryVote, error)
+	// ESCCountryEntries returns one country's whole contest history, oldest
+	// edition first. A code without entries yields an empty slice, not an
+	// error: the /esc/country page still exists for it (see ESCCountries).
+	ESCCountryEntries(ctx context.Context, countryCode string) ([]ESCEntry, error)
+	// ESCCountryReceived returns, per voting country, the average points it
+	// gave the given country across all rounds, best average first. Empty for
+	// a country nobody ever voted for.
+	ESCCountryReceived(ctx context.Context, countryCode string) ([]ESCVoteAverage, error)
+	// ESCCountryGiven is the mirror of ESCCountryReceived: per country the
+	// given one voted for, its average points there, best average first.
+	ESCCountryGiven(ctx context.Context, countryCode string) ([]ESCVoteAverage, error)
+	// ESCWinnerCountries returns every country that ever won the contest
+	// with its number of wins, most wins first (the code breaks ties).
+	// Shared first places all count: the four 1969 winners each have one.
+	ESCWinnerCountries(ctx context.Context) ([]ESCWinner, error)
+	// ESCVoterFavourites returns, per country that ever received a vote, the
+	// average points of the votes cast for it across the whole history
+	// (finals and semi-finals together), best average first. Unfiltered: the
+	// dashboard applies its own minimum-vote threshold.
+	ESCVoterFavourites(ctx context.Context) ([]ESCVoteAverage, error)
+	// ESCJuryFavourites is the jury half of ESCVoterFavourites: per country
+	// that ever received a published jury score, the average of those jury
+	// points, best average first. Rows without a jury split (NULL, mostly
+	// pre-2016 editions) do not count as jury votes, so the ranking covers
+	// fewer editions. Unfiltered, thresholded by the dashboard.
+	ESCJuryFavourites(ctx context.Context) ([]ESCVoteAverage, error)
+}
+
+// ESCWinner is one row of the all-time win table of the ESC dashboard.
+type ESCWinner struct {
+	CountryCode string
+	Wins        int
 }
 
 // ESCCountryVote is one country's vote for another country in one round.
@@ -256,4 +335,15 @@ type ESCCountryAverage struct {
 	CountryCode string
 	AvgPoints   int
 	Finals      int
+}
+
+// ESCVoteAverage is one country's average points towards (or from) another
+// country over the whole history, all rounds together. The dashboard's two
+// favourites rankings reuse it for the total vote and for the jury half (where
+// AvgPoints averages jury_points and VoteCount counts the rows that published
+// one).
+type ESCVoteAverage struct {
+	CountryCode string  // the other country of the pair
+	AvgPoints   float64 // mean of total_points over VoteCount votes
+	VoteCount   int
 }

@@ -183,3 +183,23 @@ function cleanToken(token) {
     .replace(/^[<"'([{]+/, '')
     .replace(/[>"')\]}.,;]+$/, '');
 }
+
+/**
+ * Href of the organizer stats panel (`/stats/{code}`) for a voting code.
+ *
+ * The panel is served by the voting backend, so the href is resolved against
+ * `?api=` when it is valid and falls back to a root-relative path otherwise
+ * (the standalone case, where the SPA and the backend share an origin).
+ * Returns `null` when there is no code, so the caller can hide the link.
+ *
+ * @param {string | null | undefined} code
+ * @param {string | null | undefined} apiBase
+ * @returns {string | null}
+ */
+export function statsPanelHref(code, apiBase) {
+  const trimmed = String(code ?? '').trim();
+  if (!trimmed) return null;
+  const path = `/stats/${encodeURIComponent(trimmed)}`;
+  const base = String(apiBase ?? '').trim().replace(/\/+$/, '');
+  return base ? base + path : path;
+}

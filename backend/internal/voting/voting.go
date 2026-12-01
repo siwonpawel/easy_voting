@@ -16,25 +16,28 @@ var songIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{11}$`)
 // pointsScale is the classic 12–0 points scale by 1-based position.
 var pointsScale = [10]int{12, 10, 8, 7, 6, 5, 4, 3, 2, 1}
 
-// Song is a single song entry as stored and served by the API.
+// Song is a single song entry as sent by the frontend: its video id plus the
+// artist/title the voter's page knew at submission time.
 type Song struct {
-	ID     string `json:"id"`
-	Artist string `json:"artist"`
-	Title  string `json:"title"`
+	ID     string
+	Artist string
+	Title  string
 }
 
 // RankedSong is a song together with the points earned at its position.
 type RankedSong struct {
 	Song
-	Points int `json:"points"`
+	Points int
 }
 
-// SubmissionPayload is the JSONB payload stored for every submission.
-type SubmissionPayload struct {
-	Voter    string       `json:"voter"`
-	Total    int          `json:"total"`
-	Ranked   []RankedSong `json:"ranked"`
-	Unranked []Song       `json:"unranked"`
+// Submission is one voter's ranking on its way from the API to the store. It
+// is never persisted as a whole: the store writes one song_votes row per
+// entry (ranked entries with their position and points, the rest as
+// presence-only votes) and keeps Voter on the submissions row.
+type Submission struct {
+	Voter    string
+	Ranked   []RankedSong
+	Unranked []Song
 }
 
 // PointsForPosition returns the points awarded at a 1-based position in a

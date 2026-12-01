@@ -178,12 +178,13 @@ func TestVotingStatsTop3Ordering(t *testing.T) {
 	ctx := context.Background()
 	ts, st, code := newStatsServer(t)
 
-	// Two submissions with different song sets make the totals distinct.
+	// Two voters with different song sets make the totals distinct (one voter
+	// voting twice would replace the earlier ranking).
 	submit(t, ts, statsKey, code,
-		`{"ranked":[{"id":"`+idB+`","artist":"","title":""},{"id":"`+idA+`","artist":"","title":""}],`+
+		`{"voter":"Ala","ranked":[{"id":"`+idB+`","artist":"","title":""},{"id":"`+idA+`","artist":"","title":""}],`+
 			`"unranked":[{"id":"`+idC+`","artist":"","title":""}],"code":"`+code+`"}`)
 	submit(t, ts, statsKey, code,
-		`{"ranked":[{"id":"`+idB+`","artist":"","title":""},{"id":"`+idC+`","artist":"","title":""}],`+
+		`{"voter":"Bob","ranked":[{"id":"`+idB+`","artist":"","title":""},{"id":"`+idC+`","artist":"","title":""}],`+
 			`"unranked":[],"code":"`+code+`"}`)
 
 	stats, err := st.VotingStats(ctx, code)

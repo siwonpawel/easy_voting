@@ -1,15 +1,31 @@
 package api
 
 import (
+	"encoding/json"
 	"errors"
 	"html/template"
 	"net/http"
+	"strings"
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
 
 	"easy-voting/backend/internal/store"
 )
+
+// loginRequest is the JSON body of POST /api/login.
+type loginRequest struct {
+	Username string `json:"username"`
+	Pin      string `json:"pin"`
+}
+
+// loginResponse is the account the SPA keeps for the browser tab. It never
+// carries the PIN or the hash: the SPA resends the PIN it already has with
+// every submission, and the store verifies it again there.
+type loginResponse struct {
+	Username    string `json:"username"`
+	DisplayName string `json:"displayName"`
+}
 
 // meRealm is the Basic auth challenge for the personal dashboard.
 const meRealm = `Basic realm="easy-voting-user"`
@@ -81,6 +97,40 @@ type meData struct {
 	Submissions []meSubmission
 }
 
+// handleLogin verifies a username + PIN pair for the SPA's "Zaloguj się" panel
+// and answers the account's username and display name. There is no token and
+// no cookie: the SPA keeps the credentials for the tab and posts them again
+// with every vote, where the store re-verifies them (a wrong PIN still fails
+// with 401 and stores nothing). Unknown usernames and wrong PINs answer the
+// same 401 so the endpoint cannot enumerate accounts.
+func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
+	var req loginRequest
+	body := http.MaxBytesReader(w, r.Body, maxBodyBytes)
+	if err := json.NewDecoder(body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	username := strings.TrimSpace(req.Username)
+	if !usernamePattern.MatchString(username) || !pinPattern.MatchString(req.Pin) {
+		writeError(w, http.StatusBadRequest, "invalid username or pin")
+		return
+	}
+	auth, err := s.store.GetUserAuth(r.Context(), username)
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusUnauthorized, "invalid username or pin")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to load user")
+		return
+	}
+	if bcrypt.CompareHashAndPassword([]byte(auth.PinHash), []byte(req.Pin)) != nil {
+		writeError(w, http.StatusUnauthorized, "invalid username or pin")
+		return
+	}
+	writeJSON(w, http.StatusOK, loginResponse{Username: auth.Username, DisplayName: auth.DisplayName})
+}
+
 // handleMe renders the personal dashboard behind browser-native Basic auth
 // (username:pin). It is always enabled — no credentials or wrong PIN get
 // a 401 with the challenge header.
@@ -109,32 +159,23 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to list submissions", http.StatusInternalServerError)
 		return
 	}
-	// Catalog records per voting key, so ranked lines render the
-	// normalized labels (country/year from the structured lines).
-	catalogs := map[string]catalogIndex{}
-	loadCatalog := func(votingKey string) catalogIndex {
-		if c, ok := catalogs[votingKey]; ok {
-			return c
-		}
-		c := s.songCatalog(r, votingKey)
-		catalogs[votingKey] = c
-		return c
-	}
 	data := meData{Username: auth.Username, DisplayName: auth.DisplayName, Submissions: []meSubmission{}}
 	for _, sub := range subs {
-		catalog := loadCatalog(sub.VotingKey)
 		entry := meSubmission{
-			VotingTitle:   sub.VotingTitle,
-			VotingKey:     sub.VotingKey,
-			CreatedAt:     sub.CreatedAt.Format(time.RFC3339),
-			Voter:         sub.Payload.Voter,
-			Ranked:        []meRankedRow{},
-			UnrankedCount: len(sub.Payload.Unranked),
+			VotingTitle: sub.VotingTitle,
+			VotingKey:   sub.VotingKey,
+			CreatedAt:   sub.CreatedAt.Format(time.RFC3339),
+			Voter:       sub.Voter,
+			Ranked:      make([]meRankedRow, 0, len(sub.Votes)),
 		}
-		for _, rs := range sub.Payload.Ranked {
+		for _, v := range sub.Votes {
+			if v.Position == nil {
+				entry.UnrankedCount++
+				continue
+			}
 			entry.Ranked = append(entry.Ranked, meRankedRow{
-				Points: rs.Points,
-				Label:  labelFor(catalog, rs.ID, rs.Artist, rs.Title),
+				Points: v.Points,
+				Label:  voteLabel(v),
 			})
 		}
 		data.Submissions = append(data.Submissions, entry)
@@ -144,16 +185,6 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 	if err := meTemplate.Execute(w, data); err != nil {
 		return
 	}
-}
-
-// labelFor renders the canonical label of a song seen in a payload: from
-// the normalized catalog record when there is one, filling empty
-// artist/title from the payload; else from the payload alone.
-func labelFor(catalog catalogIndex, videoID, payloadArtist, payloadTitle string) string {
-	if song, ok := catalog[videoID]; ok {
-		return songLabel(song, payloadArtist, payloadTitle)
-	}
-	return payloadLabel(videoID, payloadArtist, payloadTitle)
 }
 
 func writeMeUnauthorized(w http.ResponseWriter) {

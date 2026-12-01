@@ -9,6 +9,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -104,11 +106,15 @@ func (m *memStore) resolveCatalogRow(s fakeCatalogSong) store.VotingSong {
 	return out
 }
 
-func (m *memStore) CreateSubmission(_ context.Context, votingKey, code string, acct *store.Account, payload voting.SubmissionPayload) (int64, time.Time, error) {
+// CreateSubmission mirrors the postgres replacement rule: only the newest
+// submission of a voter counts. Anonymous rows of the same voter name are
+// removed, and an account also clears its own older rows (any voter name);
+// rows linked to another account are never touched.
+func (m *memStore) CreateSubmission(_ context.Context, votingKey, code string, acct *store.Account, sub voting.Submission) (store.StoredSubmission, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.failErr != nil {
-		return 0, time.Time{}, m.failErr
+		return store.StoredSubmission{}, m.failErr
 	}
 	m.nextID++
 	id := m.nextID
@@ -132,41 +138,66 @@ func (m *memStore) CreateSubmission(_ context.Context, votingKey, code string, a
 		if !ok {
 			hash, err := bcrypt.GenerateFromPassword([]byte(acct.Pin), bcrypt.MinCost)
 			if err != nil {
-				return 0, time.Time{}, err
+				return store.StoredSubmission{}, err
 			}
-			u = &fakeUser{Username: acct.Username, PinHash: string(hash), DisplayName: payload.Voter}
+			u = &fakeUser{Username: acct.Username, PinHash: string(hash), DisplayName: sub.Voter}
 			m.users[acct.Username] = u
 		} else if bcrypt.CompareHashAndPassword([]byte(u.PinHash), []byte(acct.Pin)) != nil {
-			return 0, time.Time{}, store.ErrInvalidPin
+			return store.StoredSubmission{}, store.ErrInvalidPin
 		} else if u.DisplayName == "" {
-			u.DisplayName = payload.Voter
+			u.DisplayName = sub.Voter
 		}
 		userID = acct.Username
 	}
 
-	m.items = append(m.items, store.Submission{ID: id, VotingKey: votingKey, UserID: userID, CreatedAt: createdAt, Payload: payload})
+	// Newest wins: drop the earlier rows this submission replaces.
+	replaced := 0
+	kept := m.items[:0]
+	for _, it := range m.items {
+		drop := false
+		if it.VotingKey == votingKey {
+			if it.UserID == "" && it.Voter == sub.Voter {
+				drop = true
+			}
+			if userID != "" && it.UserID == userID {
+				drop = true
+			}
+		}
+		if drop {
+			replaced++
+			delete(m.songVotes, it.ID)
+			continue
+		}
+		kept = append(kept, it)
+	}
+	m.items = kept
+
+	m.items = append(m.items, store.Submission{
+		ID: id, VotingKey: votingKey, UserID: userID, Voter: sub.Voter, CreatedAt: createdAt,
+	})
 
 	// song_votes rows (ranked carry position + points, unranked carry 0).
-	votes := make([]fakeSongVote, 0, len(payload.Ranked)+len(payload.Unranked))
-	for i, rs := range payload.Ranked {
+	// Nothing else is stored: the votes are the only copy of the ranking.
+	votes := make([]fakeSongVote, 0, len(sub.Ranked)+len(sub.Unranked))
+	for i, rs := range sub.Ranked {
 		pos := i + 1
 		votes = append(votes, fakeSongVote{VideoID: rs.ID, Position: &pos, Points: rs.Points})
 	}
-	for _, us := range payload.Unranked {
+	for _, us := range sub.Unranked {
 		votes = append(votes, fakeSongVote{VideoID: us.ID, Position: nil, Points: 0})
 	}
 	m.songVotes[id] = votes
 
-	// Fill empty catalog names from the payload (never overwrite):
-	// unlinked rows via their fallback columns, linked rows through
-	// their canonical record.
+	// Fill empty catalog names from the submitted song names (never
+	// overwrite): unlinked rows via their fallback columns, linked rows
+	// through their canonical record.
 	if attached != "" {
 		catalog := m.catalogs[attached]
 		names := map[string]voting.Song{}
-		for _, rs := range payload.Ranked {
+		for _, rs := range sub.Ranked {
 			names[rs.ID] = rs.Song
 		}
-		for _, us := range payload.Unranked {
+		for _, us := range sub.Unranked {
 			names[us.ID] = us
 		}
 		for i, song := range catalog {
@@ -194,7 +225,7 @@ func (m *memStore) CreateSubmission(_ context.Context, votingKey, code string, a
 		}
 		m.catalogs[attached] = catalog
 	}
-	return id, createdAt, nil
+	return store.StoredSubmission{ID: id, CreatedAt: createdAt, Replaced: replaced > 0}, nil
 }
 
 func (m *memStore) ListSubmissions(_ context.Context, votingKey string) ([]store.Submission, error) {
@@ -203,10 +234,64 @@ func (m *memStore) ListSubmissions(_ context.Context, votingKey string) ([]store
 	out := []store.Submission{}
 	for _, it := range m.items {
 		if it.VotingKey == votingKey {
+			it.Votes = m.resolveVotes(it.VotingKey, it.ID)
 			out = append(out, it)
 		}
 	}
 	return out, nil
+}
+
+// seedSubmission appends one submission straight into the fake store, the way
+// an older database may already hold several rows for one voter (written
+// before the "newest wins" rule). It deliberately bypasses CreateSubmission's
+// replacement, so the history/truncation paths keep their coverage.
+func seedSubmission(t *testing.T, st *memStore, votingKey, voter, topID string) int64 {
+	t.Helper()
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	st.nextID++
+	id := st.nextID
+	createdAt := time.Date(2025, 5, 17, 20, 0, int(id), 0, time.UTC)
+	st.items = append(st.items, store.Submission{
+		ID: id, VotingKey: votingKey, Voter: voter, CreatedAt: createdAt,
+	})
+	pos := 1
+	st.songVotes[id] = []fakeSongVote{
+		{VideoID: topID, Position: &pos, Points: 12},
+		{VideoID: "bbbbbbbbbbb", Position: nil, Points: 0},
+	}
+	return id
+}
+
+// resolveVotes renders one submission's song_votes rows the way the postgres
+// joins do: names from the catalog of the managed voting with the submission's
+// voting key, empty when no catalog matches. Callers must hold m.mu.
+func (m *memStore) resolveVotes(votingKey string, id int64) []store.SongVote {
+	rows := m.songVotes[id]
+	if len(rows) == 0 {
+		return nil
+	}
+	catalog := map[string]store.VotingSong{}
+	for _, v := range m.votings {
+		if v.VotingKey != votingKey {
+			continue
+		}
+		for _, row := range m.catalogs[v.Code] {
+			catalog[row.VideoID] = m.resolveCatalogRow(row)
+		}
+	}
+	out := make([]store.SongVote, 0, len(rows))
+	for _, r := range rows {
+		vote := store.SongVote{VideoID: r.VideoID, Position: r.Position, Points: r.Points}
+		if song, ok := catalog[r.VideoID]; ok {
+			vote.Country = song.Country
+			vote.Year = song.Year
+			vote.Artist = song.Artist
+			vote.Title = song.Title
+		}
+		out = append(out, vote)
+	}
+	return out
 }
 
 func (m *memStore) ListVotings(_ context.Context) ([]store.VotingSummary, error) {
@@ -351,7 +436,8 @@ func (m *memStore) VoterSubmissions(_ context.Context, votingKey, voter string, 
 	defer m.mu.Unlock()
 	var matches []store.Submission
 	for _, it := range m.items {
-		if it.VotingKey == votingKey && it.Payload.Voter == voter {
+		if it.VotingKey == votingKey && it.Voter == voter {
+			it.Votes = m.resolveVotes(it.VotingKey, it.ID)
 			matches = append(matches, it)
 		}
 	}
@@ -400,7 +486,8 @@ func (m *memStore) ListUserSubmissions(_ context.Context, username string) ([]st
 		}
 		subs = append(subs, store.UserSubmission{
 			ID: it.ID, CreatedAt: it.CreatedAt, VotingKey: it.VotingKey,
-			VotingTitle: title, Payload: it.Payload,
+			VotingTitle: title, Voter: it.Voter,
+			Votes: m.resolveVotes(it.VotingKey, it.ID),
 		})
 	}
 	sort.Slice(subs, func(i, j int) bool {
@@ -410,6 +497,54 @@ func (m *memStore) ListUserSubmissions(_ context.Context, username string) ([]st
 		return subs[i].ID > subs[j].ID
 	})
 	return subs, nil
+}
+
+// OpenVotings mirrors the postgres implementation: votings without a deadline
+// or with one in the future, newest first, codes breaking ties.
+func (m *memStore) OpenVotings(_ context.Context) ([]store.ListedVoting, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := time.Now()
+	out := []store.ListedVoting{}
+	for _, code := range m.votingOrder {
+		v := m.votings[code]
+		if v.Deadline != nil && !v.Deadline.After(now) {
+			continue
+		}
+		out = append(out, store.ListedVoting{Code: v.Code, Title: v.Title, Deadline: v.Deadline})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		ci, cj := m.votings[out[i].Code].CreatedAt, m.votings[out[j].Code].CreatedAt
+		if !ci.Equal(cj) {
+			return ci.After(cj)
+		}
+		return out[i].Code > out[j].Code
+	})
+	return out, nil
+}
+
+// RecentVotings mirrors the postgres implementation: the votings whose
+// deadline passed, most recently closed first (the deadline orders them).
+func (m *memStore) RecentVotings(_ context.Context) ([]store.ListedVoting, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := time.Now()
+	out := []store.ListedVoting{}
+	for _, code := range m.votingOrder {
+		v := m.votings[code]
+		if v.Deadline == nil || v.Deadline.After(now) {
+			continue
+		}
+		out = append(out, store.ListedVoting{Code: v.Code, Title: v.Title, Deadline: v.Deadline})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		di, dj := *out[i].Deadline, *out[j].Deadline
+		if !di.Equal(dj) {
+			return di.After(dj)
+		}
+		return out[i].Code > out[j].Code
+	})
+	return out, nil
 }
 
 func (m *memStore) ListSongs(_ context.Context, code string) ([]store.VotingSong, error) {
@@ -653,23 +788,27 @@ func TestCreateSubmissionHappyPath(t *testing.T) {
 		t.Errorf("id=%d received=%d, want id=1 received=2", created.ID, created.Received)
 	}
 
-	// Verify the stored payload: 3 songs total, so positions 1..2 get 12 and 10.
+	// Verify the stored votes: 3 songs total, so positions 1..2 get 12 and 10.
+	// The fake keeps no payload copy, exactly like the postgres store.
 	subs, _ := st.ListSubmissions(context.Background(), testKey)
 	if len(subs) != 1 {
 		t.Fatalf("stored %d submissions, want 1", len(subs))
 	}
-	p := subs[0].Payload
-	if p.Voter != "Alice" || p.Total != 3 {
-		t.Errorf("payload voter=%q total=%d, want Alice/3", p.Voter, p.Total)
+	if got := subs[0].Voter; got != "Alice" {
+		t.Errorf("stored voter = %q, want Alice", got)
 	}
-	if len(p.Ranked) != 2 || p.Ranked[0].Points != 12 || p.Ranked[1].Points != 10 {
-		t.Errorf("ranked points wrong: %+v", p.Ranked)
+	votes := subs[0].Votes
+	if len(votes) != 3 {
+		t.Fatalf("stored %d votes, want 3: %+v", len(votes), votes)
 	}
-	if p.Ranked[0].ID != "ccccccccccc" || p.Ranked[0].Artist != "C Artist" || p.Ranked[0].Title != "C Song" {
-		t.Errorf("ranked[0] mismatch: %+v", p.Ranked[0])
+	if votes[0].VideoID != "ccccccccccc" || votes[0].Position == nil || *votes[0].Position != 1 || votes[0].Points != 12 {
+		t.Errorf("ranked[0] mismatch: %+v", votes[0])
 	}
-	if len(p.Unranked) != 1 || p.Unranked[0].ID != "bbbbbbbbbbb" {
-		t.Errorf("unranked mismatch: %+v", p.Unranked)
+	if votes[1].VideoID != "aaaaaaaaaaa" || votes[1].Position == nil || *votes[1].Position != 2 || votes[1].Points != 10 {
+		t.Errorf("ranked[1] mismatch: %+v", votes[1])
+	}
+	if votes[2].VideoID != "bbbbbbbbbbb" || votes[2].Position != nil || votes[2].Points != 0 {
+		t.Errorf("unranked vote mismatch: %+v", votes[2])
 	}
 }
 
@@ -793,8 +932,14 @@ func TestListSubmissionsShape(t *testing.T) {
 		t.Fatalf("ranked = %v", ranked)
 	}
 	rs := ranked[0].(map[string]any)
-	if rs["id"] != "aaaaaaaaaaa" || rs["artist"] != "A" || rs["title"] != "T" || rs["points"].(float64) != 12 {
+	if rs["id"] != "aaaaaaaaaaa" || rs["points"].(float64) != 12 {
 		t.Errorf("ranked entry wrong: %v", rs)
+	}
+	// This key belongs to no managed voting, so no catalog row names the
+	// song: the entry carries empty names (the label falls back to the id).
+	// The submitted artist/title are never echoed back — they are not stored.
+	if rs["artist"] != "" || rs["title"] != "" || rs["country"] != "" || rs["year"] != nil {
+		t.Errorf("catalog-less ranked entry should carry no names: %v", rs)
 	}
 	unranked := first["unranked"].([]any)
 	if len(unranked) != 1 {
@@ -806,15 +951,28 @@ func TestListSubmissionsShape(t *testing.T) {
 }
 
 func TestTotalsAggregationAndOrder(t *testing.T) {
-	ts, _ := newTestServer(Config{})
+	ts, st := newTestServer(Config{})
 	defer ts.Close()
+
+	// A managed voting names two of the songs; the third is named by the
+	// first submission that mentions it (the store never overwrites names).
+	songs := []store.NewSong{
+		{VideoID: "aaaaaaaaaaa", Country: "Armenia", Year: 2014, Artist: "A", Title: "Ta"},
+		{VideoID: "bbbbbbbbbbb", Country: "Polska", Year: 2025, Artist: "B", Title: "Tb"},
+		{VideoID: "ccccccccccc"},
+	}
+	created, err := st.CreateVotingWithSongs(context.Background(), "Finał", songs, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	// Alice: a > b (12 + 10), c unranked.
 	postJSON(t, ts, vKeyURL,
-		`{"voter":"Alice","ranked":[{"id":"aaaaaaaaaaa","artist":"A-old","title":"Ta-old"},{"id":"bbbbbbbbbbb","artist":"B","title":"Tb"}],"unranked":[{"id":"ccccccccccc","artist":"C","title":"Tc"}]}`)
-	// Bob: b > c (12 + 10), a unranked — later submission wins artist/title.
+		`{"voter":"Alice","code":"`+created.Code+`","ranked":[{"id":"aaaaaaaaaaa","artist":"A-old","title":"Ta-old"},{"id":"bbbbbbbbbbb","artist":"B-new","title":"Tb-new"}],"unranked":[{"id":"ccccccccccc","artist":"C","title":"Tc"}]}`)
+	// Bob: b > c (12 + 10), a unranked. The names he sends never replace
+	// the catalog's.
 	postJSON(t, ts, vKeyURL,
-		`{"voter":"Bob","ranked":[{"id":"bbbbbbbbbbb","artist":"B-new","title":"Tb-new"},{"id":"ccccccccccc","artist":"C","title":"Tc"}],"unranked":[{"id":"aaaaaaaaaaa","artist":"A-new","title":"Ta-new"}]}`)
+		`{"voter":"Bob","code":"`+created.Code+`","ranked":[{"id":"bbbbbbbbbbb","artist":"B-newer","title":"Tb-newer"},{"id":"ccccccccccc","artist":"C","title":"Tc"}],"unranked":[{"id":"aaaaaaaaaaa","artist":"A-new","title":"Ta-new"}]}`)
 
 	code, body, _ := get(t, ts, "/api/votings/"+testKey+"/totals")
 	if code != http.StatusOK {
@@ -822,31 +980,34 @@ func TestTotalsAggregationAndOrder(t *testing.T) {
 	}
 	var totals struct {
 		Totals []struct {
-			ID     string `json:"id"`
-			Artist string `json:"artist"`
-			Title  string `json:"title"`
-			Points int    `json:"points"`
+			ID      string `json:"id"`
+			Artist  string `json:"artist"`
+			Title   string `json:"title"`
+			Country string `json:"country"`
+			Points  int    `json:"points"`
 		} `json:"totals"`
 	}
 	if err := json.Unmarshal([]byte(body), &totals); err != nil {
 		t.Fatalf("bad JSON: %v", err)
 	}
 	want := []struct {
-		id     string
-		artist string
-		title  string
-		points int
+		id      string
+		artist  string
+		title   string
+		country string
+		points  int
 	}{
-		{"bbbbbbbbbbb", "B-new", "Tb-new", 22},
-		{"aaaaaaaaaaa", "A-new", "Ta-new", 12},
-		{"ccccccccccc", "C", "Tc", 10},
+		{"bbbbbbbbbbb", "B", "Tb", "Polska", 22},
+		{"aaaaaaaaaaa", "A", "Ta", "Armenia", 12},
+		{"ccccccccccc", "C", "Tc", "", 10},
 	}
 	if len(totals.Totals) != len(want) {
 		t.Fatalf("totals = %+v", totals.Totals)
 	}
 	for i, w := range want {
 		got := totals.Totals[i]
-		if got.ID != w.id || got.Artist != w.artist || got.Title != w.title || got.Points != w.points {
+		if got.ID != w.id || got.Artist != w.artist || got.Title != w.title ||
+			got.Country != w.country || got.Points != w.points {
 			t.Errorf("totals[%d] = %+v, want %+v", i, got, w)
 		}
 	}
@@ -855,12 +1016,13 @@ func TestTotalsAggregationAndOrder(t *testing.T) {
 func TestTotalsTieSortedByID(t *testing.T) {
 	ts, _ := newTestServer(Config{})
 	defer ts.Close()
-	// One submission where both ranked songs have distinct points; then a
-	// second voting with two songs earning equal totals.
+	// Two voters, one ranking each (a repeated voter name would replace the
+	// earlier vote — see TestResubmissionReplacesTheVotersVote), so both songs
+	// earn equal totals.
 	postJSON(t, ts, vKeyURL,
-		`{"ranked":[{"id":"aaaaaaaaaaa","artist":"","title":""},{"id":"bbbbbbbbbbb","artist":"","title":""}],"unranked":[]}`)
+		`{"voter":"Ala","ranked":[{"id":"aaaaaaaaaaa","artist":"","title":""},{"id":"bbbbbbbbbbb","artist":"","title":""}],"unranked":[]}`)
 	postJSON(t, ts, vKeyURL,
-		`{"ranked":[{"id":"bbbbbbbbbbb","artist":"","title":""},{"id":"aaaaaaaaaaa","artist":"","title":""}],"unranked":[]}`)
+		`{"voter":"Bob","ranked":[{"id":"bbbbbbbbbbb","artist":"","title":""},{"id":"aaaaaaaaaaa","artist":"","title":""}],"unranked":[]}`)
 
 	// Both songs end with 12+10=22: order must fall back to id ascending.
 	_, body, _ := get(t, ts, "/api/votings/"+testKey+"/totals")
@@ -979,11 +1141,12 @@ func TestListVotingsOrdering(t *testing.T) {
 	keyZZZ := "zzzzzzzzzzz"             // first submission earlier...
 	keyAAA := "aaaaaaaaaaa,bbbbbbbbbbb" // ...but sorts first lexicographically
 	postJSON(t, ts, "/api/votings/"+keyZZZ+"/submissions",
-		`{"ranked":[{"id":"zzzzzzzzzzz","artist":"","title":""}],"unranked":[]}`)
+		`{"voter":"Ala","ranked":[{"id":"zzzzzzzzzzz","artist":"","title":""}],"unranked":[]}`)
 	postJSON(t, ts, "/api/votings/"+keyAAA+"/submissions",
 		`{"ranked":[{"id":"aaaaaaaaaaa","artist":"","title":""}],"unranked":[{"id":"bbbbbbbbbbb","artist":"","title":""}]}`)
+	// A second voter on the same key: the same name would replace Ala's vote.
 	postJSON(t, ts, "/api/votings/"+keyZZZ+"/submissions",
-		`{"ranked":[{"id":"zzzzzzzzzzz","artist":"","title":""}],"unranked":[]}`)
+		`{"voter":"Bob","ranked":[{"id":"zzzzzzzzzzz","artist":"","title":""}],"unranked":[]}`)
 
 	votings, err := st.ListVotings(context.Background())
 	if err != nil {
@@ -1020,5 +1183,294 @@ func TestListVotingsOrdering(t *testing.T) {
 	}
 	if votings[0].VotingKey != "aaaaaaaaaaa" || votings[1].VotingKey != "ccccccccccc" {
 		t.Errorf("tie order = %v then %v", votings[0].VotingKey, votings[1].VotingKey)
+	}
+}
+
+// TestOpenVotingsList covers the public home-page list: open votings only,
+// no deadline or one in the future, newest first, and a JSON shape the SPA
+// can rely on.
+func TestOpenVotingsList(t *testing.T) {
+	ts, st := newTestServer(Config{})
+	defer ts.Close()
+
+	// Empty store: an empty list, never an error.
+	code, body, _ := get(t, ts, "/api/votings/open")
+	if code != http.StatusOK {
+		t.Fatalf("empty status = %d, body = %s", code, body)
+	}
+	var empty struct {
+		Votings []struct{} `json:"votings"`
+	}
+	if err := json.Unmarshal([]byte(body), &empty); err != nil {
+		t.Fatalf("bad JSON: %v (%s)", err, body)
+	}
+	if empty.Votings == nil || len(empty.Votings) != 0 {
+		t.Errorf("empty list = %s, want []", body)
+	}
+
+	// One voting without a deadline, one open in the future, one expired.
+	past := time.Now().Add(-time.Hour)
+	future := time.Now().Add(24 * time.Hour)
+	noDeadline, err := st.CreateVotingWithSongs(context.Background(), "Bez terminu",
+		[]store.NewSong{{VideoID: "aaaaaaaaaaa"}}, "1234", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	openOne, err := st.CreateVotingWithSongs(context.Background(), "Otwarte",
+		[]store.NewSong{{VideoID: "bbbbbbbbbbb"}}, "1234", &future)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expired, err := st.CreateVotingWithSongs(context.Background(), "Zamknięte",
+		[]store.NewSong{{VideoID: "ccccccccccc"}}, "1234", &past)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	code, body, _ = get(t, ts, "/api/votings/open")
+	if code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", code, body)
+	}
+	var list struct {
+		Votings []struct {
+			Code     string  `json:"code"`
+			Title    string  `json:"title"`
+			Deadline *string `json:"deadline"`
+		} `json:"votings"`
+	}
+	if err := json.Unmarshal([]byte(body), &list); err != nil {
+		t.Fatalf("bad JSON: %v (%s)", err, body)
+	}
+	if len(list.Votings) != 2 {
+		t.Fatalf("votings = %s, want the two open ones", body)
+	}
+	// Newest first: the deadline-bearing voting was created last.
+	if list.Votings[0].Code != openOne.Code || list.Votings[0].Title != "Otwarte" {
+		t.Errorf("first = %+v, want %q/Otwarte", list.Votings[0], openOne.Code)
+	}
+	if list.Votings[1].Code != noDeadline.Code || list.Votings[1].Deadline != nil {
+		t.Errorf("second = %+v, want %q with a null deadline", list.Votings[1], noDeadline.Code)
+	}
+	for _, v := range list.Votings {
+		if v.Code == expired.Code {
+			t.Errorf("expired voting %q is listed", expired.Code)
+		}
+	}
+	// The deadline travels as RFC3339, the way the SPA parses it.
+	if list.Votings[0].Deadline == nil {
+		t.Fatalf("missing deadline on %+v", list.Votings[0])
+	}
+	parsed, err := time.Parse(time.RFC3339, *list.Votings[0].Deadline)
+	if err != nil {
+		t.Fatalf("deadline not RFC3339: %q", *list.Votings[0].Deadline)
+	}
+	if !parsed.After(time.Now()) {
+		t.Errorf("listed deadline %v is not in the future", parsed)
+	}
+	// No PIN, no video list, no vote data leak into the public payload.
+	for _, field := range []string{"pinHash", "pin_hash", "videoIds", "votingKey"} {
+		if strings.Contains(body, field) {
+			t.Errorf("public list leaks %q: %s", field, body)
+		}
+	}
+}
+
+// TestRecentVotingsList covers the closed half of the home-page lists: the
+// expired votings appear there (and never in the open list), ordered by the
+// deadline that closed them, in the same JSON shape as /api/votings/open.
+func TestRecentVotingsList(t *testing.T) {
+	ts, st := newTestServer(Config{})
+	defer ts.Close()
+
+	// Empty store: an empty list, never an error.
+	code, body, _ := get(t, ts, "/api/votings/recent")
+	if code != http.StatusOK {
+		t.Fatalf("empty status = %d, body = %s", code, body)
+	}
+	var empty struct {
+		Votings []struct{} `json:"votings"`
+	}
+	if err := json.Unmarshal([]byte(body), &empty); err != nil {
+		t.Fatalf("bad JSON: %v (%s)", err, body)
+	}
+	if empty.Votings == nil || len(empty.Votings) != 0 {
+		t.Errorf("empty list = %s, want []", body)
+	}
+
+	now := time.Now()
+	closedEarlier := now.Add(-48 * time.Hour)
+	closedLatest := now.Add(-1 * time.Hour)
+	openOne := now.Add(24 * time.Hour)
+	mk := func(title, videoID string, deadline *time.Time) store.Voting {
+		t.Helper()
+		v, err := st.CreateVotingWithSongs(context.Background(), title,
+			[]store.NewSong{{VideoID: videoID}}, "1234", deadline)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	older := mk("Zamknięte wcześniej", "aaaaaaaaaaa", &closedEarlier)
+	newer := mk("Zamknięte później", "bbbbbbbbbbb", &closedLatest)
+	open := mk("Wciąż otwarte", "ccccccccccc", &openOne)
+	noDeadline := mk("Bez terminu", "ddddddddddd", nil)
+
+	// The closed list: both expired votings, most recently closed first.
+	code, body, _ = get(t, ts, "/api/votings/recent")
+	if code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", code, body)
+	}
+	var recent struct {
+		Votings []struct {
+			Code     string  `json:"code"`
+			Title    string  `json:"title"`
+			Deadline *string `json:"deadline"`
+		} `json:"votings"`
+	}
+	if err := json.Unmarshal([]byte(body), &recent); err != nil {
+		t.Fatalf("bad JSON: %v (%s)", err, body)
+	}
+	if len(recent.Votings) != 2 {
+		t.Fatalf("recent = %s, want the two closed votings", body)
+	}
+	if recent.Votings[0].Code != newer.Code || recent.Votings[0].Title != "Zamknięte później" {
+		t.Errorf("first = %+v, want %q (most recently closed)", recent.Votings[0], newer.Code)
+	}
+	if recent.Votings[1].Code != older.Code {
+		t.Errorf("second = %+v, want %q", recent.Votings[1], older.Code)
+	}
+	for _, v := range recent.Votings {
+		if v.Code == open.Code || v.Code == noDeadline.Code {
+			t.Errorf("open voting %q is listed as closed", v.Code)
+		}
+		if v.Deadline == nil {
+			t.Fatalf("closed voting without a deadline: %+v", v)
+		}
+		parsed, err := time.Parse(time.RFC3339, *v.Deadline)
+		if err != nil {
+			t.Fatalf("deadline not RFC3339: %q", *v.Deadline)
+		}
+		if !parsed.Before(time.Now()) {
+			t.Errorf("closed voting has a future deadline: %v", parsed)
+		}
+	}
+
+	// The open list still excludes them (the two endpoints are disjoint).
+	_, openBody, _ := get(t, ts, "/api/votings/open")
+	var openList struct {
+		Votings []struct {
+			Code string `json:"code"`
+		} `json:"votings"`
+	}
+	if err := json.Unmarshal([]byte(openBody), &openList); err != nil {
+		t.Fatalf("bad JSON: %v (%s)", err, openBody)
+	}
+	for _, v := range openList.Votings {
+		if v.Code == older.Code || v.Code == newer.Code {
+			t.Errorf("closed voting %q appears in /api/votings/open", v.Code)
+		}
+	}
+	if len(openList.Votings) != 2 {
+		t.Errorf("open list = %s, want the two open votings", openBody)
+	}
+	// Same JSON shape and no leaked PIN/video data as the open list.
+	for _, field := range []string{"pinHash", "pin_hash", "videoIds", "votingKey"} {
+		if strings.Contains(body, field) {
+			t.Errorf("public list leaks %q: %s", field, body)
+		}
+	}
+}
+
+// TestStaticCacheRevalidation covers the stale-page bug: the SPA's entry HTML
+// and its JS/CSS must be revalidated on every load, while other static files
+// keep the default caching. Route handlers (/healthz, the API, /v/{code})
+// never go through the static handler, so they stay untouched.
+func TestStaticCacheRevalidation(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"index.html", "js", "css"} {
+		path := filepath.Join(dir, name)
+		if name == "index.html" {
+			if err := os.WriteFile(path, []byte("<!doctype html><title>Easy Voting</title>"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			continue
+		}
+		if err := os.MkdirAll(path, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	files := map[string]string{
+		filepath.Join(dir, "js", "app.js"):      "console.log('app');",
+		filepath.Join(dir, "css", "styles.css"): "body { color: red; }",
+		filepath.Join(dir, "logo.svg"):          "<svg/>",
+		filepath.Join(dir, "robots.txt"):        "User-agent: *",
+	}
+	for path, content := range files {
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	ts, _ := newTestServer(Config{StaticDir: dir})
+	defer ts.Close()
+
+	// "/index.html" answers a 301 to the canonical "/" (http.FileServer
+	// behaviour); the header is set either way.
+	cached := []string{"/", "/js/app.js", "/css/styles.css"}
+	for _, path := range cached {
+		code, body, hdr := get(t, ts, path)
+		if code != http.StatusOK {
+			t.Errorf("%s: status = %d", path, code)
+			continue
+		}
+		if got := hdr.Get("Cache-Control"); got != "no-cache" {
+			t.Errorf("%s: Cache-Control = %q, want no-cache", path, got)
+		}
+		if hdr.Get("Last-Modified") == "" {
+			t.Errorf("%s: missing Last-Modified, so revalidation cannot answer 304", path)
+		}
+		if body == "" {
+			t.Errorf("%s: empty body", path)
+		}
+	}
+
+	code, _, hdr := get(t, ts, "/index.html")
+	if code != http.StatusMovedPermanently {
+		t.Errorf("/index.html: status = %d, want the canonical 301", code)
+	}
+	if got := hdr.Get("Cache-Control"); got != "no-cache" {
+		t.Errorf("/index.html: Cache-Control = %q, want no-cache", got)
+	}
+
+	// Everything else in the directory keeps the default caching.
+	for _, path := range []string{"/logo.svg", "/robots.txt"} {
+		code, _, hdr := get(t, ts, path)
+		if code != http.StatusOK {
+			t.Errorf("%s: status = %d", path, code)
+			continue
+		}
+		if got := hdr.Get("Cache-Control"); got != "" {
+			t.Errorf("%s: Cache-Control = %q, want it unset", path, got)
+		}
+	}
+
+	// A conditional request revalidates instead of re-downloading.
+	_, _, hdr = get(t, ts, "/js/app.js")
+	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/js/app.js", nil)
+	req.Header.Set("If-Modified-Since", hdr.Get("Last-Modified"))
+	code, body, _ := doRequest(t, ts, req)
+	if code != http.StatusNotModified {
+		t.Errorf("conditional GET = %d, want 304", code)
+	}
+	if body != "" {
+		t.Errorf("304 carried a body: %q", body)
+	}
+
+	// The app's own routes are unaffected.
+	if code, _, _ := get(t, ts, "/healthz"); code != http.StatusOK {
+		t.Errorf("healthz = %d", code)
+	}
+	if code, _, _ := get(t, ts, "/v/unknown1"); code != http.StatusNotFound {
+		t.Errorf("short link = %d", code)
 	}
 }

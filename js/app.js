@@ -6,7 +6,7 @@
  * oEmbed endpoint and the voting backend.
  */
 
-import { parseVParamDetailed } from './logic/parse.js';
+import { parseVParamDetailed, statsPanelHref } from './logic/parse.js';
 import { pointsForPosition } from './logic/points.js';
 import {
   createDraft,
@@ -15,14 +15,50 @@ import {
   serializeDraft,
 } from './logic/draft.js';
 import { oembedUrl, parseOembed, resolveMetadata } from './logic/metadata.js';
-import { formatResults } from './logic/results.js';
+import { formatResults, songLabel } from './logic/results.js';
+import {
+  closedVotingsMarkup,
+  fetchVotingList,
+  openVotingsMarkup,
+  openVotingsUrl,
+  recentVotingsUrl,
+} from './logic/votings.js';
+import {
+  accountGreeting,
+  accountValidation,
+  clearAccount,
+  login,
+  loginUrl,
+  readAccount,
+  saveAccount,
+  USERNAME_PATTERN,
+  PIN_PATTERN,
+} from './logic/account.js';
 
 const $ = (selector, root = document) => root.querySelector(selector);
 
 const els = {
   notice: $('#notice'),
   resetBtn: $('#reset-btn'),
+  votingStatsLink: $('#voting-stats-link'),
   escResultsLink: $('#esc-results-link'),
+  escStatsLink: $('#esc-stats-link'),
+  account: $('#account'),
+  accountForm: $('#account-form'),
+  accountUsername: $('#login-username'),
+  accountPin: $('#login-pin'),
+  accountButton: $('#account-login-btn'),
+  accountStatus: $('#account-status'),
+  accountSession: $('#account-session'),
+  accountGreeting: $('#account-greeting'),
+  accountMeLink: $('#account-me-link'),
+  accountLogout: $('#account-logout-btn'),
+  openVotings: $('#open-votings'),
+  openVotingsList: $('#open-votings-list'),
+  openVotingsEmpty: $('#open-votings-empty'),
+  closedVotings: $('#closed-votings'),
+  closedVotingsList: $('#closed-votings-list'),
+  closedVotingsEmpty: $('#closed-votings-empty'),
   emptyState: $('#empty-state'),
   voting: $('#voting'),
   rankingList: $('#ranking-list'),
@@ -50,6 +86,14 @@ const ui = {
   apiBase: null,
   /** Opaque voting code from short links (`?c=…`); null when absent or empty. */
   votingCode: null,
+  /**
+   * The account logged in on the main page, kept in sessionStorage for this
+   * tab (PIN included, never localStorage). Null = voting anonymously.
+   * @type {{ username: string, pin: string, displayName: string } | null}
+   */
+  account: null,
+  /** Backend base the account panel talks to ('' = same origin); null = none. */
+  accountBase: null,
 };
 
 const oembedCache = new Map();
@@ -69,6 +113,10 @@ function init() {
 
   ui.apiBase = parseApiParam(params.get('api'));
   ui.votingCode = parseVotingCode(params.get('c'));
+  // The account logged in on the main page, still valid in this tab: the
+  // voting dialog reuses it (and a voting link opened in the same tab keeps
+  // voting on that account).
+  ui.account = readAccount(safeSessionStorage());
 
   // Voting only works together with a backend (?v=…&api=…). Without a valid
   // api the app renders the server-required empty state, whatever ?v= says.
@@ -115,13 +163,36 @@ function render() {
 
   els.voting.hidden = !hasVoting;
   els.emptyState.hidden = hasVoting;
+  // The login panel is the main page's: on a voting page the send dialog
+  // carries the account state instead.
+  if (els.account) els.account.hidden = hasVoting || ui.accountBase === null;
   els.resetBtn.disabled = !hasVoting;
   if (sendEls) sendEls.button.disabled = !hasVoting;
+  showVotingStatsLink(hasVoting);
 
   if (hasVoting) {
     renderRanking();
     renderSandbox();
   }
+}
+
+/**
+ * Reveal the header's "Wyniki organizatora" link — the organizer stats panel of
+ * the current voting — only when the short link carried the voting code (`?c=`).
+ * Like showEscResultsLinks it stays hidden otherwise, so a plain `?v=` link
+ * never offers a panel it cannot name.
+ */
+function showVotingStatsLink(hasVoting) {
+  const link = els.votingStatsLink;
+  if (!link) return;
+
+  const href = hasVoting ? statsPanelHref(ui.votingCode, ui.apiBase) : null;
+  if (!href) {
+    link.hidden = true;
+    return;
+  }
+  link.href = href;
+  link.hidden = false;
 }
 
 function renderRanking() {
@@ -498,6 +569,96 @@ function resetVoting() {
   announce('Głosowanie wyczyszczone. Wszystkie piosenki wróciły do piaskownicy.');
 }
 
+/* ---------------------------------------------------------------- Account */
+
+/**
+ * Wire the main page's "Twoje konto" panel: log in with the username + PIN
+ * used when voting, and the voting dialog then sends those same credentials
+ * (so the vote lands on that account, never on a new one).
+ *
+ * The panel lives on the main page only; on a voting page the send dialog is
+ * what shows the logged-in state.
+ */
+function setupAccount(apiBase) {
+  ui.accountBase = apiBase;
+  renderAccount();
+
+  if (!els.accountForm) return;
+  els.accountForm.addEventListener('submit', (event) => {
+    event.preventDefault();
+    submitLogin();
+  });
+  els.accountLogout?.addEventListener('click', logoutAccount);
+}
+
+/** Paint the panel: login form, or the greeting of the logged-in account. */
+function renderAccount() {
+  const account = ui.account;
+  if (els.accountSession) els.accountSession.hidden = !account;
+  if (els.accountForm) els.accountForm.hidden = !!account;
+  if (!account) {
+    els.accountStatus.textContent = '';
+    els.accountStatus.classList.remove('ok');
+    return;
+  }
+  els.accountStatus.textContent = '';
+  els.accountStatus.classList.remove('ok');
+  els.accountGreeting.textContent = accountGreeting(account);
+  if (els.accountMeLink) {
+    els.accountMeLink.href = `${ui.accountBase ?? ''}/me`;
+  }
+}
+
+async function submitLogin() {
+  if (!els.accountForm || els.accountButton.disabled) return;
+
+  const username = els.accountUsername.value;
+  const pin = els.accountPin.value;
+
+  const invalid = accountValidation(username, pin);
+  if (invalid !== '') {
+    showAccountStatus(invalid);
+    return;
+  }
+
+  els.accountButton.disabled = true;
+  showAccountStatus('Sprawdzam…');
+  const result = await login(fetch, loginUrl(ui.accountBase), username, pin);
+  els.accountButton.disabled = false;
+
+  if (!result.ok) {
+    showAccountStatus(result.message);
+    return;
+  }
+
+  ui.account = result.account;
+  const remembered = saveAccount(safeSessionStorage(), result.account);
+  // The username is also remembered in localStorage (without the PIN) so the
+  // dialog can pre-fill it even after the tab's session ends.
+  saveUsername(result.account.username);
+  els.accountPin.value = '';
+  renderAccount();
+  els.accountStatus.textContent = remembered
+    ? 'Zalogowano. Głosy wysłane w tej karcie trafią na Twoje konto.'
+    : 'Zalogowano, ale przeglądarka nie zapamiętała sesji — po przejściu do głosowania zaloguj się ponownie.';
+  els.accountStatus.classList.add('ok');
+}
+
+function logoutAccount() {
+  clearAccount(safeSessionStorage());
+  ui.account = null;
+  els.accountPin.value = '';
+  renderAccount();
+  showAccountStatus('Wylogowano. Możesz dalej głosować bez konta.');
+}
+
+/** One line of feedback under the login form. */
+function showAccountStatus(message) {
+  if (!els.accountStatus) return;
+  els.accountStatus.classList.remove('ok');
+  els.accountStatus.textContent = message;
+}
+
 /* --------------------------------------------------------- Server voting */
 
 /**
@@ -511,14 +672,55 @@ function setupCreateVotingLink() {
     // parseApiParam already validated ?api= as an http(s) URL, so the href
     // cannot smuggle in a javascript: or other dangerous scheme.
     showCreateVotingLink(`${ui.apiBase}/create`);
-    showEscResultsLink(`${ui.apiBase}/esc`);
+    showEscResultsLinks(`${ui.apiBase}/esc`);
+    showVotingLists(ui.apiBase);
+    setupAccount(ui.apiBase);
     return;
   }
   probeSameOriginBackend().then((healthy) => {
     if (!healthy) return;
     showCreateVotingLink(`${window.location.origin}/create`);
-    showEscResultsLink(`${window.location.origin}/esc`);
+    showEscResultsLinks(`${window.location.origin}/esc`);
+    showVotingLists(null);
+    setupAccount(null);
   });
+}
+
+/**
+ * Fill the home page's voting lists from the backend: "Otwarte głosowania"
+ * (still accepting votes) and "Zakończone głosowania" (deadline passed, with a
+ * public "Wyniki" link). A section stays hidden while its request is in flight
+ * and when the backend is unreachable or rejects the call — a standalone copy
+ * of the SPA shows no dead section, and a public page never shows an error
+ * screen. An empty list renders its short note instead.
+ */
+async function showVotingLists(apiBase) {
+  const [open, closed] = await Promise.all([
+    fetchVotingList(fetch, openVotingsUrl(apiBase)),
+    fetchVotingList(fetch, recentVotingsUrl(apiBase)),
+  ]);
+  showVotingSection(
+    open,
+    els.openVotings,
+    els.openVotingsList,
+    els.openVotingsEmpty,
+    (items) => openVotingsMarkup(items, apiBase),
+  );
+  showVotingSection(
+    closed,
+    els.closedVotings,
+    els.closedVotingsList,
+    els.closedVotingsEmpty,
+    (items) => closedVotingsMarkup(items, apiBase),
+  );
+}
+
+/** Paint one list section from a fetchVotingList result (silent on failure). */
+function showVotingSection(result, section, list, empty, markup) {
+  if (!result.ok || !section || !list) return;
+  list.innerHTML = markup(result.items);
+  if (empty) empty.hidden = result.items.length > 0;
+  section.hidden = false;
 }
 
 /** One non-blocking /healthz probe of the same origin, ~1500 ms timeout. */
@@ -551,16 +753,23 @@ function showCreateVotingLink(href) {
 }
 
 /**
- * Reveal the header's "Wyniki Eurowizji" link once the same backend that
- * serves /create is known to be reachable (it serves the /esc browse pages
- * from the same origin). Hidden by default so a standalone, backend-less
- * copy of the SPA never offers a dead link.
+ * Reveal the header's "Wyniki Eurowizji" and "Statystyki Eurowizji" links once
+ * the same backend that serves /create is known to be reachable (it serves the
+ * /esc browse pages and the /esc/stats dashboard from the same origin). Hidden
+ * by default so a standalone, backend-less copy of the SPA never offers a dead
+ * link.
  */
-function showEscResultsLink(href) {
+function showEscResultsLinks(escHref) {
   const link = els.escResultsLink;
-  if (!link) return;
-  link.href = href;
-  link.hidden = false;
+  if (link) {
+    link.href = escHref;
+    link.hidden = false;
+  }
+
+  const stats = els.escStatsLink;
+  if (!stats) return;
+  stats.href = `${escHref.replace(/\/+$/, '')}/stats`;
+  stats.hidden = false;
 }
 
 /* --------------------------------------------------------------- Results */
@@ -581,6 +790,33 @@ function buildResultsText() {
     return { id, artist: meta.artist, title: meta.title };
   });
   return formatResults(ranked, unranked);
+}
+
+/**
+ * Render the review of what "Wyślij wyniki" will submit as the same slim
+ * per-song list the history shows: the points each ranked song earns and a
+ * label. Nothing is echoed as a wall of text; the plain-text form stays one
+ * fold away (see buildResultsText).
+ */
+function renderSendReview() {
+  const total = state.allIds.length;
+  const ranked = state.ranked
+    .map((id, index) => {
+      const meta = resolveMetadata(id, state.metadata[id], state.fetched[id]);
+      const label = esc(songLabel({ id, artist: meta.artist, title: meta.title }));
+      return `<li><span class="send-review-points">${
+        pointsForPosition(index + 1, total)
+      } pkt</span> — ${label}</li>`;
+    })
+    .join('');
+  const unranked = state.sandbox.length;
+  const rest =
+    unranked > 0
+      ? `<li class="send-review-unranked">Poza rankingiem: ${unranked} — 0 pkt</li>`
+      : '';
+  sendEls.review.innerHTML = ranked + rest;
+  // The fold's text form is filled here, so it never goes stale.
+  sendEls.text.value = buildResultsText();
 }
 
 function openModal(dialog) {
@@ -661,8 +897,15 @@ function setupSendFeature() {
       <button class="icon-btn" id="close-send-x" type="button" aria-label="Zamknij wysyłanie wyników">×</button>
     </div>
     <p id="send-note" class="muted"></p>
-    <label class="sr-only" for="send-text">Podgląd wyników do wysłania</label>
-    <textarea id="send-text" readonly rows="10" spellcheck="false"></textarea>
+    <div class="send-review">
+      <p class="send-review-title">Do wysłania</p>
+      <ul id="send-review" class="send-history-list"></ul>
+    </div>
+    <details class="send-raw">
+      <summary>Pokaż jako tekst</summary>
+      <label class="sr-only" for="send-text">Podgląd wyników do wysłania</label>
+      <textarea id="send-text" readonly rows="10" spellcheck="false"></textarea>
+    </details>
     <label class="send-field" for="voter-name">
       <span>Imię/pseudonim</span>
       <input id="voter-name" type="text" placeholder="Twoje imię" autocomplete="off" spellcheck="false" minlength="4" />
@@ -670,7 +913,7 @@ function setupSendFeature() {
     <p id="send-validation" class="send-validation" role="status" aria-live="polite" hidden></p>
     <div class="send-account">
       <p class="send-account-title">Konto (opcjonalnie)</p>
-      <p class="send-account-hint">Załóż konto loginem i PIN-em, aby mieć dostęp do historii wszystkich swoich głosowań.</p>
+      <p class="send-account-hint" id="account-hint">Załóż konto loginem i PIN-em, aby mieć dostęp do historii wszystkich swoich głosowań.</p>
       <div class="account-fields">
         <label for="account-username">
           <span>Nazwa użytkownika</span>
@@ -696,12 +939,14 @@ function setupSendFeature() {
   sendEls = {
     button,
     dialog,
+    review: $('#send-review'),
     text: $('#send-text'),
     note: $('#send-note'),
     name: $('#voter-name'),
     validation: $('#send-validation'),
     accountUsername: $('#account-username'),
     accountPin: $('#account-pin'),
+    accountHint: $('#account-hint'),
     accountValidation: $('#account-validation'),
     submit: $('#send-submit-btn'),
     historyBtn: $('#show-history-btn'),
@@ -724,6 +969,20 @@ function setupSendFeature() {
 
 const VOTER_STORAGE_KEY = 'easy-voting:voter';
 const USERNAME_STORAGE_KEY = 'easy-voting:username';
+
+/**
+ * sessionStorage, or null when the browser blocks it (private mode, disabled
+ * storage). The account helpers treat null as "no session".
+ *
+ * @returns {Storage | null}
+ */
+function safeSessionStorage() {
+  try {
+    return window.sessionStorage;
+  } catch {
+    return null;
+  }
+}
 
 /** The remembered voter name; storage failures never break the app. */
 function readVoterName() {
@@ -762,17 +1021,29 @@ function saveUsername(username) {
 function openSendDialog() {
   if (!ui.apiBase || state.allIds.length === 0) return;
 
-  sendEls.text.value = buildResultsText();
+  renderSendReview();
   sendEls.note.textContent = `Ocenione: ${state.ranked.length} z ${
     state.allIds.length
-  } · Nieocenione: ${state.sandbox.length}`;
+  } · Nieocenione: ${state.sandbox.length} · Wysyłając ponownie pod tym samym imieniem, zastąpisz swój poprzedni głos.`;
   sendEls.status.textContent = '';
   sendEls.history.hidden = true;
   sendEls.history.innerHTML = '';
+  // A logged-in tab votes with that account: the dialog reuses the same
+  // username + PIN (locked, so a typo cannot create a second account) and
+  // greets the voter with the account's display name.
+  const account = ui.account;
+  sendEls.accountUsername.value = account ? account.username : readUsername();
+  sendEls.accountPin.value = account ? account.pin : '';
+  sendEls.accountUsername.readOnly = !!account;
+  sendEls.accountPin.readOnly = !!account;
+  if (sendEls.accountHint) {
+    sendEls.accountHint.textContent = account
+      ? `Głos trafi na Twoje konto: ${account.username}. Wyloguj się na stronie głównej, aby oddać głos anonimowo.`
+      : 'Załóż konto loginem i PIN-em, aby mieć dostęp do historii wszystkich swoich głosowań.';
+  }
   const remembered = readVoterName();
-  if (remembered) sendEls.name.value = remembered;
-  sendEls.accountUsername.value = readUsername();
-  sendEls.accountPin.value = '';
+  const voter = remembered || (account ? account.displayName : '');
+  if (voter) sendEls.name.value = voter;
   syncSendValidity();
 
   openModal(sendEls.dialog);
@@ -783,9 +1054,6 @@ function closeSendDialog() {
   closeModal(sendEls.dialog);
   sendEls.button.focus();
 }
-
-const USERNAME_PATTERN = /^[A-Za-z0-9._-]{3,64}$/;
-const PIN_PATTERN = /^\d{4,8}$/;
 
 /**
  * Read the optional account fields: both empty (anonymous) or both valid.
@@ -883,21 +1151,28 @@ async function submitResults() {
     if (!response.ok) throw new Error('Submission rejected');
 
     let id = null;
+    let updated = false;
     try {
       const data = await response.json();
       if (data && typeof data === 'object' && data.id != null) {
         id = String(data.id);
+        updated = data.updated === true;
       }
     } catch {
       /* The response body is optional. */
     }
     const usedAccount = accountState().filled;
-    let note = 'Wyniki wysłane. Dziękujemy za głos!';
+    // Only the newest vote of a voter counts, so a repeated send replaces the
+    // earlier one instead of adding to it.
+    let note = updated
+      ? 'Głos zaktualizowany — poprzednie głosy z tym imieniem zostały zastąpione.'
+      : 'Głos zapisany. Dziękujemy za głos!';
     if (id) note += ` (id: ${id})`;
     if (usedAccount) note += ' (zapisano na koncie)';
     sendEls.status.textContent = note;
     saveVoterName(sendEls.name.value.trim());
     if (usedAccount) saveUsername(accountState().username);
+    if (ui.account) saveVoterName(sendEls.name.value.trim());
   } catch {
     sendEls.status.textContent =
       'Nie udało się wysłać wyników — sprawdź adres serwera i spróbuj ponownie.';
@@ -936,9 +1211,11 @@ async function loadHistory() {
 
 /**
  * Render the history payload: a compact list of the latest submissions with
- * their dates and ranked songs. Unexpected shapes degrade gracefully.
+ * their dates and ranked songs, labelled from the voting's catalog (the API
+ * no longer echoes the submitter's own artist/title). Unexpected shapes
+ * degrade gracefully.
  *
- * @param {{ count?: number, submissions?: Array<{ createdAt?: string, ranked?: Array<{ artist?: string, title?: string, points?: number }> }> } | null} data
+ * @param {{ count?: number, submissions?: Array<{ createdAt?: string, ranked?: Array<{ id?: string, country?: string, year?: number | null, artist?: string, title?: string, points?: number }> }> } | null} data
  */
 function renderHistory(data) {
   const submissions = Array.isArray(data?.submissions) ? data.submissions : [];
@@ -961,7 +1238,7 @@ function renderHistory(data) {
       const lines = (Array.isArray(submission?.ranked) ? submission.ranked : [])
         .map((song, index) => {
           const points = typeof song?.points === 'number' ? song.points : 0;
-          return `${index + 1}. ${points} pkt — ${esc(song?.artist ?? '')} – ${esc(song?.title ?? '')}`;
+          return `${index + 1}. ${points} pkt — ${esc(songLabel(song ?? {}))}`;
         })
         .map((line) => `<li>${line}</li>`)
         .join('');

@@ -29,8 +29,14 @@
           </div>
         </div>
         <div class="header-actions">
+          <a class="btn btn-ghost" id="voting-stats-link" href="#" hidden
+            >Wyniki organizatora</a
+          >
           <a class="btn btn-ghost" id="esc-results-link" href="/esc" hidden
             >Wyniki Eurowizji</a
+          >
+          <a class="btn btn-ghost" id="esc-stats-link" href="/esc/stats" hidden
+            >Statystyki Eurowizji</a
           >
           <button class="btn btn-ghost btn-danger" id="reset-btn" type="button">
             Wyczyść / zacznij od nowa
@@ -44,6 +50,65 @@
     </div>
 
     <main id="main" class="wrap">
+      <section id="open-votings" class="panel voting-list-panel" aria-labelledby="open-votings-title" hidden>
+        <h2 id="open-votings-title">Otwarte głosowania</h2>
+        <p class="panel-sub">Wybierz głosowanie i oddaj głos — bez konta i bez logowania.</p>
+        <ul id="open-votings-list" class="voting-list" aria-label="Głosowania przyjmujące głosy"></ul>
+        <p id="open-votings-empty" class="voting-list-empty" hidden>Brak otwartych głosowań.</p>
+      </section>
+
+      <section id="closed-votings" class="panel voting-list-panel" aria-labelledby="closed-votings-title" hidden>
+        <h2 id="closed-votings-title">Zakończone głosowania</h2>
+        <p class="panel-sub">
+          Głosowanie zakończone — wyniki są już jawne, więc nie trzeba podawać PIN-u.
+        </p>
+        <ul id="closed-votings-list" class="voting-list" aria-label="Zakończone głosowania"></ul>
+        <p id="closed-votings-empty" class="voting-list-empty" hidden>Brak zakończonych głosowań.</p>
+      </section>
+
+      <section id="account" class="panel account-panel" aria-labelledby="account-title" hidden>
+        <h2 id="account-title">Twoje konto</h2>
+        <p class="panel-sub">
+          Zaloguj się nazwą użytkownika i PIN-em, których użyłeś przy głosowaniu — głosy z tej
+          karty trafią wtedy na Twoje konto. Głosować można też bez konta.
+        </p>
+        <form id="account-form" class="account-form" novalidate>
+          <label for="login-username">
+            <span>Nazwa użytkownika</span>
+            <input
+              id="login-username"
+              name="username"
+              type="text"
+              autocomplete="username"
+              spellcheck="false"
+              required
+            />
+          </label>
+          <label for="login-pin">
+            <span>PIN</span>
+            <input
+              id="login-pin"
+              name="pin"
+              type="password"
+              inputmode="numeric"
+              autocomplete="current-password"
+              required
+            />
+          </label>
+          <button class="btn btn-primary" id="account-login-btn" type="submit">Zaloguj się</button>
+        </form>
+        <p id="account-status" class="account-status" role="status" aria-live="polite"></p>
+        <div id="account-session" class="account-session" hidden>
+          <p id="account-greeting" class="account-greeting"></p>
+          <p class="account-links">
+            <a id="account-me-link" href="/me" target="_blank" rel="noopener noreferrer"
+              >Twoje głosowania</a
+            >
+            <button class="btn btn-ghost" id="account-logout-btn" type="button">Wyloguj</button>
+          </p>
+        </div>
+      </section>
+
       <section id="empty-state" class="panel empty-state" hidden>
         <div class="empty-illustration" aria-hidden="true">★</div>
         <h2>Wymagany serwer głosowania</h2>

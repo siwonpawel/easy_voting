@@ -1,6 +1,6 @@
--- Full schema from day one (no legacy, no backfills).
--- Canonical schema (kept in sync with db/migrations/000001_init.up.sql,
--- which is an exact copy of this file). This is the sqlc input.
+-- Initial schema (no legacy, no backfills), applied by golang-migrate at
+-- startup. This file is also part of sqlc's schema input: the up migrations
+-- in order describe the whole database.
 
 CREATE TABLE votings (
 	code TEXT PRIMARY KEY,

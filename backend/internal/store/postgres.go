@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -76,21 +75,33 @@ func Migrate(databaseURL string) error {
 	return nil
 }
 
-// CreateSubmission implements Store. It stores the payload (audit) and the
-// normalized song_votes rows in one transaction, attaching voting_code when
-// the given code names a managed voting with the same voting key, and
-// filling empty voting_songs names from the payload. When acct is non-nil
-// the user's PIN is verified (user created on first use) in the same
-// transaction and the submission is linked via user_id; a wrong PIN
-// aborts with ErrInvalidPin and stores nothing.
-func (s *PostgresStore) CreateSubmission(ctx context.Context, votingKey, code string, acct *Account, payload voting.SubmissionPayload) (int64, time.Time, error) {
-	raw, err := json.Marshal(payload)
-	if err != nil {
-		return 0, time.Time{}, fmt.Errorf("encode payload: %w", err)
-	}
+// CreateSubmission implements Store. It stores the submission row and its
+// normalized song_votes rows in one transaction: one row per ranked song with
+// its position and points, plus presence-only rows for the unranked ones.
+// voting_code is attached when the given code names a managed voting with the
+// same voting key, and empty voting_songs names are filled from the song
+// names the voter's page sent. When acct is non-nil the user's PIN is
+// verified (user created on first use) in the same transaction and the
+// submission is linked via user_id; a wrong PIN aborts with ErrInvalidPin and
+// stores nothing.
+//
+// Only the newest submission of a voter counts (the Google Form this replaced
+// counted "tylko najnowszy głos"), so the voter's previous row for this voting
+// is deleted first — song_votes follows through ON DELETE CASCADE and the new
+// rows are inserted under the new submission id, all before the commit. The
+// rule, by identity:
+//
+//   - anonymous: the anonymous rows (user_id IS NULL) with that voter name are
+//     replaced; rows linked to an account are never touched, so typing a
+//     registered voter's display name cannot delete their vote;
+//   - account: that account's rows are replaced whatever voter name they
+//     carried, and anonymous rows of the very same voter name go too (the same
+//     person having voted anonymously before logging in), so an account can
+//     neither multiply votes by renaming nor leave a stale anonymous twin.
+func (s *PostgresStore) CreateSubmission(ctx context.Context, votingKey, code string, acct *Account, sub voting.Submission) (StoredSubmission, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		return 0, time.Time{}, fmt.Errorf("begin: %w", err)
+		return StoredSubmission{}, fmt.Errorf("begin: %w", err)
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck // no-op after commit
 	q := s.q.WithTx(tx)
@@ -109,7 +120,7 @@ func (s *PostgresStore) CreateSubmission(ctx context.Context, votingKey, code st
 		case errors.Is(err, pgx.ErrNoRows):
 			// code unknown or key mismatch: keep the submission codeless
 		default:
-			return 0, time.Time{}, fmt.Errorf("lookup voting: %w", err)
+			return StoredSubmission{}, fmt.Errorf("lookup voting: %w", err)
 		}
 	}
 
@@ -121,60 +132,80 @@ func (s *PostgresStore) CreateSubmission(ctx context.Context, votingKey, code st
 		switch {
 		case err == nil:
 			if bcrypt.CompareHashAndPassword([]byte(auth.PinHash), []byte(acct.Pin)) != nil {
-				return 0, time.Time{}, ErrInvalidPin
+				return StoredSubmission{}, ErrInvalidPin
 			}
 			// Fill an empty display name from this submission's voter.
-			if auth.DisplayName == "" && payload.Voter != "" {
+			if auth.DisplayName == "" && sub.Voter != "" {
 				if err := q.SetDisplayNameIfEmpty(ctx, db.SetDisplayNameIfEmptyParams{
 					Username:    acct.Username,
-					DisplayName: payload.Voter,
+					DisplayName: sub.Voter,
 				}); err != nil {
-					return 0, time.Time{}, fmt.Errorf("update display name: %w", err)
+					return StoredSubmission{}, fmt.Errorf("update display name: %w", err)
 				}
 			}
 		case errors.Is(err, pgx.ErrNoRows):
 			hash, herr := bcrypt.GenerateFromPassword([]byte(acct.Pin), 10)
 			if herr != nil {
-				return 0, time.Time{}, fmt.Errorf("hash pin: %w", herr)
+				return StoredSubmission{}, fmt.Errorf("hash pin: %w", herr)
 			}
 			if err := q.CreateUserOnConflictDoNothing(ctx, db.CreateUserOnConflictDoNothingParams{
 				Username:    acct.Username,
 				PinHash:     string(hash),
-				DisplayName: payload.Voter,
+				DisplayName: sub.Voter,
 			}); err != nil {
-				return 0, time.Time{}, fmt.Errorf("insert user: %w", err)
+				return StoredSubmission{}, fmt.Errorf("insert user: %w", err)
 			}
 			// A concurrent request may have created the user first; then
 			// ON CONFLICT DO NOTHING left the row untouched and we must
 			// verify against the existing hash.
 			existing, err := q.GetUserAuth(ctx, acct.Username)
 			if err != nil {
-				return 0, time.Time{}, fmt.Errorf("load user: %w", err)
+				return StoredSubmission{}, fmt.Errorf("load user: %w", err)
 			}
 			if bcrypt.CompareHashAndPassword([]byte(existing.PinHash), []byte(acct.Pin)) != nil {
-				return 0, time.Time{}, ErrInvalidPin
+				return StoredSubmission{}, ErrInvalidPin
 			}
 		default:
-			return 0, time.Time{}, fmt.Errorf("lookup user: %w", err)
+			return StoredSubmission{}, fmt.Errorf("lookup user: %w", err)
 		}
+	}
+
+	// Newest wins: drop the voter's earlier submission(s) for this voting
+	// before inserting the new one. Anonymous rows only replace anonymous
+	// rows of the same name; an account also clears its own older rows.
+	replaced, err := q.DeleteAnonymousVoterSubmissions(ctx, db.DeleteAnonymousVoterSubmissionsParams{
+		VotingKey: votingKey,
+		Voter:     sub.Voter,
+	})
+	if err != nil {
+		return StoredSubmission{}, fmt.Errorf("replace voter submission: %w", err)
+	}
+	if userID != nil {
+		n, err := q.DeleteAccountSubmissions(ctx, db.DeleteAccountSubmissionsParams{
+			VotingKey: votingKey,
+			UserID:    userID,
+		})
+		if err != nil {
+			return StoredSubmission{}, fmt.Errorf("replace account submission: %w", err)
+		}
+		replaced += n
 	}
 
 	row, err := q.CreateSubmission(ctx, db.CreateSubmissionParams{
 		VotingKey:  votingKey,
-		Voter:      payload.Voter,
-		Payload:    raw,
+		Voter:      sub.Voter,
 		VotingCode: votingCode,
 		UserID:     userID,
 	})
 	if err != nil {
-		return 0, time.Time{}, fmt.Errorf("insert submission: %w", err)
+		return StoredSubmission{}, fmt.Errorf("insert submission: %w", err)
 	}
 
 	// song_votes: ranked entries carry their position and points; unranked
 	// entries record presence with 0 points.
-	if n := len(payload.Ranked) + len(payload.Unranked); n > 0 {
+	if n := len(sub.Ranked) + len(sub.Unranked); n > 0 {
 		votes := make([]db.InsertSongVotesParams, 0, n)
-		for i, rs := range payload.Ranked {
+		for i, rs := range sub.Ranked {
 			pos := int32(i + 1)
 			votes = append(votes, db.InsertSongVotesParams{
 				SubmissionID: row.ID,
@@ -183,7 +214,7 @@ func (s *PostgresStore) CreateSubmission(ctx context.Context, votingKey, code st
 				Points:       int32(rs.Points),
 			})
 		}
-		for _, us := range payload.Unranked {
+		for _, us := range sub.Unranked {
 			votes = append(votes, db.InsertSongVotesParams{
 				SubmissionID: row.ID,
 				VideoID:      us.ID,
@@ -192,7 +223,7 @@ func (s *PostgresStore) CreateSubmission(ctx context.Context, votingKey, code st
 			})
 		}
 		if _, err := q.InsertSongVotes(ctx, votes); err != nil {
-			return 0, time.Time{}, fmt.Errorf("insert song votes: %w", err)
+			return StoredSubmission{}, fmt.Errorf("insert song votes: %w", err)
 		}
 	}
 
@@ -201,11 +232,11 @@ func (s *PostgresStore) CreateSubmission(ctx context.Context, votingKey, code st
 	// unlinked rows via their fallback columns, linked rows through
 	// their canonical songs record.
 	if votingCode != nil {
-		songs := make([]voting.Song, 0, len(payload.Ranked)+len(payload.Unranked))
-		for _, rs := range payload.Ranked {
+		songs := make([]voting.Song, 0, len(sub.Ranked)+len(sub.Unranked))
+		for _, rs := range sub.Ranked {
 			songs = append(songs, rs.Song)
 		}
-		songs = append(songs, payload.Unranked...)
+		songs = append(songs, sub.Unranked...)
 		for _, song := range songs {
 			if err := q.UpsertSongNames(ctx, db.UpsertSongNamesParams{
 				VotingCode: *votingCode,
@@ -214,7 +245,7 @@ func (s *PostgresStore) CreateSubmission(ctx context.Context, votingKey, code st
 				Artist:     song.Artist,
 				Title:      song.Title,
 			}); err != nil {
-				return 0, time.Time{}, fmt.Errorf("upsert song names: %w", err)
+				return StoredSubmission{}, fmt.Errorf("upsert song names: %w", err)
 			}
 			if err := q.FillCanonicalSongNames(ctx, db.FillCanonicalSongNamesParams{
 				Artist:     song.Artist,
@@ -222,15 +253,15 @@ func (s *PostgresStore) CreateSubmission(ctx context.Context, votingKey, code st
 				VotingCode: *votingCode,
 				VideoID:    song.ID,
 			}); err != nil {
-				return 0, time.Time{}, fmt.Errorf("fill canonical song names: %w", err)
+				return StoredSubmission{}, fmt.Errorf("fill canonical song names: %w", err)
 			}
 		}
 	}
 
 	if err := tx.Commit(ctx); err != nil {
-		return 0, time.Time{}, fmt.Errorf("commit: %w", err)
+		return StoredSubmission{}, fmt.Errorf("commit: %w", err)
 	}
-	return row.ID, row.CreatedAt.Time, nil
+	return StoredSubmission{ID: row.ID, CreatedAt: row.CreatedAt.Time, Replaced: replaced > 0}, nil
 }
 
 // ListSubmissions implements Store.
@@ -239,13 +270,25 @@ func (s *PostgresStore) ListSubmissions(ctx context.Context, votingKey string) (
 	if err != nil {
 		return nil, fmt.Errorf("query submissions: %w", err)
 	}
+	votes, err := s.q.ListSubmissionVotes(ctx, votingKey)
+	if err != nil {
+		return nil, fmt.Errorf("query submission votes: %w", err)
+	}
+	bySubmission := make(map[int64][]SongVote, len(rows))
+	for _, v := range votes {
+		bySubmission[v.SubmissionID] = append(bySubmission[v.SubmissionID],
+			newSongVote(v.VideoID, v.Position, v.Points, v.Country, v.Year, v.Artist, v.Title))
+	}
 	submissions := make([]Submission, 0, len(rows))
 	for _, r := range rows {
-		sub := Submission{ID: r.ID, VotingKey: votingKey, UserID: r.UserID, CreatedAt: r.CreatedAt.Time}
-		if err := decodePayload(r.Payload, &sub.Payload); err != nil {
-			return nil, err
-		}
-		submissions = append(submissions, sub)
+		submissions = append(submissions, Submission{
+			ID:        r.ID,
+			VotingKey: votingKey,
+			UserID:    r.UserID,
+			Voter:     r.Voter,
+			CreatedAt: r.CreatedAt.Time,
+			Votes:     bySubmission[r.ID],
+		})
 	}
 	return submissions, nil
 }
@@ -267,13 +310,29 @@ func (s *PostgresStore) VoterSubmissions(ctx context.Context, votingKey, voter s
 	if err != nil {
 		return nil, 0, fmt.Errorf("query voter submissions: %w", err)
 	}
+	votes, err := s.q.ListVoterSubmissionVotes(ctx, db.ListVoterSubmissionVotesParams{
+		VotingKey: votingKey,
+		Voter:     voter,
+		Limit:     int32(limit),
+	})
+	if err != nil {
+		return nil, 0, fmt.Errorf("query voter submission votes: %w", err)
+	}
+	bySubmission := make(map[int64][]SongVote, len(rows))
+	for _, v := range votes {
+		bySubmission[v.SubmissionID] = append(bySubmission[v.SubmissionID],
+			newSongVote(v.VideoID, v.Position, v.Points, v.Country, v.Year, v.Artist, v.Title))
+	}
 	submissions := make([]Submission, 0, len(rows))
 	for _, r := range rows {
-		sub := Submission{ID: r.ID, VotingKey: votingKey, UserID: r.UserID, CreatedAt: r.CreatedAt.Time}
-		if err := decodePayload(r.Payload, &sub.Payload); err != nil {
-			return nil, 0, err
-		}
-		submissions = append(submissions, sub)
+		submissions = append(submissions, Submission{
+			ID:        r.ID,
+			VotingKey: votingKey,
+			UserID:    r.UserID,
+			Voter:     r.Voter,
+			CreatedAt: r.CreatedAt.Time,
+			Votes:     bySubmission[r.ID],
+		})
 	}
 	return submissions, int(total), nil
 }
@@ -418,6 +477,42 @@ func (s *PostgresStore) ListAllVotings(ctx context.Context) ([]Voting, error) {
 	return votings, nil
 }
 
+// OpenVotings implements Store.
+func (s *PostgresStore) OpenVotings(ctx context.Context) ([]ListedVoting, error) {
+	rows, err := s.q.ListOpenVotings(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("query open votings: %w", err)
+	}
+	votings := make([]ListedVoting, 0, len(rows))
+	for _, r := range rows {
+		votings = append(votings, listedVoting(r.Code, r.Title, r.Deadline))
+	}
+	return votings, nil
+}
+
+// RecentVotings implements Store.
+func (s *PostgresStore) RecentVotings(ctx context.Context) ([]ListedVoting, error) {
+	rows, err := s.q.ListRecentVotings(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("query recent votings: %w", err)
+	}
+	votings := make([]ListedVoting, 0, len(rows))
+	for _, r := range rows {
+		votings = append(votings, listedVoting(r.Code, r.Title, r.Deadline))
+	}
+	return votings, nil
+}
+
+// listedVoting maps one public-list row (open or closed) into the store type.
+func listedVoting(code, title string, deadline pgtype.Timestamptz) ListedVoting {
+	v := ListedVoting{Code: code, Title: title}
+	if deadline.Valid {
+		d := deadline.Time
+		v.Deadline = &d
+	}
+	return v
+}
+
 // ListSongs implements Store.
 func (s *PostgresStore) ListSongs(ctx context.Context, code string) ([]VotingSong, error) {
 	rows, err := s.q.ListVotingSongs(ctx, code)
@@ -515,28 +610,47 @@ func (s *PostgresStore) ListUserSubmissions(ctx context.Context, username string
 	if err != nil {
 		return nil, fmt.Errorf("query user submissions: %w", err)
 	}
+	votes, err := s.q.ListUserSubmissionVotes(ctx, &username)
+	if err != nil {
+		return nil, fmt.Errorf("query user submission votes: %w", err)
+	}
+	bySubmission := make(map[int64][]SongVote, len(rows))
+	for _, v := range votes {
+		bySubmission[v.SubmissionID] = append(bySubmission[v.SubmissionID],
+			newSongVote(v.VideoID, v.Position, v.Points, v.Country, v.Year, v.Artist, v.Title))
+	}
 	subs := make([]UserSubmission, 0, len(rows))
 	for _, r := range rows {
-		sub := UserSubmission{
+		subs = append(subs, UserSubmission{
 			ID:          r.ID,
 			CreatedAt:   r.CreatedAt.Time,
 			VotingKey:   r.VotingKey,
 			VotingTitle: r.VotingTitle,
-		}
-		if err := decodePayload(r.Payload, &sub.Payload); err != nil {
-			return nil, err
-		}
-		subs = append(subs, sub)
+			Voter:       r.Voter,
+			Votes:       bySubmission[r.ID],
+		})
 	}
 	return subs, nil
 }
 
-// decodePayload decodes a stored JSONB payload.
-func decodePayload(raw []byte, payload *voting.SubmissionPayload) error {
-	if err := json.Unmarshal(raw, payload); err != nil {
-		return fmt.Errorf("decode payload: %w", err)
+// newSongVote builds a SongVote from one song_votes join row.
+func newSongVote(videoID string, position *int32, points int32, country string, year *int32, artist, title string) SongVote {
+	vote := SongVote{
+		VideoID: videoID,
+		Points:  int(points),
+		Country: country,
+		Artist:  artist,
+		Title:   title,
 	}
-	return nil
+	if position != nil {
+		pos := int(*position)
+		vote.Position = &pos
+	}
+	if year != nil {
+		y := int(*year)
+		vote.Year = &y
+	}
+	return vote
 }
 
 // votingFromRow converts a sqlc Voting row into the store's Voting.

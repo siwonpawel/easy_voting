@@ -88,8 +88,10 @@ func TestTotalsAndHistoryIncludeCountryYear(t *testing.T) {
 	if totals.Totals[0].Country != "Armenia" || totals.Totals[0].Year == nil || *totals.Totals[0].Year != 2014 {
 		t.Errorf("totals[0] country/year = %+v", totals.Totals[0])
 	}
-	if totals.Totals[0].Artist != "A" || totals.Totals[0].Title != "T" || totals.Totals[0].Points != 12 {
-		t.Errorf("totals[0] legacy fields changed: %+v", totals.Totals[0])
+	// The names come from the voting's catalog, never from the submission:
+	// the voter's own artist/title ("A"/"T") are not stored anymore.
+	if totals.Totals[0].Artist != "Aram MP3" || totals.Totals[0].Title != "Not Alone" || totals.Totals[0].Points != 12 {
+		t.Errorf("totals[0] names wrong: %+v", totals.Totals[0])
 	}
 
 	// Voter history carries country/year per ranked/unranked entry.
@@ -98,6 +100,8 @@ func TestTotalsAndHistoryIncludeCountryYear(t *testing.T) {
 		Submissions []struct {
 			Ranked []struct {
 				ID      string `json:"id"`
+				Artist  string `json:"artist"`
+				Title   string `json:"title"`
 				Country string `json:"country"`
 				Year    *int   `json:"year"`
 				Points  int    `json:"points"`
@@ -113,6 +117,9 @@ func TestTotalsAndHistoryIncludeCountryYear(t *testing.T) {
 	if hist.Submissions[0].Ranked[0].Country != "Armenia" ||
 		hist.Submissions[0].Ranked[1].Country != "Polska" || *hist.Submissions[0].Ranked[1].Year != 2025 {
 		t.Errorf("history country/year wrong: %s", body)
+	}
+	if hist.Submissions[0].Ranked[0].Artist != "Aram MP3" || hist.Submissions[0].Ranked[0].Title != "Not Alone" {
+		t.Errorf("history artist/title not from the catalog: %s", body)
 	}
 }
 

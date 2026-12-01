@@ -157,10 +157,11 @@ func TestDeadlineEnforcement(t *testing.T) {
 		t.Errorf("no deadline voting: status = %d, want 201", code)
 	}
 
-	// Nothing was stored for the 410 case.
+	// Nothing was stored for the 410 case, and the repeated "Alice" votes
+	// replace each other ("newest wins"), so the two voters leave two rows.
 	subs, _ := st.ListSubmissions(context.Background(), key)
-	if len(subs) != 4 {
-		t.Errorf("stored %d submissions, want 4 (the 410 must not store)", len(subs))
+	if len(subs) != 2 {
+		t.Errorf("stored %d submissions, want 2 (the 410 must not store, a repeat replaces)", len(subs))
 	}
 
 	// Old ?v= links (voting keys never created via the dashboard) keep working.

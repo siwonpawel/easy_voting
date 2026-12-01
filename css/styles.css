@@ -339,6 +339,145 @@ h2 {
   color: transparent;
 }
 
+/* The main page's account panel: log in with username + PIN so the voting
+   dialog can reuse that account. */
+.account-panel {
+  margin-bottom: 24px;
+  padding: 20px 22px 22px;
+}
+
+.account-panel h2 {
+  margin: 0;
+}
+
+.account-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px;
+  margin-top: 14px;
+}
+
+.account-form label {
+  display: block;
+  font-size: 0.85rem;
+}
+
+.account-form label span {
+  display: block;
+  margin-bottom: 6px;
+}
+
+.account-form input {
+  display: block;
+  min-width: 12rem;
+  padding: 10px 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  background: #0a0a18;
+  color: var(--text);
+  font: inherit;
+  font-size: 0.9rem;
+}
+
+.account-status {
+  margin: 10px 0 0;
+  font-size: 0.82rem;
+  color: #fecdd3;
+}
+
+.account-status.ok {
+  color: #bbf7d0;
+}
+
+.account-session {
+  margin-top: 14px;
+}
+
+.account-greeting {
+  margin: 0 0 10px;
+  font-weight: 600;
+}
+
+.account-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin: 0;
+}
+
+.account-links a {
+  color: var(--text);
+}
+
+/* The home page's public voting lists: open ones and closed ones, which share
+   the panel and row styles. */
+.voting-list-panel {
+  margin-bottom: 24px;
+  padding: 20px 22px 22px;
+}
+
+.voting-list-panel h2 {
+  margin: 0;
+}
+
+.voting-list {
+  margin: 14px 0 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 8px;
+}
+
+.voting-list-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 16px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: rgba(10, 10, 24, 0.55);
+}
+
+.voting-list-link {
+  color: var(--text);
+  font-weight: 600;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+
+.voting-list-link:hover,
+.voting-list-link:focus-visible {
+  text-decoration: underline;
+}
+
+.voting-list-deadline {
+  color: var(--muted);
+  font-size: 0.82rem;
+  margin-left: auto;
+}
+
+/* "Wyniki" of a closed voting: its stats panel, public after the deadline. */
+.voting-list-results {
+  color: var(--accent, #a78bfa);
+  font-size: 0.82rem;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.voting-list-results:hover,
+.voting-list-results:focus-visible {
+  text-decoration: underline;
+}
+
+.voting-list-empty {
+  margin: 14px 0 0;
+  color: var(--muted);
+  font-style: italic;
+}
+
 .empty-state h2 {
   margin: 14px 0 6px;
   font-size: 1.55rem;
@@ -816,6 +955,43 @@ h2 {
   resize: vertical;
 }
 
+/* The review of what will be sent: the slim per-song list, never a wall of
+   text (the plain-text form lives in the .send-raw fold below it). */
+.send-review {
+  margin: 12px 20px 0;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: #0f0f20;
+  font-size: 0.86rem;
+  line-height: 1.5;
+}
+
+.send-review-title {
+  margin: 0 0 6px;
+  font-weight: 700;
+}
+
+.send-review-points {
+  color: #ffd76e;
+  font-weight: 600;
+}
+
+.send-review-unranked {
+  margin-top: 6px;
+  color: var(--muted-2);
+}
+
+.send-raw {
+  margin: 12px 20px 0;
+  font-size: 0.82rem;
+  color: var(--muted-2);
+}
+
+.send-raw summary {
+  cursor: pointer;
+}
+
 .send-field {
   display: block;
   margin: 14px 20px 0;
@@ -825,6 +1001,11 @@ h2 {
 .send-field span {
   display: block;
   margin-bottom: 6px;
+}
+
+.account-fields input[readonly] {
+  border-style: dashed;
+  color: var(--muted);
 }
 
 .send-field input,

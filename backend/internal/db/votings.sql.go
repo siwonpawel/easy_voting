@@ -150,3 +150,86 @@ func (q *Queries) ListAllVotings(ctx context.Context) ([]Voting, error) {
 	}
 	return items, nil
 }
+
+const listOpenVotings = `-- name: ListOpenVotings :many
+SELECT code, title, deadline, created_at
+FROM votings
+WHERE deadline IS NULL OR deadline > now()
+ORDER BY created_at DESC, code DESC
+`
+
+type ListOpenVotingsRow struct {
+	Code      string
+	Title     string
+	Deadline  pgtype.Timestamptz
+	CreatedAt pgtype.Timestamptz
+}
+
+// The public home-page list: votings still accepting votes (no deadline, or a
+// deadline in the future), newest first. Codes break same-instant ties.
+func (q *Queries) ListOpenVotings(ctx context.Context) ([]ListOpenVotingsRow, error) {
+	rows, err := q.db.Query(ctx, listOpenVotings)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListOpenVotingsRow
+	for rows.Next() {
+		var i ListOpenVotingsRow
+		if err := rows.Scan(
+			&i.Code,
+			&i.Title,
+			&i.Deadline,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listRecentVotings = `-- name: ListRecentVotings :many
+SELECT code, title, deadline, created_at
+FROM votings
+WHERE deadline IS NOT NULL AND deadline <= now()
+ORDER BY deadline DESC, code DESC
+`
+
+type ListRecentVotingsRow struct {
+	Code      string
+	Title     string
+	Deadline  pgtype.Timestamptz
+	CreatedAt pgtype.Timestamptz
+}
+
+// The public home-page list of votings that already closed: their deadline
+// has passed. Most recently closed first (the deadline is the moment that
+// matters for a finished voting), codes breaking ties.
+func (q *Queries) ListRecentVotings(ctx context.Context) ([]ListRecentVotingsRow, error) {
+	rows, err := q.db.Query(ctx, listRecentVotings)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListRecentVotingsRow
+	for rows.Next() {
+		var i ListRecentVotingsRow
+		if err := rows.Scan(
+			&i.Code,
+			&i.Title,
+			&i.Deadline,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}

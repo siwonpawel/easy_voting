@@ -257,3 +257,98 @@ func (s *PostgresStore) ESCCountryAverages(ctx context.Context, year, window int
 	}
 	return avgs, nil
 }
+
+// ESCCountryEntries implements ESCStore.
+func (s *PostgresStore) ESCCountryEntries(ctx context.Context, countryCode string) ([]ESCEntry, error) {
+	rows, err := s.q.ESCCountryEntries(ctx, countryCode)
+	if err != nil {
+		return nil, fmt.Errorf("query esc country entries: %w", err)
+	}
+	entries := make([]ESCEntry, 0, len(rows))
+	for _, r := range rows {
+		// Same column set as the search/year queries, hence the row conversion.
+		entries = append(entries, escEntryFromRow(db.SearchESCEntriesRow(r)))
+	}
+	return entries, nil
+}
+
+// ESCCountryReceived implements ESCStore.
+func (s *PostgresStore) ESCCountryReceived(ctx context.Context, countryCode string) ([]ESCVoteAverage, error) {
+	rows, err := s.q.ESCCountryReceivedAverages(ctx, countryCode)
+	if err != nil {
+		return nil, fmt.Errorf("query esc country received averages: %w", err)
+	}
+	avgs := make([]ESCVoteAverage, 0, len(rows))
+	for _, r := range rows {
+		avgs = append(avgs, ESCVoteAverage{
+			CountryCode: r.FromCountry,
+			AvgPoints:   r.AvgPoints,
+			VoteCount:   int(r.VoteCount),
+		})
+	}
+	return avgs, nil
+}
+
+// ESCCountryGiven implements ESCStore.
+func (s *PostgresStore) ESCCountryGiven(ctx context.Context, countryCode string) ([]ESCVoteAverage, error) {
+	rows, err := s.q.ESCCountryGivenAverages(ctx, countryCode)
+	if err != nil {
+		return nil, fmt.Errorf("query esc country given averages: %w", err)
+	}
+	avgs := make([]ESCVoteAverage, 0, len(rows))
+	for _, r := range rows {
+		avgs = append(avgs, ESCVoteAverage{
+			CountryCode: r.ToCountry,
+			AvgPoints:   r.AvgPoints,
+			VoteCount:   int(r.VoteCount),
+		})
+	}
+	return avgs, nil
+}
+
+// ESCWinnerCountries implements ESCStore.
+func (s *PostgresStore) ESCWinnerCountries(ctx context.Context) ([]ESCWinner, error) {
+	rows, err := s.q.ESCWinnerCountries(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("query esc winner countries: %w", err)
+	}
+	winners := make([]ESCWinner, 0, len(rows))
+	for _, r := range rows {
+		winners = append(winners, ESCWinner{CountryCode: r.CountryCode, Wins: int(r.Wins)})
+	}
+	return winners, nil
+}
+
+// ESCVoterFavourites implements ESCStore.
+func (s *PostgresStore) ESCVoterFavourites(ctx context.Context) ([]ESCVoteAverage, error) {
+	rows, err := s.q.ESCVoterFavourites(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("query esc voter favourites: %w", err)
+	}
+	avgs := make([]ESCVoteAverage, 0, len(rows))
+	for _, r := range rows {
+		avgs = append(avgs, ESCVoteAverage{
+			CountryCode: r.ToCountry,
+			AvgPoints:   r.AvgPoints,
+			VoteCount:   int(r.VoteCount),
+		})
+	}
+	return avgs, nil
+}
+
+// ESCJuryFavourites implements ESCStore.
+func (s *PostgresStore) ESCJuryFavourites(ctx context.Context) ([]ESCVoteAverage, error) {
+	rows, err := s.q.ESCJuryFavourites(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("query esc jury favourites: %w", err)
+	}
+	avgs := make([]ESCVoteAverage, 0, len(rows))
+	for _, r := range rows {
+		avgs = append(avgs, ESCVoteAverage{
+			CountryCode: r.ToCountry,
+			AvgPoints:   r.AvgPoints,
+			VoteCount:   int(r.VoteCount),
+		})
+	}
+	return avgs, nil
+}

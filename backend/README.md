@@ -15,14 +15,15 @@ backend/
 ├── cmd/server/main.go        # env config, startup, DB connect with retries, migrations
 ├── cmd/escimport/main.go     # one-shot importer for the ESC reference data (see below)
 ├── db/
-│   ├── migrations/           # golang-migrate sequential files (embedded into the binary)
-│   ├── schema.sql            # canonical full schema (source of truth for sqlc)
+│   ├── migrations/           # golang-migrate sequential files (embedded into the binary);
+│   │                         # the .up.sql files are also sqlc's schema input
 │   └── queries/*.sql         # named queries annotated for sqlc
 ├── sqlc.yaml                 # sqlc config -> internal/db
 ├── internal/api/             # HTTP handlers, CORS, static file serving
 ├── internal/db/              # sqlc-generated code (committed; no codegen at deploy time)
 ├── internal/voting/      # points scale + voting key logic (mirrors js/logic)
 ├── internal/store/           # Store interface + sqlc-backed PostgreSQL implementation
+├── escdata/                  # the bundled ESC dataset (snapshot) + its provenance README
 ├── Containerfile             # multi-stage podman build
 └── compose.yaml              # app + postgres:17-alpine stack
 ```
@@ -74,10 +75,30 @@ env vars are gone and `/dashboard` returns 404. The organizer side is:
      records + bcrypt PIN hash in one transaction) and a success page shows
      the code, the voting link `/v/{code}` and the stats link `/stats/{code}`.
 
-- **`GET /stats/{code}`** — a voting's **own statistics panel** behind its
-  PIN: browser-native Basic auth where the username is ignored (enter
-  anything) and the password is the voting's PIN. No PIN, wrong PIN → 401
-  with `WWW-Authenticate: Basic realm="easy-voting-stats"`. Unknown code → 404.
+- **`GET /stats/{code}`** — a voting's **own statistics panel**, unlocked by an
+  **in-page PIN form** (no HTTP Basic auth, so no browser user/password
+  popup). Without a valid panel cookie the request answers 200 with a Polish
+  PIN page (`Panel organizatora — podaj PIN głosowania`, one `pin` field,
+  submit "Wejdź"). `POST /stats/{code}` with `pin` bcrypt-compares it against
+  the stored `pin_hash`: a wrong PIN re-renders that page with
+  "Nieprawidłowy PIN." and status 401; a correct one sets the cookie and
+  303-redirects to `GET /stats/{code}`. There is no `WWW-Authenticate` header
+  anywhere in this flow.
+  The cookie (`easy_voting_stats`) is **stateless and needs no server
+  secret**: its value is `code.hmac` with
+  `hmac = hex(HMAC-SHA256(key: pin_hash, message: "stats-panel:" + code))`.
+  The bcrypt hash (random salt, never leaves the DB) is the MAC key, the
+  server recomputes and constant-time compares it on every request, and
+  changing the PIN invalidates outstanding cookies. Attributes:
+  `HttpOnly`, `SameSite=Lax`, `Path=/stats/{code}` (so it also covers
+  `/delete` and `/delete/confirm`), `Max-Age=2592000` (30 days), and **not**
+  `Secure` — the app is meant to run on plain `http://localhost` too. Set
+  `Secure` at your reverse proxy if you serve the panel over HTTPS.
+  **After the voting's `deadline` has passed the panel opens without the
+  PIN** (results are public once voting closes; the page notes
+  "Głosowanie zakończone <deadline>"). The delete flow stays PIN-only even
+  then. Unauthenticated page views get the PIN page; the panel's own POST
+  forms answer 401 with the same page. Unknown code → 404.
   Votings created before the PIN existed (empty `pin_hash`) → 404 until a
   PIN is set. The panel shows the vote count, Top 3 podium, "Statystyki
   utworów", the "Rozkład punktów" histogram and every submission (with the
@@ -141,19 +162,62 @@ through the canonical label built from the normalized record:
   deadline has passed → `410 {"error":"voting deadline passed"}`. Optional
   `"username"`+`"pin"` fields (both or neither, 3–64 char username, 4–8 digit
   PIN): the first vote creates the account, later votes verify the PIN
-  (`401 {"error":"invalid pin"}` on mismatch) and link the submission to it.
+  (`401 {"error":"invalid pin"}` on mismatch) and link the submission to it —
+  an existing username can only vote with **its** PIN, and a rejected vote
+  stores nothing. The SPA's main page has a "Twoje konto" panel that logs in
+  through `POST /api/login`; the voting dialog then reuses that account
+  (username + PIN pre-filled and read-only, the voter name pre-filled with
+  the display name), so a typo cannot create a second account. The session
+  lives in `sessionStorage` for the tab (never `localStorage`, and the PIN is
+  never persisted beyond it), and voting anonymously stays possible.
+  **Newest wins** ("tylko najnowszy głos", as in the Google Form this
+  replaced): a second send from the same voter **replaces** their earlier
+  submission for that voting in the same transaction instead of appending to
+  it, so totals and statistics never count one voter twice. The identity is
+  the voter name for anonymous sends (only anonymous rows of that name are
+  removed, so typing a registered voter's name cannot delete their vote) and
+  the account for logged-in ones (all of that account's rows for the voting,
+  whatever name they carried). The response marks the case:
+  `201 {"id":…,"received":N,"updated":true}`.
 - `GET /api/votings/{votingKey}/voters/{voterName}` — one voter's submissions
   for that voting, newest first (max 50):
   `200 {"voter":"…","count":N,"submissions":[…]}` where `count` is the total
   matching (not truncated) count. Public, no auth.
+- `POST /api/login` — verify a voter account's username + PIN so the SPA can
+  keep it: body `{"username":"…","pin":"…"}`, `200
+  {"username":"…","displayName":"…"}`. Unknown usernames and wrong PINs both
+  answer `401 {"error":"invalid username or pin"}` (no account enumeration,
+  nothing about the hash is echoed); a malformed body or an out-of-shape
+  username/PIN answers `400`. There is no token and no cookie: the SPA keeps
+  the PIN for the browser tab (sessionStorage) and sends it again with every
+  submission, where the store re-verifies it. CORS stays `POST/GET` +
+  `Content-Type`, so the call works cross-origin from an `?api=` link.
+- `GET /api/votings/open` — the public home-page list of votings still
+  accepting votes (no `deadline`, or one in the future), newest first:
+  `200 {"votings":[{"code":"…","title":"…","deadline":"2026-12-31T21:00:00Z"}]}`
+  (`deadline` is `null` when the voting has none). No auth, no PIN, no votes.
+- `GET /api/votings/recent` — the closed half of that list: votings whose
+  `deadline` has passed, most recently closed first (the deadline orders them,
+  codes breaking ties), same `{"votings":[…]}` shape. Closed votings need no
+  PIN for their stats panel, which is why the home page links to
+  `/stats/{code}` as "Wyniki".
 - `GET /api/votings/{votingKey}/submissions` — all submissions, oldest first.
 - `GET /api/votings/{votingKey}/totals` — aggregated points per song, points
   desc then id asc; artist/title from the latest submission containing it.
 - `GET /healthz` — `200 ok`.
+- **Static files** (`STATIC_DIR`) answer `Cache-Control: no-cache` for the
+  SPA's own entry points and bundles — `/` (and any `*.html`), `/js/…` and
+  `/css/…` — so a browser revalidates them on every load and a deploy can never
+  leave an old `index.html`/`app.js` behind; `Last-Modified` keeps the
+  revalidation cheap (`304 Not Modified`). Every other file in the directory
+  keeps the default caching, and the route handlers above never go through
+  that path.
 - `GET /create` (+ `POST /create/preview`, `POST /create/persist`) — the
   public creation wizard; see "Organizer side" above.
-- `GET /stats/{code}` (+ `POST /stats/{code}/delete[/confirm]`) — a voting's
-  statistics panel behind its PIN (username ignored); see above.
+- `GET /stats/{code}` (+ the `POST /stats/{code}` PIN form and
+  `POST /stats/{code}/delete[/confirm]`) — a voting's statistics panel behind
+  its in-page PIN form / panel cookie; open without the PIN once the deadline
+  passed. See above.
 - `GET /v/{code}` — public short link → 303 to
   `/?v=<videoIds>&api=<base>&c=<code>`; unknown code → 404. `<base>` is
   `PUBLIC_BASE_URL` when set, else the request's scheme+host.
@@ -312,25 +376,30 @@ round (`ESCCountryYearVotes` behind `/api/esc/votes`), split by voting
 country, with the televote/jury halves offered only for rounds that publish
 them.
 
-The importer has two sources, each behind its own flag:
+The dataset is **committed to this repository** in `backend/escdata/` (snapshot
+2026-11-30: the CSVs plus `senior.json`, ~24 MB), so a fresh clone imports
+without any external files — see [`escdata/README.md`](escdata/README.md) for
+provenance and licensing. The importer has two sources, each behind its own flag:
 
 | Flag | Source | Covers | Role |
 |------|--------|--------|------|
-| `-data <dir>` | the `esc_data` CSV export (`esc_hosts_cc.csv`, `esc_hosts.csv`, `contestants.csv`, `votes.csv`) | 1956-2023 | every edition before 2023, and the hosts of all editions |
-| `-escapi <path>` | the [EurovisionAPI dataset](https://github.com/EurovisionAPI/dataset) release `2026.6`, `senior.json` ([download](https://github.com/EurovisionAPI/dataset/releases/download/2026.6/senior.json)) | 1956-2026 | authoritative from 2023 on |
+| `-data <dir>` | the bundled `escdata` CSV snapshot (`esc_hosts_cc.csv`, `esc_hosts.csv`, `contestants.csv`, `votes.csv`) — the Spijkervet export | 1956-2023 | every edition before 2023, and the hosts of all editions |
+| `-escapi <path>` | the [EurovisionAPI dataset](https://github.com/EurovisionAPI/dataset) release `2026.6`, `escdata/senior.json` | 1956-2026 | authoritative from 2023 on |
 
 `-db` falls back to `$DATABASE_URL` when omitted; give `-data`, `-escapi`, or
-both (with both, the CSV import runs first and the JSON refresh follows):
+both (with both, the CSV import runs first and the JSON refresh follows). The
+paths below point at the bundled `backend/escdata` snapshot (or your own export
+via the flags):
 
 ```sh
 cd backend
 # both sources: the full catalogue, current through 2026
 go run ./cmd/escimport -db "$DATABASE_URL" \
-    -data /path/to/esc_data -escapi /path/to/senior.json
+    -data ./escdata -escapi ./escdata/senior.json
 # CSV only (as before the JSON source existed)
-go run ./cmd/escimport -db "$DATABASE_URL" -data /path/to/esc_data
+go run ./cmd/escimport -db "$DATABASE_URL" -data ./escdata
 # JSON only: migrations + the 2023-2026 editions
-go run ./cmd/escimport -db "$DATABASE_URL" -escapi /path/to/senior.json
+go run ./cmd/escimport -db "$DATABASE_URL" -escapi ./escdata/senior.json
 ```
 
 The CSV export has no 2023 semi-final votes, no 2023 SF2 entry results and no
@@ -393,7 +462,8 @@ older editions does not change:
   `WLD` as the `wld` country;
 - country ids are the dataset's ISO codes lowercased (`SE` → `se`, `WLD` →
   `wld`); a code `esc_countries` does not know yet is inserted with its English
-  name from `countries.json` (same directory as `senior.json`, optional) and a
+  name from `countries.json` (same directory as `senior.json`, optional — not
+  part of the bundled snapshot, so the import logs one warning about it) and a
   Polish name from the importer's table, and an id that is no 2-letter code at
   all fails the import instead of being dropped;
 - quirks are kept as the source has them: 2024 Netherlands performed in SF2 and
@@ -419,17 +489,21 @@ touches the schema. `ErrNoChange` (schema already current) is a success and
 the applied version is logged. Real migration failures abort startup.
 
 There is **no legacy backfill code** — `db/migrations/000001_init.up.sql` is
-the full final schema from day one (an exact copy of `db/schema.sql`); the
-matching `.down.sql` drops everything in reverse dependency order.
+the full final schema from day one; the matching `.down.sql` drops everything
+in reverse dependency order. Later migrations are additive: `000002`–`000003`
+add the Eurovision data, `000004` normalizes votes (drops the old `payload`
+column after backfilling `song_votes`) and `000005` is a data cleanup that
+keeps only the newest submission per voter and voting, written before the
+"newest wins" rule.
 
 | Table          | Purpose |
 |----------------|---------|
 | `songs`        | **Canonical song record, shared across votings**: one row per known `(country, year)` (partial unique index). Artist/title reflect the last non-empty organizer decision — creating another voting with the same country+year links to this row and updates it. Never deleted with a voting. |
-| `submissions`  | One row per submitted ranking: `voting_key`, `voter`, the full `payload` JSONB (kept for audit), `voting_code` (NULL for legacy/codeless submissions, `ON DELETE SET NULL`), `user_id` (NULL = anonymous, `ON DELETE SET NULL`). |
+| `submissions`  | One row per submitted ranking: `voting_key`, `voter`, `voting_code` (NULL for legacy/codeless submissions, `ON DELETE SET NULL`), `user_id` (NULL = anonymous, `ON DELETE SET NULL`). The ranking itself lives only in `song_votes` — there is no JSON copy of it (migration 000004 dropped the old `payload` column after backfilling `song_votes`). |
 | `votings`      | Managed votings created through the wizard: short `code`, `title`, ordered `video_ids`, canonical `voting_key` (unique), the stats-panel `pin_hash` (bcrypt; `''` = panel disabled for that voting), optional `deadline`. |
-| `voting_songs` | A voting's song catalog: one row per `(voting_code, video_id)` with creation `position` (1..N). `song_id` links to the canonical `songs` record when the song has a country+year identity (its own artist/title stay empty — display goes through `songs`); otherwise artist/title are the fallback, filled opportunistically from the first payload that carries them. `ON DELETE CASCADE` from the voting, `ON DELETE SET NULL` from the song. |
+| `voting_songs` | A voting's song catalog: one row per `(voting_code, video_id)` with creation `position` (1..N). `song_id` links to the canonical `songs` record when the song has a country+year identity (its own artist/title stay empty — display goes through `songs`); otherwise artist/title are the fallback, filled opportunistically from the first submission that carries them. `ON DELETE CASCADE` from the voting, `ON DELETE SET NULL` from the song. |
 | `song_votes`   | Normalized votes: one row per `(submission_id, video_id)` — `position` (NULL = unranked) and `points` (`ON DELETE CASCADE`). |
-| `users`        | Personal accounts: `username` (3–64 chars, `[A-Za-z0-9._-]`, case-sensitive, PK), `pin_hash` (bcrypt, cost 10 — the 4–8 digit PIN is never stored in plaintext), `display_name`, `created_at`. Created automatically on a voter's first submission with `"username"`+`"pin"`. |
+| `users`        | Personal accounts: `username` (3–64 chars, `[A-Za-z0-9._-]`, case-sensitive, PK), `pin_hash` (bcrypt, cost 10 — the 4–8 digit PIN is never stored in plaintext), `display_name`, `created_at`. Created automatically on a voter's first submission with `"username"`+`"pin"`; afterwards `POST /api/login` (and every vote) verifies the PIN against it. |
 
 Song link semantics: on voting creation every review row with both country
 and year is upserted into `songs` (non-empty artist/title from the review
@@ -438,9 +512,12 @@ step win, empty ones leave the stored record untouched) and linked via
 paste are rejected). Deleting a voting removes only its `voting_songs`
 rows — the canonical records survive for other votings.
 
-The write path (`POST .../submissions`) inserts the submission payload and
-its `song_votes` rows in one transaction, attaching `voting_code` when the
-optional body `code` names a voting with the same key. Voting creation writes
+The write path (`POST .../submissions`) inserts the submission row and its
+`song_votes` rows in one transaction, attaching `voting_code` when the
+optional body `code` names a voting with the same key. The submitted ranking
+is never stored as one blob: each song becomes one `song_votes` row (ranked
+ones with their position and points, unranked ones with `position NULL` and 0
+points). Voting creation writes
 the `votings` row plus its `voting_songs` catalog. All of this runs through
 sqlc-generated queries (`internal/db`); the store adapter lives in
 `internal/store/postgres.go` and uses `pgx` transactions (`.WithTx`) for the
@@ -458,13 +535,15 @@ migrate -database "$DATABASE_URL" -path db/migrations down 1     # roll back one
 ```
 
 To add a migration: create the next `db/migrations/NNNNNN_name.up.sql` and
-`.down.sql`, mirror any schema change into `db/schema.sql`, and the server
-applies it on the next start. The embedded copies are picked up by
-rebuilding the binary.
+`.down.sql`, and the server applies it on the next start. The embedded copies
+are picked up by rebuilding the binary. The migrations are the sqlc schema
+input and are applied by golang-migrate at startup — there is no separate
+schema file to keep in sync.
 
 ### Regenerating the sqlc code
 
-Whenever `db/schema.sql` or `db/queries/*.sql` change, run from `backend/`:
+Whenever a migration in `db/migrations/` or a `db/queries/*.sql` query changes,
+run from `backend/`:
 
 ```sh
 sqlc generate
@@ -484,4 +563,11 @@ key, so legacy codeless submissions count too), LEFT JOINed onto
 times ranked/unranked, averages (over all votes and over ranking voters only),
 max/min points, average/best/worst position, first places and the counts of
 each points value (12, 10, 8, …, 0), ordered by total points desc, then video
-id asc. The `GET .../totals` endpoint stays payload-based (unchanged shape).
+id asc.
+
+Every read path is normalized the same way: `GET .../submissions`,
+`GET .../voters/{voter}`, `GET .../totals`, the stats panel's "Głosy" list and
+`/me` read `song_votes` joined with `votings` → `voting_songs` → `songs`, so a
+vote's label is the catalog's country/year and artist/title (falling back to
+`voting_songs`' own names, then to the video id). Nothing decodes a JSONB
+ranking anymore, and a vote's points are never recomputed from a stored copy.

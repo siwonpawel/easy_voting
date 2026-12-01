@@ -45,7 +45,12 @@ the exposed port).
    are allowed**: each pasted video is verified against YouTube's oEmbed
    metadata at the review step, and lines whose title/channel carry no
    "Eurovision"/"Eurowizja" marker are dropped.
-2. **Share** — the backend hands out a short link **`/v/{code}`**, which
+2. **Share** — the backend hands out a short link **`/v/{code}`**. The app's
+   home page also lists every voting that still accepts votes (its public
+   `GET {api}/api/votings/open`) and, underneath, the closed ones
+   (`GET {api}/api/votings/recent`) with a **"Wyniki"** link to their stats
+   panel — public once the deadline passed — so a voter who opens the backend
+   root sees what can be voted on and what already finished. The short link
    redirects to the app with the `v` (song IDs), `api` (backend base URL) and
    `c` (voting code) query parameters. A full link looks like:
 
@@ -54,7 +59,10 @@ the exposed port).
    ```
 
 3. **Vote** — the voter ranks the songs in the browser (drafts are saved
-   locally) and clicks **"Wyślij wyniki"**. The dialog reviews the ranking,
+   locally) and clicks **"Wyślij wyniki"**. **Only the newest vote counts**:
+   sending again under the same name (or with the same account) replaces the
+   earlier submission — "głos zaktualizowany" — so improving a ranking never
+   doubles a voter's points. The dialog reviews the ranking,
    takes the voter's **Imię/pseudonim** (min. 4 characters) and optional
    account fields (**Nazwa użytkownika** + **PIN**), then POSTs the current
    order:
@@ -82,6 +90,23 @@ the exposed port).
    dashboard at **`{api}/me`** (username + PIN, browser-native HTTP Basic
    auth) to see all their votings.
 
+5. **Account** — the app's main page has a **"Twoje konto"** panel: the voter
+   logs in with the username + PIN they set when voting
+   (`POST {api}/api/login`), and the voting dialog then reuses exactly those
+   credentials (pre-filled and read-only) so the next votes land on the same
+   account. A vote sent with a known username but the wrong PIN is refused
+   (`401`, nothing stored) — accounts are never silently duplicated. The
+   session is kept in `sessionStorage` for the tab, so it ends with the tab,
+   and **"Wyloguj"** returns to anonymous voting.
+
+The organizer's own view is the statistics panel at
+**`{api}/stats/{code}`** — the **"Wyniki organizatora"** button in the app
+header, shown only when the link carried `c` (the voting code). It asks for the
+voting's PIN in an ordinary page form (an in-page lock, no browser
+user/password popup) and remembers it in a cookie for 30 days. Once the
+voting's deadline has passed the panel opens without the PIN — results are
+public by then — while deleting the voting keeps asking for it.
+
 The exact endpoint reference is documented in
 [backend/README.md](../backend/README.md).
 
@@ -95,13 +120,15 @@ migrations' data** — after the first deploy, populate it once with:
 ```bash
 cd backend
 DATABASE_URL='postgres://…' go run ./cmd/escimport \
-    -data /path/to/esc_data -escapi /path/to/senior.json
+    -data ./escdata -escapi ./escdata/senior.json
 ```
 
-`-data` is the `esc_data` CSV export (1956–2023); `-escapi` is the
-EurovisionAPI `senior.json`, which is authoritative from 2023 on (it replaces
-those editions wholesale, filling the 2023 semi-finals and the 2024–2026
-editions the CSV export lacks). Either flag works alone.
+The dataset itself is committed in `backend/escdata/`, so a fresh clone needs no
+downloads ([provenance](../backend/escdata/README.md)). `-data` is the Spijkervet
+CSV export bundled there (1956–2023); `-escapi` is the EurovisionAPI
+`senior.json`, which is authoritative from 2023 on (it replaces those editions
+wholesale, filling the 2023 semi-finals and the 2024–2026 editions the CSV
+export lacks). Either flag works alone, and both accept your own export instead.
 
 The importer is idempotent and self-verifying (it re-checks that every
 entry's `points_final` equals the sum of its final-round votes). On top of
