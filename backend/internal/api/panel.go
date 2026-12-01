@@ -123,24 +123,21 @@ const panelStyle = `
   details.fold { margin: .6rem 0 1rem; }
   details.fold summary { cursor: pointer; color: #c3c3dd; padding: .3rem 0; }
   details.fold[open] summary { border-bottom: 1px dashed #2c2c44; margin-bottom: .6rem; }
-  /* Site header of the browse pages: the link back to the SPA at / (the API
-     server serves it itself, so a plain root-relative href is enough). */
-  .esc-site-header { margin: -.4rem 0 .8rem; }
-  .esc-site-header .esc-home { color: #a6a6c3; text-decoration: none; font-size: .9rem; }
-  .esc-site-header .esc-home:hover { color: #e8e8ef; text-decoration: underline; }
-`
+` + siteHeaderStyle
 
 // panelTemplate renders one voting's statistics panel. All dynamic values
 // are inserted through html/template's contextual auto-escaping.
-var panelTemplate = template.Must(template.New("panel").Parse(`<!DOCTYPE html>
+var panelTemplate = template.Must(template.New("panel").Funcs(metaFuncMap).Parse(`<!DOCTYPE html>
 <html lang="pl">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Statystyki — Easy Voting</title>
+{{privateMetaTags "Statystyki"}}
 <style>` + panelStyle + `</style>
 </head>
 <body>
+` + siteHeader + `
 <h1>{{.Title}}</h1>
 <p class="count">Kod: <code>{{.Code}}</code> · Link do głosowania: <code>{{.VotingLink}}</code> · Deadline: {{.Deadline}} · Liczba głosów: {{.Votes}}</p>
 {{if .Closed}}<p class="warn">Głosowanie zakończone {{.Deadline}} — wyniki są publiczne, panel nie wymaga już PIN-u.</p>{{end}}
@@ -276,16 +273,17 @@ var panelTemplate = template.Must(template.New("panel").Parse(`<!DOCTYPE html>
 `))
 
 // pinTemplate is the in-page PIN lock (no client-side JS, no Basic auth).
-var pinTemplate = template.Must(template.New("pin").Parse(`<!DOCTYPE html>
+var pinTemplate = template.Must(template.New("pin").Funcs(metaFuncMap).Parse(`<!DOCTYPE html>
 <html lang="pl">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="robots" content="noindex">
 <title>Panel organizatora — Easy Voting</title>
+{{privateMetaTags "Panel organizatora"}}
 <style>` + panelStyle + `</style>
 </head>
 <body>
+` + siteHeader + `
 <h1>Panel organizatora — podaj PIN głosowania</h1>
 <p class="count">Głosowanie: <b>{{.Title}}</b> · Kod: <code>{{.Code}}</code></p>
 {{if .Error}}<p class="error">{{.Error}}</p>{{end}}
@@ -301,15 +299,17 @@ var pinTemplate = template.Must(template.New("pin").Parse(`<!DOCTYPE html>
 `))
 
 // confirmTemplate asks before deleting a voting (no client-side JS).
-var confirmTemplate = template.Must(template.New("confirm").Parse(`<!DOCTYPE html>
+var confirmTemplate = template.Must(template.New("confirm").Funcs(metaFuncMap).Parse(`<!DOCTYPE html>
 <html lang="pl">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Usunąć głosowanie? — Easy Voting</title>
+{{privateMetaTags "Usunąć głosowanie?"}}
 <style>` + panelStyle + `</style>
 </head>
 <body>
+` + siteHeader + `
 <h1>Czy na pewno usunąć głosowanie "{{.Title}}"?</h1>
 <p class="count">Kod: <code>{{.Code}}</code></p>
 <p>Usunięcie <b>nie</b> kasuje oddanych głosów — zostaną jako anonimowe, ale skrótowy link <code>/v/{{.Code}}</code> przestanie działać.</p>
@@ -322,15 +322,17 @@ var confirmTemplate = template.Must(template.New("confirm").Parse(`<!DOCTYPE htm
 `))
 
 // deletedTemplate is shown after a voting was deleted.
-var deletedTemplate = template.Must(template.New("deleted").Parse(`<!DOCTYPE html>
+var deletedTemplate = template.Must(template.New("deleted").Funcs(metaFuncMap).Parse(`<!DOCTYPE html>
 <html lang="pl">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Usunięto — Easy Voting</title>
+{{privateMetaTags "Usunięto"}}
 <style>` + panelStyle + `</style>
 </head>
 <body>
+` + siteHeader + `
 <h1>Głosowanie usunięte</h1>
 <p class="count">Jego oddane głosy zostały (jako anonimowe).</p>
 <p><a href="/create">Utwórz nowe głosowanie</a></p>

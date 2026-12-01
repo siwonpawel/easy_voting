@@ -38,6 +38,44 @@ The Go server can also serve the SPA itself: point its `STATIC_DIR` environment
 variable at the repository root (see `backend/README.md` for all options and
 the exposed port).
 
+### Prebuilt images
+
+`.github/workflows/docker.yml` publishes two images to ghcr.io on every push —
+`ghcr.io/<owner>/<repo>-backend` (from `backend/Containerfile.ci`) and
+`ghcr.io/<owner>/<repo>-frontend` (the static SPA in nginx, `Containerfile` at
+the repository root) — for `linux/amd64` and `linux/arm64`, tagged `latest` plus
+the release version from the repository's `VERSION` file (currently `0.1.0`).
+The repository root's `compose.yaml` runs them with `postgres:17-alpine`:
+
+```bash
+podman compose up -d   # SPA on :8081, API on :8080, db not published
+```
+
+The frontend container is only the voter SPA; it reaches the API through the
+`api` query parameter (`http://localhost:8081/?v=…&api=http://localhost:8080`),
+and the organizer pages (`/create`, `/esc`, `/stats/{code}`, `/me`) live on the
+backend's own origin. `backend/compose.yaml` remains the local-build dev stack.
+`backend/escdata/` is not in the image — the bundled `escimport` binary reads it
+from a mounted volume, as described in the root `README.md`.
+
+### Releasing a version
+
+`VERSION` at the repository root is the single source of truth. To release
+`X.Y.Z`: edit that file, commit, push. The workflow reads it, tags both images
+`X.Y.Z` in addition to `latest`, and bakes it into them, so the deployed pair can
+always be identified:
+
+```bash
+curl -s http://localhost:8080/healthz     # {"status":"ok","version":"X.Y.Z"}
+curl -s http://localhost:8081/VERSION     # X.Y.Z
+podman inspect ghcr.io/siwonpawel/easy_voting-backend:X.Y.Z \
+  --format '{{ index .Labels "org.opencontainers.image.version" }}'
+```
+
+A build without the version (`go build` directly, or a Containerfile build
+without `--build-arg VERSION=…`) reports `dev`. Pin a deployment by replacing
+`:latest` in `compose.yaml` with `:X.Y.Z`.
+
 ## The voting flow
 
 1. **Create** — the organizer opens the **`/create` wizard** on the backend and

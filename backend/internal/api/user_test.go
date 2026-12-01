@@ -356,6 +356,10 @@ func TestMeRendersSubmissionsAcrossVotings(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("status = %d", code)
 	}
+	// The page carries the shared header linking back to the SPA at /.
+	if !strings.Contains(body, `<header class="site-header">`) || !strings.Contains(body, "← Easy Voting") {
+		t.Errorf("/me has no site header")
+	}
 	// Titles resolved from the managed votings, the codeless one falls
 	// back to its voting key; sections are newest first.
 	if !strings.Contains(body, "Ćwierćfinał 1") || !strings.Contains(body, "Ćwierćfinał 2") {

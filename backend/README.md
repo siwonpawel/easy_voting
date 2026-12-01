@@ -24,8 +24,9 @@ backend/
 ├── internal/voting/      # points scale + voting key logic (mirrors js/logic)
 ├── internal/store/           # Store interface + sqlc-backed PostgreSQL implementation
 ├── escdata/                  # the bundled ESC dataset (snapshot) + its provenance README
-├── Containerfile             # multi-stage podman build
-└── compose.yaml              # app + postgres:17-alpine stack
+├── Containerfile             # multi-stage podman build (dev: whole context)
+├── Containerfile.ci          # lean image for CI/ghcr (server + escimport only)
+└── compose.yaml              # dev stack: app + postgres:17-alpine, built locally
 ```
 
 Tooling setup (air, sqlc, migrate) is documented in `../AGENTS.md`.
@@ -228,7 +229,10 @@ through the canonical label built from the normalized record:
 - `GET /api/votings/{votingKey}/submissions` — all submissions, oldest first.
 - `GET /api/votings/{votingKey}/totals` — aggregated points per song, points
   desc then id asc; artist/title from the latest submission containing it.
-- `GET /healthz` — `200 ok`.
+- `GET /healthz` — liveness plus the build's version:
+  `200 {"status":"ok","version":"0.1.0"}`. The SPA only looks at the status; the
+  version comes from the repository's `VERSION` file via
+  `-X main.version=…` and is `dev` on a plain `go build`/`go run`.
 - **Static files** (`STATIC_DIR`) answer `Cache-Control: no-cache` for the
   SPA's own entry points and bundles — `/` (and any `*.html`), `/js/…` and
   `/css/…` — so a browser revalidates them on every load and a deploy can never
@@ -330,6 +334,13 @@ podman-compose up -d --build   # or: podman compose up -d --build
 podman logs -f easy-voting-app
 ```
 
+That stack builds the image from source, which is what you want while changing
+the Go code. Released images are published to ghcr.io by
+`.github/workflows/docker.yml` and consumed by `compose.yaml` in the repository
+root (see the main [README](../README.md#container-images-ghcrio)); it builds
+`Containerfile.ci`, which copies only the packages the binaries need instead of
+the whole context (the 25 MB `escdata/` is not part of the image).
+
 `compose.yaml` runs `postgres:17-alpine` with a named volume
 (`easy-voting-pgdata`) for persistence, and the app with
 `DATABASE_URL=postgres://easyvoting:easyvoting@postgres:5432/easyvoting?sslmode=disable`.
@@ -368,8 +379,8 @@ curl "http://localhost:8080/api/votings/$KEY/submissions"
 # Aggregated totals (points desc, then id asc):
 curl "http://localhost:8080/api/votings/$KEY/totals"
 
-# Health:
-curl "http://localhost:8080/healthz"   # -> ok
+# Health (liveness + version):
+curl "http://localhost:8080/healthz"   # -> {"status":"ok","version":"dev"}
 ```
 
 ## Tests

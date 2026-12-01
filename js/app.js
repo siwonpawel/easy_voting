@@ -31,9 +31,16 @@ import {
   loginUrl,
   readAccount,
   saveAccount,
-  USERNAME_PATTERN,
-  PIN_PATTERN,
 } from './logic/account.js';
+import { accountFieldsState, buildSubmission as buildSubmissionPayload } from './logic/submission.js';
+import {
+  chartAvailable,
+  totalRows,
+  totalsBarLabel,
+  totalsChartData,
+  totalsSectionMarkup,
+  totalsUrl,
+} from './logic/totals.js';
 
 const $ = (selector, root = document) => root.querySelector(selector);
 
@@ -345,7 +352,7 @@ function renderSandbox() {
   els.sandboxSummary.textContent = `${count} ${polishPlural(count, [
     'piosenka',
     'piosenki',
-    'piosnek',
+    'piosenek',
   ])} w kolejce`;
 
   if (count === 0) {
@@ -875,6 +882,25 @@ function votingKey() {
   return [...new Set(state.allIds)].sort().join(',');
 }
 
+/**
+ * What the voter gains from assigning the vote to an account, and the rule
+ * that an existing username keeps its PIN. Shown while the box is off.
+ */
+const ACCOUNT_HINT =
+  'Nowa nazwa zakłada konto, a istniejąca wymaga jej dotychczasowego PIN-u. Z kontem zobaczysz historię wszystkich swoich głosowań (panel „Twoje głosowania”, nazwa + PIN).';
+
+/**
+ * The standings chart's palette, taken from the ESC year pages
+ * (backend/internal/api/esc.go) so both kinds of chart look alike: purple
+ * bars, gold for the leader(s), the panel's grid and tick colors.
+ */
+const TOTALS_CHART_COLORS = {
+  bar: 'rgba(90,90,140,.85)',
+  leader: '#ffd76e',
+  grid: '#2c2c44',
+  ticks: '#a6a6c3',
+};
+
 /** Build the header button and the send dialog; both exist only with ?api=. */
 function setupSendFeature() {
   const button = document.createElement('button');
@@ -913,8 +939,12 @@ function setupSendFeature() {
     <p id="send-validation" class="send-validation" role="status" aria-live="polite" hidden></p>
     <div class="send-account">
       <p class="send-account-title">Konto (opcjonalnie)</p>
-      <p class="send-account-hint" id="account-hint">Załóż konto loginem i PIN-em, aby mieć dostęp do historii wszystkich swoich głosowań.</p>
-      <div class="account-fields">
+      <label class="account-toggle" for="account-enabled">
+        <input id="account-enabled" type="checkbox" />
+        <span>Przypisz do konta</span>
+      </label>
+      <p class="send-account-hint" id="account-hint">${ACCOUNT_HINT}</p>
+      <div class="account-fields" id="account-fields" hidden>
         <label for="account-username">
           <span>Nazwa użytkownika</span>
           <input id="account-username" type="text" placeholder="np. jan123" autocomplete="username" spellcheck="false" />
@@ -933,6 +963,7 @@ function setupSendFeature() {
       <button class="btn btn-ghost" id="close-send" type="button">Zamknij</button>
       <span id="send-status" class="copy-status" role="status" aria-live="polite"></span>
     </div>
+    <div id="send-totals" class="send-totals" role="status" aria-live="polite" hidden></div>
     <div id="send-history" class="send-history" role="status" aria-live="polite" hidden></div>`;
   document.body.appendChild(dialog);
 
@@ -944,15 +975,22 @@ function setupSendFeature() {
     note: $('#send-note'),
     name: $('#voter-name'),
     validation: $('#send-validation'),
+    accountEnabled: $('#account-enabled'),
+    accountFields: $('#account-fields'),
     accountUsername: $('#account-username'),
     accountPin: $('#account-pin'),
     accountHint: $('#account-hint'),
     accountValidation: $('#account-validation'),
     submit: $('#send-submit-btn'),
     historyBtn: $('#show-history-btn'),
+    totals: $('#send-totals'),
     history: $('#send-history'),
     status: $('#send-status'),
     inFlight: false,
+    /** Number of the totals request whose answer is still wanted. */
+    totalsRequest: 0,
+    /** The live standings chart, so a refresh reuses it and closing frees it. */
+    totalsChart: null,
   };
 
   $('#close-send').addEventListener('click', closeSendDialog);
@@ -961,10 +999,20 @@ function setupSendFeature() {
     if (event.target === dialog) closeSendDialog();
   });
   sendEls.name.addEventListener('input', syncSendValidity);
+  sendEls.accountEnabled.addEventListener('change', () => {
+    toggleAccountFields();
+    syncSendValidity();
+    if (!sendEls.accountFields.hidden) sendEls.accountUsername.focus();
+  });
   sendEls.accountUsername.addEventListener('input', syncSendValidity);
   sendEls.accountPin.addEventListener('input', syncSendValidity);
   sendEls.submit.addEventListener('click', submitResults);
   sendEls.historyBtn.addEventListener('click', loadHistory);
+  // The standings' "Odśwież" button is re-rendered with the section, so the
+  // listener sits on the container instead of on the button.
+  sendEls.totals.addEventListener('click', (event) => {
+    if (event.target.closest('[data-totals-refresh]')) loadTotals();
+  });
 }
 
 const VOTER_STORAGE_KEY = 'easy-voting:voter';
@@ -1028,18 +1076,26 @@ function openSendDialog() {
   sendEls.status.textContent = '';
   sendEls.history.hidden = true;
   sendEls.history.innerHTML = '';
+  sendEls.totals.hidden = true;
+  destroyTotalsChart();
+  sendEls.totals.innerHTML = '';
+  sendEls.totalsRequest += 1; // an answer still in flight is no longer wanted
   // A logged-in tab votes with that account: the dialog reuses the same
   // username + PIN (locked, so a typo cannot create a second account) and
-  // greets the voter with the account's display name.
+  // greets the voter with the account's display name. Otherwise the account
+  // section starts switched off, so the only mandatory answer is the name.
   const account = ui.account;
+  sendEls.accountEnabled.checked = !!account;
+  sendEls.accountEnabled.disabled = !!account;
   sendEls.accountUsername.value = account ? account.username : readUsername();
   sendEls.accountPin.value = account ? account.pin : '';
   sendEls.accountUsername.readOnly = !!account;
   sendEls.accountPin.readOnly = !!account;
+  toggleAccountFields();
   if (sendEls.accountHint) {
     sendEls.accountHint.textContent = account
       ? `Głos trafi na Twoje konto: ${account.username}. Wyloguj się na stronie głównej, aby oddać głos anonimowo.`
-      : 'Załóż konto loginem i PIN-em, aby mieć dostęp do historii wszystkich swoich głosowań.';
+      : ACCOUNT_HINT;
   }
   const remembered = readVoterName();
   const voter = remembered || (account ? account.displayName : '');
@@ -1051,22 +1107,41 @@ function openSendDialog() {
 }
 
 function closeSendDialog() {
+  // The section's markup is dropped on the next open, so the chart drawn into
+  // it goes with it here instead of leaking its listeners.
+  destroyTotalsChart();
   closeModal(sendEls.dialog);
   sendEls.button.focus();
 }
 
 /**
- * Read the optional account fields: both empty (anonymous) or both valid.
- * Anything partial or invalid blocks the submit until fixed.
+ * Whether the vote goes to an account: the box is checked, or the tab is
+ * logged in (then the box is locked on, since that vote always belongs to the
+ * account of the tab).
  *
- * @returns {{ username: string, pin: string, filled: boolean, valid: boolean }}
+ * @returns {boolean}
+ */
+function accountEnabled() {
+  return !!ui.account || sendEls.accountEnabled.checked;
+}
+
+/** Show the username + PIN inputs only while the vote is assigned to an account. */
+function toggleAccountFields() {
+  sendEls.accountFields.hidden = !accountEnabled();
+}
+
+/**
+ * Read the optional account fields through the pure helper: switched off means
+ * the vote is anonymous, switched on means both fields must be valid.
+ *
+ * @returns {{ enabled: boolean, username: string, pin: string, valid: boolean, message: string }}
  */
 function accountState() {
-  const username = sendEls.accountUsername.value.trim();
-  const pin = sendEls.accountPin.value.trim();
-  const filled = username !== '' || pin !== '';
-  const valid = USERNAME_PATTERN.test(username) && PIN_PATTERN.test(pin);
-  return { username, pin, filled, valid: !filled || valid };
+  return accountFieldsState({
+    enabled: accountEnabled(),
+    username: sendEls.accountUsername.value,
+    pin: sendEls.accountPin.value,
+  });
 }
 
 /**
@@ -1091,33 +1166,29 @@ function syncSendValidity() {
     : 'Podaj imię/pseudonim (min. 4 znaki).';
 
   sendEls.accountValidation.hidden = account.valid;
-  sendEls.accountValidation.textContent = account.valid
-    ? ''
-    : 'Podaj nazwę użytkownika i PIN (4-8 cyfr), albo zostaw oba pola puste.';
+  sendEls.accountValidation.textContent = account.message;
 
   return ok;
 }
 
-/** The JSON submission body in the current order; manual metadata edits win. */
+/**
+ * The JSON submission body in the current order; manual metadata edits win.
+ * The payload itself (only the name is mandatory, the account is optional and
+ * goes as a pair) is built by the pure logic helper.
+ */
 function buildSubmission() {
   const song = (id) => {
     const meta = resolveMetadata(id, state.metadata[id], state.fetched[id]);
     return { id, artist: meta.artist, title: meta.title };
   };
-  const submission = {
-    voter: sendEls.name.value.trim(),
+  return buildSubmissionPayload({
+    voter: sendEls.name.value,
     ranked: state.ranked.map(song),
     unranked: state.sandbox.map(song),
-  };
-  // The voting code is included only when the link carried ?c=….
-  if (ui.votingCode) submission.code = ui.votingCode;
-  // Account fields go together or not at all.
-  const account = accountState();
-  if (account.username !== '' && account.pin !== '') {
-    submission.username = account.username;
-    submission.pin = account.pin;
-  }
-  return submission;
+    // The voting code is included only when the link carried ?c=….
+    code: ui.votingCode,
+    account: accountState(),
+  });
 }
 
 async function submitResults() {
@@ -1161,7 +1232,8 @@ async function submitResults() {
     } catch {
       /* The response body is optional. */
     }
-    const usedAccount = accountState().filled;
+    const account = accountState();
+    const usedAccount = account.enabled;
     // Only the newest vote of a voter counts, so a repeated send replaces the
     // earlier one instead of adding to it.
     let note = updated
@@ -1171,8 +1243,11 @@ async function submitResults() {
     if (usedAccount) note += ' (zapisano na koncie)';
     sendEls.status.textContent = note;
     saveVoterName(sendEls.name.value.trim());
-    if (usedAccount) saveUsername(accountState().username);
-    if (ui.account) saveVoterName(sendEls.name.value.trim());
+    // The username is remembered only when the vote really went to an account.
+    if (usedAccount) saveUsername(account.username);
+    // A saved vote carries no standings yet: show the current ones, without
+    // letting a failed fetch touch the note above.
+    loadTotals();
   } catch {
     sendEls.status.textContent =
       'Nie udało się wysłać wyników — sprawdź adres serwera i spróbuj ponownie.';
@@ -1180,6 +1255,110 @@ async function submitResults() {
     sendEls.inFlight = false;
     syncSendValidity();
   }
+}
+
+/**
+ * Fetch the voting's live standings and render them in the send dialog. Never
+ * touches the status note: a failed fetch only adds a muted line inside the
+ * "Aktualne wyniki" section, so a saved vote still reads as saved.
+ */
+async function loadTotals() {
+  if (!ui.apiBase || state.allIds.length === 0) return;
+
+  const request = (sendEls.totalsRequest += 1);
+  sendEls.totals.hidden = false;
+  renderTotals({ loading: true });
+
+  try {
+    const response = await fetch(totalsUrl(votingKey(), ui.apiBase), {
+      headers: { Accept: 'application/json' },
+    });
+    if (!response.ok) throw new Error('Totals request failed');
+    const rows = totalRows(await response.json());
+    // A newer request (or a reopened dialog) owns the section by now.
+    if (request !== sendEls.totalsRequest) return;
+    renderTotals({ rows });
+  } catch {
+    if (request !== sendEls.totalsRequest) return;
+    renderTotals({ error: true });
+  }
+}
+
+/**
+ * Fill the "Aktualne wyniki" section: the markup from the pure helpers, then —
+ * when Chart.js is loaded and there are rows to draw — the chart inside the
+ * canvas that markup just created. Without Chart.js the section keeps the
+ * plain list, so a blocked vendor script only costs the chart.
+ *
+ * @param {{ rows?: { id: string, label: string, points: number, votes: number | null }[], error?: boolean, loading?: boolean }} [state]
+ */
+function renderTotals({ rows = [], error = false, loading = false } = {}) {
+  destroyTotalsChart();
+  const chart = chartAvailable(window);
+  sendEls.totals.innerHTML = totalsSectionMarkup({ rows, error, loading, chart });
+  if (chart && !loading && !error) drawTotalsChart(rows);
+}
+
+/**
+ * Draw the standings chart into the canvas the section rendered. The instance
+ * is kept on sendEls so a refresh replaces it instead of stacking a second one
+ * on the same canvas.
+ *
+ * @param {{ id: string, label: string, points: number, votes: number | null }[]} rows
+ */
+function drawTotalsChart(rows) {
+  const canvas = $('#send-totals-chart', sendEls.totals);
+  const data = totalsChartData(rows);
+  // No canvas means no rows: the empty note took the chart's place.
+  if (!canvas || data.labels.length === 0) return;
+
+  const colors = TOTALS_CHART_COLORS;
+  sendEls.totalsChart = new window.Chart(canvas, {
+    type: 'bar',
+    data: {
+      labels: data.labels,
+      datasets: [
+        {
+          label: 'Punkty',
+          data: data.points,
+          // Every song tied for the top score leads, so ties all turn gold.
+          backgroundColor: data.leaders.map((leader) => (leader ? colors.leader : colors.bar)),
+          borderRadius: 3,
+        },
+      ],
+    },
+    options: {
+      indexAxis: 'y', // horizontal bars: the song labels stay readable
+      responsive: true,
+      maintainAspectRatio: false,
+      scales: {
+        x: {
+          beginAtZero: true,
+          grid: { color: colors.grid },
+          ticks: { color: colors.ticks, precision: 0 },
+        },
+        y: { grid: { display: false }, ticks: { color: colors.ticks, autoSkip: false } },
+      },
+      plugins: {
+        legend: { display: false },
+        tooltip: {
+          // One bar per song, so the box of the dataset's color adds nothing.
+          displayColors: false,
+          callbacks: {
+            label: (item) =>
+              totalsBarLabel({ points: data.points[item.dataIndex], votes: data.votes[item.dataIndex] }),
+          },
+        },
+      },
+    },
+  });
+}
+
+/** Drop the chart and its listeners; the canvas it drew on is about to go. */
+function destroyTotalsChart() {
+  if (!sendEls.totalsChart) return;
+  sendEls.totalsChart.destroy();
+  sendEls.totalsChart = null;
 }
 
 /** Fetch and render the voter's previous submissions for this voting. */

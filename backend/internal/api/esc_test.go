@@ -1180,7 +1180,7 @@ func TestESCPagesLinkHome(t *testing.T) {
 		if !strings.Contains(body, "← Easy Voting") {
 			t.Errorf("%s: home link has no label", url)
 		}
-		if !strings.Contains(body, `<header class="esc-site-header">`) {
+		if !strings.Contains(body, `<header class="site-header">`) {
 			t.Errorf("%s: no site header", url)
 		}
 		// The header link must come before the page's <h1> heading, in a
@@ -1763,7 +1763,7 @@ func TestESCStatsPage(t *testing.T) {
 	}
 	for _, want := range []string{
 		"<h1>Eurowizja — statystyki ogólne</h1>",
-		`<header class="esc-site-header">`, "← Easy Voting",
+		`<header class="site-header">`, "← Easy Voting",
 		`href="/esc">← wszystkie edycje</a>`,
 		// The summary row: six editions, twenty-one winning countries and
 		// Sweden topping the favourites (linked to its page).

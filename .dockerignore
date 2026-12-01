@@ -1,0 +1,10 @@
+# Build context for the root Containerfile (the static SPA image). The site is
+# index.html + css/ + js/, so everything else is left out of the context.
+backend/
+test/
+docs/
+.github/
+.vibe/
+.git/
+node_modules/
+*.md

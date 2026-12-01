@@ -1,0 +1,93 @@
+# Easy Voting, image-based stack: the published ghcr.io images + PostgreSQL.
+#
+#   podman compose up -d        # or: podman-compose up -d, docker compose up -d
+#
+# SPA on http://localhost:8081, API on http://localhost:8080.
+#
+# This file is also called compose.yaml because that is the name Compose
+# auto-detects in the current directory, so a bare `podman compose up -d` in the
+# repo root runs this stack. backend/compose.yaml is the local-build dev
+# variant: same services, but it builds the backend from source with
+# `podman-compose up -d --build`. Use that one when you are changing the Go
+# code; use this one to run the released images.
+#
+# Image names track the repository: ghcr.io/<owner>/<repo>-backend and
+# ...-frontend are what .github/workflows/docker.yml publishes. Each push
+# publishes `latest` plus the release version from the VERSION file at the repo
+# root, so a version also pins the stack. Swap `:latest` for `:0.1.0` (the
+# current VERSION) below, or pin a digest, to freeze a deployment:
+#   image: ghcr.io/siwonpawel/easy_voting-backend:0.1.0
+#   image: ghcr.io/siwonpawel/easy_voting-backend@sha256:<digest>
+# `latest` stays the default so `podman compose up -d` keeps working.
+
+name: easy-voting
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: easy-voting-postgres
+    environment:
+      POSTGRES_USER: easyvoting
+      POSTGRES_PASSWORD: easyvoting
+      POSTGRES_DB: easyvoting
+    volumes:
+      - easy-voting-pgdata:/var/lib/postgresql/data
+    # Not published to the host; uncomment to inspect it from the host.
+    # ports:
+    #   - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U easyvoting -d easyvoting"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  backend:
+    image: ghcr.io/siwonpawel/easy_voting-backend:latest
+    container_name: easy-voting-app
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      ADDR: ":8080"
+      DATABASE_URL: "postgres://easyvoting:easyvoting@postgres:5432/easyvoting?sslmode=disable"
+      # The SPA is served from another origin (:8081), so the API must allow it.
+      # Comma-separated origins, or "*" for any origin; "*" keeps LAN IPs and
+      # http/https variants working without edits.
+      ALLOWED_ORIGINS: "*"
+      # Optional: the public URL used in the short links the wizard hands out.
+      # PUBLIC_BASE_URL: "http://192.168.1.10:8080"
+    ports:
+      - "8080:8080"
+    # The schema is migrated automatically on boot. The Eurovision reference
+    # data is a one-off import, run against the running stack:
+    #
+    #   podman run --rm --network easy-voting_default \
+    #     --entrypoint escimport \
+    #     -v "$PWD/backend/escdata:/escdata:ro" \
+    #     ghcr.io/siwonpawel/easy_voting-backend:latest \
+    #     -db "postgres://easyvoting:easyvoting@postgres:5432/easyvoting?sslmode=disable" \
+    #     -data /escdata -escapi /escdata/senior.json
+    #
+    # (The dataset is not baked into the image; mount it as above.)
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/healthz || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+
+  frontend:
+    image: ghcr.io/siwonpawel/easy_voting-frontend:latest
+    container_name: easy-voting-frontend
+    depends_on:
+      backend:
+        condition: service_started
+    ports:
+      - "8081:8080"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/ || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  easy-voting-pgdata:

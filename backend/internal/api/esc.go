@@ -315,6 +315,7 @@ var escNoticeTemplate = template.Must(template.New("escNotice").Parse(`<!DOCTYPE
 <style>` + panelStyle + `</style>
 </head>
 <body>
+` + siteHeader + `
 <h1>Eurowizja</h1>
 <p class="count">Dane Eurowizji niedostępne.</p>
 <p class="hint">Ta instalacja nie ma wgranej bazy utworów Eurowizji — administracja może ją dodać narzędziem <code>escimport</code>.</p>
@@ -333,15 +334,17 @@ type escIndexRow struct {
 type escIndexData struct {
 	Years     []escIndexRow
 	Countries []escCountryOption // every country, for the statistics links
+	PageURL   string             // absolute URL of the page; "" omits og:url
 }
 
 // escIndexTemplate lists every edition, newest first.
-var escIndexTemplate = template.Must(template.New("escIndex").Parse(`<!DOCTYPE html>
+var escIndexTemplate = template.Must(template.New("escIndex").Funcs(metaFuncMap).Parse(`<!DOCTYPE html>
 <html lang="pl">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Eurowizja — Easy Voting</title>
+<title>Eurowizja — wszystkie edycje — Easy Voting</title>
+{{metaTags "Eurowizja — wszystkie edycje" "Wszystkie edycje Konkursu Piosenki Eurowizji: wyniki finałów, punkty jury i telewidzów oraz statystyki krajów." .PageURL}}
 <style>` + panelStyle + `
   ul.editions { list-style: none; padding: 0; margin: 0; }
   ul.editions li { padding: .3rem 0; border-bottom: 1px solid #26263a; }
@@ -353,9 +356,7 @@ var escIndexTemplate = template.Must(template.New("escIndex").Parse(`<!DOCTYPE h
 </style>
 </head>
 <body>
-<header class="esc-site-header">
-  <a class="esc-home" href="/">← Easy Voting</a>
-</header>
+` + siteHeader + `
 <h1>Eurowizja</h1>
 <p class="count">Wszystkie edycje Konkursu Piosenki Eurowizji w bazie. Wybierz rok, żeby zobaczyć wyniki.</p>
 <p class="count"><a href="/esc/stats">Statystyki ogólne</a> — zwycięstwa i ulubieńcy głosujących w całej historii.</p>
@@ -416,17 +417,19 @@ type escYearData struct {
 	AvgWindows []int       // selectable baseline widths, narrowest first
 	HasSplit   bool        // the edition publishes televote/jury points
 	HasRunning bool        // at least one finalist has a final running order slot
+	PageURL    string      // absolute URL of the page; "" omits og:url
 }
 
 // escYearTemplate renders one edition: the final result table, the semi-final
 // tables and — for editions without any result (1956, the cancelled 2020) —
 // the plain line-up.
-var escYearTemplate = template.Must(template.New("escYear").Parse(`<!DOCTYPE html>
+var escYearTemplate = template.Must(template.New("escYear").Funcs(metaFuncMap).Parse(`<!DOCTYPE html>
 <html lang="pl">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Eurowizja {{.Year}} — Easy Voting</title>
+<title>Eurowizja {{.Year}} — wyniki — Easy Voting</title>
+{{metaTags (printf "Eurowizja %d — wyniki" .Year) (printf "Wyniki Eurowizji %d: miejsca, punkty jury i telewidzów, półfinały oraz pełna lista utworów." .Year) .PageURL}}
 <style>` + panelStyle + `
   /* Wide result tables scroll rather than break the page... */
   .tablewrap { overflow-x: auto; }
@@ -473,9 +476,7 @@ var escYearTemplate = template.Must(template.New("escYear").Parse(`<!DOCTYPE htm
 </style>
 </head>
 <body>
-<header class="esc-site-header">
-  <a class="esc-home" href="/">← Easy Voting</a>
-</header>
+` + siteHeader + `
 <h1>Eurowizja {{.Year}}</h1>
 <p class="count">{{if .Host}}Gospodarz: {{.Host}}{{else}}Gospodarz nieznany{{end}}</p>
 <nav class="esc-nav" aria-label="Edycje">
@@ -995,17 +996,19 @@ type escCountryData struct {
 	ReceivedH    int
 	GivenH       int
 	HasCharts    bool
+	PageURL      string // absolute URL of the page; "" omits og:url
 }
 
 // escCountryTemplate renders one country's statistics: a summary row, the
 // merged per-year chart (points and places, over every edition) and the two
 // average vote charts.
-var escCountryTemplate = template.Must(template.New("escCountry").Parse(`<!DOCTYPE html>
+var escCountryTemplate = template.Must(template.New("escCountry").Funcs(metaFuncMap).Parse(`<!DOCTYPE html>
 <html lang="pl">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Eurowizja — {{.Name}} — Easy Voting</title>
+{{metaTags (printf "Eurowizja — %s" .Name) (printf "Statystyki kraju %s w Konkursie Piosenki Eurowizji: zwycięstwa, miejsca, punkty jury i telewidzów." .Name) .PageURL}}
 <style>` + panelStyle + `
   a { color: #9fb3ff; text-decoration: none; }
   a:hover { text-decoration: underline; }
@@ -1021,9 +1024,7 @@ var escCountryTemplate = template.Must(template.New("escCountry").Parse(`<!DOCTY
 </style>
 </head>
 <body>
-<header class="esc-site-header">
-  <a class="esc-home" href="/">← Easy Voting</a>
-</header>
+` + siteHeader + `
 <h1>{{.Name}}</h1>
 <p class="count"><a href="/esc">← wszystkie edycje</a> · <a href="/esc/stats">statystyki ogólne</a></p>
 <form class="esc-jump" method="get" action="/esc/country">
@@ -1446,17 +1447,19 @@ type escStatsData struct {
 	JuryRows   []escStatsRankRow
 	MinVotes   int
 	HasCharts  bool
+	PageURL    string // absolute URL of the page; "" omits og:url
 }
 
 // escStatsTemplate renders the all-countries dashboard: a summary row, the
 // all-time win chart with its full ranking and the countries the voters like
 // best. Every ranked country links to its /esc/country page.
-var escStatsTemplate = template.Must(template.New("escStats").Parse(`<!DOCTYPE html>
+var escStatsTemplate = template.Must(template.New("escStats").Funcs(metaFuncMap).Parse(`<!DOCTYPE html>
 <html lang="pl">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Eurowizja — statystyki ogólne — Easy Voting</title>
+{{metaTags "Eurowizja — statystyki ogólne" "Zwycięstwa krajów i ulubieńcy głosujących w całej historii Eurowizji: rankingi i wykresy." .PageURL}}
 <style>` + panelStyle + `
   a { color: #9fb3ff; text-decoration: none; }
   a:hover { text-decoration: underline; }
@@ -1474,9 +1477,7 @@ var escStatsTemplate = template.Must(template.New("escStats").Parse(`<!DOCTYPE h
 </style>
 </head>
 <body>
-<header class="esc-site-header">
-  <a class="esc-home" href="/">← Easy Voting</a>
-</header>
+` + siteHeader + `
 <h1>Eurowizja — statystyki ogólne</h1>
 <p class="count"><a href="/esc">← wszystkie edycje</a></p>
 
@@ -1731,7 +1732,10 @@ func (s *Server) handleESCIndex(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to load esc editions", http.StatusInternalServerError)
 		return
 	}
-	data := escIndexData{Years: make([]escIndexRow, 0, len(years))}
+	data := escIndexData{
+		Years:   make([]escIndexRow, 0, len(years)),
+		PageURL: s.pageURL(r, "/esc"),
+	}
 	hosts, _ := s.escHostNames(r) // a missing country list only drops the host names
 	for _, y := range years {
 		data.Years = append(data.Years, escIndexRow{
@@ -1777,6 +1781,8 @@ func (s *Server) handleESCYear(w http.ResponseWriter, r *http.Request) {
 		Year:       year,
 		AvgWindow:  parseESCAvgWindow(r.URL.Query().Get("avg")),
 		AvgWindows: escAvgWindowChoices(),
+		// The canonical URL drops the ?avg= chart window.
+		PageURL: s.pageURL(r, "/esc/"+strconv.Itoa(year)),
 	}
 	if years, err := s.esc.ESCContestYears(r.Context()); err == nil {
 		hosts, _ := s.escHostNames(r)
@@ -1855,6 +1861,7 @@ func (s *Server) handleESCCountry(w http.ResponseWriter, r *http.Request) {
 		Stats:      escCountryStats(entries),
 		Countries:  options,
 		ResultsH:   escCountryResultsH,
+		PageURL:    s.pageURL(r, "/esc/country/"+code),
 	}
 	// Without the edition list there is no full x axis to plot over: the
 	// per-year chart is dropped, the vote charts still draw.
@@ -1913,6 +1920,7 @@ func (s *Server) handleESCStats(w http.ResponseWriter, r *http.Request) {
 		FavRows:    escStatsFavouriteRows(ranked, names),
 		JuryRows:   escStatsFavouriteRows(juryRanked, names),
 		MinVotes:   escStatsMinVotes,
+		PageURL:    s.pageURL(r, "/esc/stats"),
 	}
 	data.WinnerJSON, data.WinnerH = escStatsWinnerChart(winners, names)
 	data.FavJSON, data.FavH = escCountryVoteChart(ranked, names)

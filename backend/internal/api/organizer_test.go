@@ -66,7 +66,8 @@ func TestWizardStep1AndPreview(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("GET /create status = %d", code)
 	}
-	for _, want := range []string{"Nowe głosowanie", "Filmy", "Powtórz PIN", "Armenia 2014"} {
+	for _, want := range []string{"Nowe głosowanie", "Filmy", "Powtórz PIN", "Armenia 2014",
+		`<header class="site-header">`, "← Easy Voting"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("step 1 missing %q", want)
 		}
@@ -279,6 +280,7 @@ func TestStatsPanelPINPage(t *testing.T) {
 		t.Errorf("WWW-Authenticate = %q, want none", got)
 	}
 	for _, want := range []string{
+		`<header class="site-header">`,
 		"Panel organizatora — podaj PIN głosowania",
 		"Półfinał 1",
 		`<form method="post" action="/stats/` + v.Code + `">`,
@@ -478,6 +480,7 @@ func TestStatsPanelRenders(t *testing.T) {
 		t.Fatalf("status = %d", code)
 	}
 	for _, want := range []string{
+		`<header class="site-header">`,
 		"Półfinał 1",
 		"Liczba głosów: 1",
 		"Top 3",

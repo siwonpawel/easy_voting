@@ -26,6 +26,87 @@ IDs; `api` points at the backend; `c` is the optional voting code from short
 links. The send feature ("Wyślij wyniki", account, history) only appears when
 `api` is present.
 
+## Container images (ghcr.io)
+
+Every push (and a manual dispatch) builds and publishes two multi-arch images
+(`linux/amd64` + `linux/arm64`) through
+[`.github/workflows/docker.yml`](.github/workflows/docker.yml):
+
+| Image | Contents | Dockerfile |
+| --- | --- | --- |
+| `ghcr.io/<owner>/<repo>-backend` | Go API; migrations apply on boot | `backend/Containerfile.ci` |
+| `ghcr.io/<owner>/<repo>-frontend` | static SPA in unprivileged nginx | `Containerfile` |
+
+The names follow the repository, so they are
+`ghcr.io/siwonpawel/easy_voting-backend` and `…-frontend` today. Every build is
+tagged `latest` plus the release version, so `:0.1.0` names the same image as
+`:latest` does right now.
+
+### Versions
+
+[`VERSION`](VERSION) at the repository root is the single source of truth (a
+semver string, currently `0.1.0`). The workflow reads it and uses it three ways:
+as the extra image tag, as the version baked into the backend
+(`-ldflags "-X main.version=…"`, reported by `GET /healthz` as
+`{"status":"ok","version":"0.1.0"}`), and as the `org.opencontainers.image.version`
+label plus the `/VERSION` file the frontend serves.
+
+To release a new version, bump that one file and push:
+
+```sh
+echo 0.2.0 > VERSION
+git commit -am "chore: release 0.2.0"
+git push
+```
+
+The workflow then publishes `:0.2.0` and `:latest` for both images. A local
+build passes the same value in by hand:
+
+```sh
+podman build -f backend/Containerfile.ci \
+  --build-arg VERSION="$(cat VERSION)" -t easy-voting-backend backend
+podman build --build-arg VERSION="$(cat VERSION)" -t easy-voting-frontend .
+```
+
+`compose.yaml` in the repository root runs exactly those images plus
+`postgres:17-alpine`:
+
+```sh
+podman compose up -d            # or: docker compose up -d
+# SPA on http://localhost:8081, API on http://localhost:8080/healthz
+```
+
+The SPA talks to the API through the `api` query parameter, so open voting links
+as `http://localhost:8081/?v=…&api=http://localhost:8080&c=…` (the compose file
+sets `ALLOWED_ORIGINS: "*"` for that cross-origin call). The organizer pages —
+`/create`, `/esc`, `/stats/{code}`, `/me` — are rendered by the backend, so use
+`:8080` for them. To pin a release instead of `latest`, put its version tag (or a
+digest) in `compose.yaml`:
+
+```yaml
+image: ghcr.io/siwonpawel/easy_voting-backend:0.1.0    # this release
+image: ghcr.io/siwonpawel/easy_voting-frontend:0.1.0
+```
+
+`backend/compose.yaml` stays the dev variant: same services, but it builds the
+backend from source (`podman-compose up -d --build`), which is what you want
+while changing the Go code.
+
+### ESC reference data and the image
+
+`backend/escdata/` is not baked into the backend image: the server never reads
+it, so bundling 25 MB of CSV/JSON would only slow the pull. The image does ship
+the one-shot importer (`cmd/escimport`), so the import runs against the running
+stack with the dataset mounted:
+
+```sh
+podman run --rm --network easy-voting_default --entrypoint escimport \
+  -v "$PWD/backend/escdata:/escdata:ro" \
+  ghcr.io/siwonpawel/easy_voting-backend:latest \
+  -db "postgres://easyvoting:easyvoting@postgres:5432/easyvoting?sslmode=disable" \
+  -data /escdata -escapi /escdata/senior.json
+```
+
 ## Tests
 
 The pure logic (URL/ID parsing, points scale, draft serialization, result formatting) is
