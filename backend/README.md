@@ -13,8 +13,8 @@ backend/
 ├── cmd/server/main.go        # env config, startup, DB connect with retries, migrations
 ├── cmd/escimport/main.go     # one-shot importer for the ESC reference data (see below)
 ├── db/
-│   ├── migrations/           # golang-migrate sequential files (embedded into the binary)
-│   ├── schema.sql            # canonical full schema (source of truth for sqlc)
+│   ├── migrations/           # golang-migrate sequential files (embedded into the binary);
+│   │                         # the .up.sql files are also sqlc's schema input
 │   ├── queries/*.sql         # named queries annotated for sqlc
 │   └── sqlc.yaml             # sqlc config -> internal/db
 ├── internal/api/             # HTTP handlers, CORS, static file serving
@@ -395,8 +395,8 @@ touches the schema. `ErrNoChange` (schema already current) is a success and
 the applied version is logged. Real migration failures abort startup.
 
 There is **no legacy backfill code** — `db/migrations/000001_init.up.sql` is
-the full final schema from day one (an exact copy of `db/schema.sql`); the
-matching `.down.sql` drops everything in reverse dependency order.
+the full final schema from day one; the matching `.down.sql` drops everything
+in reverse dependency order.
 
 | Table          | Purpose |
 |----------------|---------|
@@ -434,13 +434,15 @@ migrate -database "$DATABASE_URL" -path db/migrations down 1     # roll back one
 ```
 
 To add a migration: create the next `db/migrations/NNNNNN_name.up.sql` and
-`.down.sql`, mirror any schema change into `db/schema.sql`, and the server
-applies it on the next start. The embedded copies are picked up by
-rebuilding the binary.
+`.down.sql`, and the server applies it on the next start. The embedded copies
+are picked up by rebuilding the binary. The migrations are the sqlc schema
+input and are applied by golang-migrate at startup — there is no separate
+schema file to keep in sync.
 
 ### Regenerating the sqlc code
 
-Whenever `db/schema.sql` or `db/queries/*.sql` change, run from `backend/`:
+Whenever a migration in `db/migrations/` or a `db/queries/*.sql` query changes,
+run from `backend/`:
 
 ```sh
 sqlc generate
