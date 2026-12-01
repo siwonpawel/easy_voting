@@ -94,12 +94,13 @@ type successData struct {
 	VotingLink string
 }
 
-var wizardStep1Template = template.Must(template.New("create1").Parse(`<!DOCTYPE html>
+var wizardStep1Template = template.Must(template.New("create1").Funcs(metaFuncMap).Parse(`<!DOCTYPE html>
 <html lang="pl">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Nowe głosowanie — Easy Voting</title>
+{{metaTags "Nowe głosowanie" "Utwórz głosowanie na piosenki: wklej linki z YouTube, ustaw PIN i termin, a potem wyślij link głosującym." ""}}
 <style>` + panelStyle + `
   form.wizard { display: grid; gap: .7rem; max-width: 40rem; margin-top: .5rem; }
   textarea { font-family: ui-monospace, monospace; font-size: .85em; }
@@ -604,12 +605,13 @@ var wizardStep1Template = template.Must(template.New("create1").Parse(`<!DOCTYPE
 </html>
 `))
 
-var wizardStep2Template = template.Must(template.New("create2").Parse(`<!DOCTYPE html>
+var wizardStep2Template = template.Must(template.New("create2").Funcs(metaFuncMap).Parse(`<!DOCTYPE html>
 <html lang="pl">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Sprawdź utwory — Easy Voting</title>
+{{metaTags "Sprawdź utwory" "Krok 2 z 3 nowego głosowania: sprawdź rozpoznane kraje, lata, wykonawców i tytuły utworów przed zapisem." ""}}
 <style>` + panelStyle + `
   input.cell { width: 100%; box-sizing: border-box; }
   .actions { display: flex; gap: .6rem; margin-top: 1rem; }
@@ -669,12 +671,13 @@ var wizardStep2Template = template.Must(template.New("create2").Parse(`<!DOCTYPE
 </html>
 `))
 
-var wizardSuccessTemplate = template.Must(template.New("create3").Parse(`<!DOCTYPE html>
+var wizardSuccessTemplate = template.Must(template.New("create3").Funcs(metaFuncMap).Parse(`<!DOCTYPE html>
 <html lang="pl">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Głosowanie utworzone — Easy Voting</title>
+{{metaTags "Głosowanie utworzone" "Krok 3 z 3 — głosowanie gotowe. Skopiuj link do głosowania i wyślij go głosującym." .VotingLink}}
 <style>` + panelStyle + `
   .bigcode { font-size: 2.2rem; font-weight: 700; color: #ffd76e; letter-spacing: .08em; }
 </style>

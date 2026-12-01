@@ -127,12 +127,13 @@ const panelStyle = `
 
 // panelTemplate renders one voting's statistics panel. All dynamic values
 // are inserted through html/template's contextual auto-escaping.
-var panelTemplate = template.Must(template.New("panel").Parse(`<!DOCTYPE html>
+var panelTemplate = template.Must(template.New("panel").Funcs(metaFuncMap).Parse(`<!DOCTYPE html>
 <html lang="pl">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Statystyki — Easy Voting</title>
+{{privateMetaTags "Statystyki"}}
 <style>` + panelStyle + `</style>
 </head>
 <body>
@@ -272,13 +273,13 @@ var panelTemplate = template.Must(template.New("panel").Parse(`<!DOCTYPE html>
 `))
 
 // pinTemplate is the in-page PIN lock (no client-side JS, no Basic auth).
-var pinTemplate = template.Must(template.New("pin").Parse(`<!DOCTYPE html>
+var pinTemplate = template.Must(template.New("pin").Funcs(metaFuncMap).Parse(`<!DOCTYPE html>
 <html lang="pl">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="robots" content="noindex">
 <title>Panel organizatora — Easy Voting</title>
+{{privateMetaTags "Panel organizatora"}}
 <style>` + panelStyle + `</style>
 </head>
 <body>
@@ -298,12 +299,13 @@ var pinTemplate = template.Must(template.New("pin").Parse(`<!DOCTYPE html>
 `))
 
 // confirmTemplate asks before deleting a voting (no client-side JS).
-var confirmTemplate = template.Must(template.New("confirm").Parse(`<!DOCTYPE html>
+var confirmTemplate = template.Must(template.New("confirm").Funcs(metaFuncMap).Parse(`<!DOCTYPE html>
 <html lang="pl">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Usunąć głosowanie? — Easy Voting</title>
+{{privateMetaTags "Usunąć głosowanie?"}}
 <style>` + panelStyle + `</style>
 </head>
 <body>
@@ -320,12 +322,13 @@ var confirmTemplate = template.Must(template.New("confirm").Parse(`<!DOCTYPE htm
 `))
 
 // deletedTemplate is shown after a voting was deleted.
-var deletedTemplate = template.Must(template.New("deleted").Parse(`<!DOCTYPE html>
+var deletedTemplate = template.Must(template.New("deleted").Funcs(metaFuncMap).Parse(`<!DOCTYPE html>
 <html lang="pl">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Usunięto — Easy Voting</title>
+{{privateMetaTags "Usunięto"}}
 <style>` + panelStyle + `</style>
 </head>
 <body>
