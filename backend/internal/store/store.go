@@ -41,7 +41,22 @@ type UserSubmission struct {
 	CreatedAt   time.Time
 	VotingKey   string
 	VotingTitle string // "" when the submission has no managed voting
-	Payload     voting.SubmissionPayload
+	Voter       string
+	Votes       []SongVote
+}
+
+// SongVote is one normalized song_votes row together with the song's own
+// names, resolved from the voting's catalog (voting_songs joined with the
+// canonical songs record). Names stay empty for videos the catalog does not
+// know; callers render those as the video id.
+type SongVote struct {
+	VideoID  string
+	Position *int // nil = the voter left the song unranked (0 points)
+	Points   int
+	Country  string
+	Year     *int
+	Artist   string
+	Title    string
 }
 
 // DistPoints is the points column order of SongStats.Distribution.
@@ -70,13 +85,23 @@ type SongStats struct {
 	Distribution    [11]int // counts aligned with DistPoints
 }
 
-// Submission is one stored voting submission.
+// Submission is one stored voting submission: who voted and the normalized
+// song_votes rows, with the catalog names already resolved.
 type Submission struct {
 	ID        int64
 	VotingKey string
 	UserID    string // username the submission is linked to ("" = anonymous)
+	Voter     string
 	CreatedAt time.Time
-	Payload   voting.SubmissionPayload
+	Votes     []SongVote
+}
+
+// OpenVoting is one still-open voting as the public home-page list shows it:
+// the short code, the title and the optional deadline.
+type OpenVoting struct {
+	Code     string
+	Title    string
+	Deadline *time.Time // nil = no deadline
 }
 
 // VotingSummary names a voting that has at least one submission.
@@ -120,15 +145,16 @@ type NewSong struct {
 
 // Store persists and reads voting submissions, oldest first.
 type Store interface {
-	// CreateSubmission stores one submission (its payload for audit, plus
-	// the normalized song_votes rows) and returns the row id and creation
+	// CreateSubmission stores one submission (its song_votes rows, never a
+	// copy of the whole ranking) and returns the row id and creation
 	// timestamp assigned by the database. code, when non-empty and matching
 	// a managed voting with the same voting key, is recorded on the row.
 	// acct, when non-nil, links the submission to a user account: the PIN
 	// is verified (user created on first use) inside the transaction and
 	// ErrInvalidPin is returned on mismatch.
-	CreateSubmission(ctx context.Context, votingKey, code string, acct *Account, payload voting.SubmissionPayload) (int64, time.Time, error)
-	// ListSubmissions returns all submissions for a voting key, oldest first.
+	CreateSubmission(ctx context.Context, votingKey, code string, acct *Account, sub voting.Submission) (int64, time.Time, error)
+	// ListSubmissions returns all submissions for a voting key, oldest
+	// first, each with its votes read from song_votes.
 	ListSubmissions(ctx context.Context, votingKey string) ([]Submission, error)
 	// VoterSubmissions returns the newest submissions of one voter for a
 	// voting key (at most limit), plus the total matching count.
@@ -148,6 +174,10 @@ type Store interface {
 	GetVoting(ctx context.Context, code string) (Voting, error)
 	// ListAllVotings returns every managed voting, oldest first.
 	ListAllVotings(ctx context.Context) ([]Voting, error)
+	// OpenVotings returns the votings still accepting votes (no deadline, or
+	// a deadline in the future), newest first. It is the public list the SPA
+	// home page shows, so it carries no PIN and no vote data.
+	OpenVotings(ctx context.Context) ([]OpenVoting, error)
 	// ListSongs returns a voting's song catalog (artist/title may be
 	// empty until known; country/year from the structured line).
 	ListSongs(ctx context.Context, code string) ([]VotingSong, error)

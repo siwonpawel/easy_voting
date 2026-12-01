@@ -109,32 +109,23 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to list submissions", http.StatusInternalServerError)
 		return
 	}
-	// Catalog records per voting key, so ranked lines render the
-	// normalized labels (country/year from the structured lines).
-	catalogs := map[string]catalogIndex{}
-	loadCatalog := func(votingKey string) catalogIndex {
-		if c, ok := catalogs[votingKey]; ok {
-			return c
-		}
-		c := s.songCatalog(r, votingKey)
-		catalogs[votingKey] = c
-		return c
-	}
 	data := meData{Username: auth.Username, DisplayName: auth.DisplayName, Submissions: []meSubmission{}}
 	for _, sub := range subs {
-		catalog := loadCatalog(sub.VotingKey)
 		entry := meSubmission{
-			VotingTitle:   sub.VotingTitle,
-			VotingKey:     sub.VotingKey,
-			CreatedAt:     sub.CreatedAt.Format(time.RFC3339),
-			Voter:         sub.Payload.Voter,
-			Ranked:        []meRankedRow{},
-			UnrankedCount: len(sub.Payload.Unranked),
+			VotingTitle: sub.VotingTitle,
+			VotingKey:   sub.VotingKey,
+			CreatedAt:   sub.CreatedAt.Format(time.RFC3339),
+			Voter:       sub.Voter,
+			Ranked:      make([]meRankedRow, 0, len(sub.Votes)),
 		}
-		for _, rs := range sub.Payload.Ranked {
+		for _, v := range sub.Votes {
+			if v.Position == nil {
+				entry.UnrankedCount++
+				continue
+			}
 			entry.Ranked = append(entry.Ranked, meRankedRow{
-				Points: rs.Points,
-				Label:  labelFor(catalog, rs.ID, rs.Artist, rs.Title),
+				Points: v.Points,
+				Label:  voteLabel(v),
 			})
 		}
 		data.Submissions = append(data.Submissions, entry)
@@ -144,16 +135,6 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 	if err := meTemplate.Execute(w, data); err != nil {
 		return
 	}
-}
-
-// labelFor renders the canonical label of a song seen in a payload: from
-// the normalized catalog record when there is one, filling empty
-// artist/title from the payload; else from the payload alone.
-func labelFor(catalog catalogIndex, videoID, payloadArtist, payloadTitle string) string {
-	if song, ok := catalog[videoID]; ok {
-		return songLabel(song, payloadArtist, payloadTitle)
-	}
-	return payloadLabel(videoID, payloadArtist, payloadTitle)
 }
 
 func writeMeUnauthorized(w http.ResponseWriter) {

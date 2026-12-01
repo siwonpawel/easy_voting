@@ -81,7 +81,6 @@ type Submission struct {
 	VotingKey  string
 	UserID     *string
 	Voter      string
-	Payload    []byte
 	CreatedAt  pgtype.Timestamptz
 }
 

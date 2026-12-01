@@ -630,14 +630,17 @@ func (s *Server) buildPanel(r *http.Request, v store.Voting) (panelData, error) 
 	for _, sub := range subs {
 		entry := panelSubmission{
 			CreatedAt: sub.CreatedAt.Format(time.RFC3339),
-			Voter:     sub.Payload.Voter,
+			Voter:     sub.Voter,
 			User:      sub.UserID,
-			Ranked:    []panelRankedRow{},
+			Ranked:    make([]panelRankedRow, 0, len(sub.Votes)),
 		}
-		for _, rs := range sub.Payload.Ranked {
+		for _, v := range sub.Votes {
+			if v.Position == nil {
+				continue
+			}
 			entry.Ranked = append(entry.Ranked, panelRankedRow{
-				Points: rs.Points,
-				Label:  payloadLabel(rs.ID, rs.Artist, rs.Title),
+				Points: v.Points,
+				Label:  voteLabel(v),
 			})
 		}
 		data.Submissions = append(data.Submissions, entry)

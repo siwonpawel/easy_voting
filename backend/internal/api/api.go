@@ -90,6 +90,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/votings/{votingKey}/submissions", s.handleListSubmissions)
 	mux.HandleFunc("GET /api/votings/{votingKey}/totals", s.handleTotals)
 	mux.HandleFunc("GET /api/votings/{votingKey}/voters/{voterName}", s.handleVoterHistory)
+	// The home page's public list of votings still accepting votes. The
+	// literal path is more specific than the {votingKey} patterns above.
+	mux.HandleFunc("GET /api/votings/open", s.handleOpenVotings)
 	mux.HandleFunc("GET /healthz", s.handleHealth)
 	// Eurovision reference data: JSON search for the create-wizard picker
 	// and the server-rendered browse pages.
@@ -149,12 +152,15 @@ type createSubmissionResponse struct {
 	Received int   `json:"received"`
 }
 
+// submissionResponse is one stored submission as the API serves it: the
+// voter, the date and the votes read from song_votes, with the song names the
+// voting's catalog knows.
 type submissionResponse struct {
 	ID        int64               `json:"id"`
 	Voter     string              `json:"voter"`
 	CreatedAt string              `json:"createdAt"`
-	Ranked    []voting.RankedSong `json:"ranked"`
-	Unranked  []voting.Song       `json:"unranked"`
+	Ranked    []rankedSongEntry   `json:"ranked"`
+	Unranked  []unrankedSongEntry `json:"unranked"`
 }
 
 type listSubmissionsResponse struct {
@@ -171,7 +177,7 @@ type totalEntry struct {
 	Points  int    `json:"points"`
 }
 
-type historyRankedSong struct {
+type rankedSongEntry struct {
 	ID      string `json:"id"`
 	Artist  string `json:"artist"`
 	Title   string `json:"title"`
@@ -180,7 +186,7 @@ type historyRankedSong struct {
 	Points  int    `json:"points"`
 }
 
-type historyUnrankedSong struct {
+type unrankedSongEntry struct {
 	ID      string `json:"id"`
 	Artist  string `json:"artist"`
 	Title   string `json:"title"`
@@ -189,10 +195,10 @@ type historyUnrankedSong struct {
 }
 
 type historyEntry struct {
-	ID        int64                 `json:"id"`
-	CreatedAt string                `json:"createdAt"`
-	Ranked    []historyRankedSong   `json:"ranked"`
-	Unranked  []historyUnrankedSong `json:"unranked"`
+	ID        int64               `json:"id"`
+	CreatedAt string              `json:"createdAt"`
+	Ranked    []rankedSongEntry   `json:"ranked"`
+	Unranked  []unrankedSongEntry `json:"unranked"`
 }
 
 type voterHistoryResponse struct {
@@ -205,43 +211,57 @@ type totalsResponse struct {
 	Totals []totalEntry `json:"totals"`
 }
 
-// catalogIndex maps video ids to their catalog records.
-type catalogIndex map[string]store.VotingSong
-
-// songCatalog loads the catalog records of the managed voting with the
-// given key (empty when there is none).
-func (s *Server) songCatalog(r *http.Request, votingKey string) catalogIndex {
-	songs, err := s.store.SongCatalogByKey(r.Context(), votingKey)
-	if err != nil {
-		return catalogIndex{}
-	}
-	idx := make(catalogIndex, len(songs))
-	for _, song := range songs {
-		idx[song.VideoID] = song
-	}
-	return idx
+// openVotingEntry is one still-open voting in the public home-page list.
+type openVotingEntry struct {
+	Code     string  `json:"code"`
+	Title    string  `json:"title"`
+	Deadline *string `json:"deadline"` // RFC3339, null when the voting has none
 }
 
-// songLabel renders the canonical label of a song: from the normalized
-// catalog record, filling empty artist/title from the payload data.
-func songLabel(song store.VotingSong, payloadArtist, payloadTitle string) string {
-	artist, title := song.Artist, song.Title
-	if artist == "" {
-		artist = payloadArtist
-	}
-	if title == "" {
-		title = payloadTitle
-	}
+type openVotingsResponse struct {
+	Votings []openVotingEntry `json:"votings"`
+}
+
+// voteLabel renders a vote's song label from the names the catalog stores
+// (country/year/artist/title), falling back to the video id when the voting
+// knows no record for it.
+func voteLabel(v store.SongVote) string {
 	year := 0
-	if song.Year != nil {
-		year = *song.Year
+	if v.Year != nil {
+		year = *v.Year
 	}
-	return voting.FormatSongLabel(song.Country, year, artist, title, song.VideoID)
+	return voting.FormatSongLabel(v.Country, year, v.Artist, v.Title, v.VideoID)
 }
 
-// payloadLabel renders the label when no catalog record exists.
-func payloadLabel(videoID, artist, title string) string {
-	return voting.FormatSongLabel("", 0, artist, title, videoID)
+// splitVotes separates a submission's normalized votes into ranked entries
+// (ordered by position) and the unranked ones, and converts them for JSON.
+func splitVotes(votes []store.SongVote) ([]rankedSongEntry, []unrankedSongEntry) {
+	// Positions decide the ranking, so order them here instead of trusting
+	// the query's ordering; unranked votes keep the query's order.
+	ordered := make([]store.SongVote, len(votes))
+	copy(ordered, votes)
+	sort.SliceStable(ordered, func(i, j int) bool {
+		if ordered[i].Position == nil || ordered[j].Position == nil {
+			return ordered[j].Position == nil && ordered[i].Position != nil
+		}
+		return *ordered[i].Position < *ordered[j].Position
+	})
+	ranked := make([]rankedSongEntry, 0, len(ordered))
+	unranked := make([]unrankedSongEntry, 0, len(ordered))
+	for _, v := range ordered {
+		if v.Position == nil {
+			unranked = append(unranked, unrankedSongEntry{
+				ID: v.VideoID, Artist: v.Artist, Title: v.Title,
+				Country: v.Country, Year: v.Year,
+			})
+			continue
+		}
+		ranked = append(ranked, rankedSongEntry{
+			ID: v.VideoID, Artist: v.Artist, Title: v.Title,
+			Country: v.Country, Year: v.Year, Points: v.Points,
+		})
+	}
+	return ranked, unranked
 }
 
 // --- handlers ---------------------------------------------------------------
@@ -265,7 +285,7 @@ func (s *Server) handleCreateSubmission(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	payload, msg := buildPayload(ids, req)
+	sub, msg := buildSubmission(ids, req)
 	if msg != "" {
 		writeError(w, http.StatusBadRequest, msg)
 		return
@@ -293,7 +313,7 @@ func (s *Server) handleCreateSubmission(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 
-	id, _, err := s.store.CreateSubmission(r.Context(), key, req.Code, acct, payload)
+	id, _, err := s.store.CreateSubmission(r.Context(), key, req.Code, acct, sub)
 	if errors.Is(err, store.ErrInvalidPin) {
 		writeError(w, http.StatusUnauthorized, "invalid pin")
 		return
@@ -302,7 +322,7 @@ func (s *Server) handleCreateSubmission(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusInternalServerError, "failed to store submission")
 		return
 	}
-	writeJSON(w, http.StatusCreated, createSubmissionResponse{ID: id, Received: len(payload.Ranked)})
+	writeJSON(w, http.StatusCreated, createSubmissionResponse{ID: id, Received: len(sub.Ranked)})
 }
 
 // handleVoterHistory returns one voter's submissions for a voting key,
@@ -319,45 +339,42 @@ func (s *Server) handleVoterHistory(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to list submissions")
 		return
 	}
-	catalog := s.songCatalog(r, key)
 	out := voterHistoryResponse{
 		Voter:       voter,
 		Count:       total,
 		Submissions: make([]historyEntry, 0, len(subs)),
 	}
 	for _, sub := range subs {
-		entry := historyEntry{
+		ranked, unranked := splitVotes(sub.Votes)
+		out.Submissions = append(out.Submissions, historyEntry{
 			ID:        sub.ID,
 			CreatedAt: sub.CreatedAt.Format(time.RFC3339),
-			Ranked:    make([]historyRankedSong, 0, len(sub.Payload.Ranked)),
-			Unranked:  make([]historyUnrankedSong, 0, len(sub.Payload.Unranked)),
-		}
-		for _, rs := range sub.Payload.Ranked {
-			country, year := catalogRow(catalog, rs.ID)
-			entry.Ranked = append(entry.Ranked, historyRankedSong{
-				ID: rs.ID, Artist: rs.Artist, Title: rs.Title,
-				Country: country, Year: year, Points: rs.Points,
-			})
-		}
-		for _, us := range sub.Payload.Unranked {
-			country, year := catalogRow(catalog, us.ID)
-			entry.Unranked = append(entry.Unranked, historyUnrankedSong{
-				ID: us.ID, Artist: us.Artist, Title: us.Title,
-				Country: country, Year: year,
-			})
-		}
-		out.Submissions = append(out.Submissions, entry)
+			Ranked:    ranked,
+			Unranked:  unranked,
+		})
 	}
 	writeJSON(w, http.StatusOK, out)
 }
 
-// catalogRow returns the country/year of a catalog record (empty string /
-// nil when unknown).
-func catalogRow(catalog catalogIndex, videoID string) (string, *int) {
-	if song, ok := catalog[videoID]; ok {
-		return song.Country, song.Year
+// handleOpenVotings serves the public list of votings that still accept
+// votes: no deadline, or one in the future, newest first. No auth, no PIN, no
+// vote data — just enough for the SPA home page to link to them.
+func (s *Server) handleOpenVotings(w http.ResponseWriter, r *http.Request) {
+	votings, err := s.store.OpenVotings(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to list open votings")
+		return
 	}
-	return "", nil
+	out := openVotingsResponse{Votings: make([]openVotingEntry, 0, len(votings))}
+	for _, v := range votings {
+		entry := openVotingEntry{Code: v.Code, Title: v.Title}
+		if v.Deadline != nil {
+			formatted := v.Deadline.Format(time.RFC3339)
+			entry.Deadline = &formatted
+		}
+		out.Votings = append(out.Votings, entry)
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) handleListSubmissions(w http.ResponseWriter, r *http.Request) {
@@ -373,12 +390,13 @@ func (s *Server) handleListSubmissions(w http.ResponseWriter, r *http.Request) {
 	}
 	out := listSubmissionsResponse{VotingKey: key, Submissions: make([]submissionResponse, 0, len(subs))}
 	for _, sub := range subs {
+		ranked, unranked := splitVotes(sub.Votes)
 		out.Submissions = append(out.Submissions, submissionResponse{
 			ID:        sub.ID,
-			Voter:     sub.Payload.Voter,
+			Voter:     sub.Voter,
 			CreatedAt: sub.CreatedAt.Format(time.RFC3339),
-			Ranked:    sub.Payload.Ranked,
-			Unranked:  sub.Payload.Unranked,
+			Ranked:    ranked,
+			Unranked:  unranked,
 		})
 	}
 	writeJSON(w, http.StatusOK, out)
@@ -395,21 +413,12 @@ func (s *Server) handleTotals(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to list submissions")
 		return
 	}
-	totals := aggregateTotals(subs)
-	// Additive: country/year from the managed voting's catalog, when the
-	// voting has one.
-	catalog := s.songCatalog(r, key)
-	for i := range totals {
-		if song, ok := catalog[totals[i].ID]; ok {
-			totals[i].Country = song.Country
-			totals[i].Year = song.Year
-		}
-	}
-	writeJSON(w, http.StatusOK, totalsResponse{Totals: totals})
+	writeJSON(w, http.StatusOK, totalsResponse{Totals: aggregateTotals(subs)})
 }
 
-// aggregateTotals sums points across all submissions (oldest first) and takes
-// artist/title from the latest submission containing the song.
+// aggregateTotals sums the points of the normalized votes across all
+// submissions (oldest first); every song a submission mentions appears, with
+// the catalog's names.
 func aggregateTotals(subs []store.Submission) []totalEntry {
 	entries := make(map[string]*totalEntry)
 	var order []string
@@ -423,16 +432,15 @@ func aggregateTotals(subs []store.Submission) []totalEntry {
 		return e
 	}
 	for _, sub := range subs { // oldest first, so later writes win
-		for _, rs := range sub.Payload.Ranked {
-			e := get(rs.ID)
-			e.Points += rs.Points
-			e.Artist = rs.Artist
-			e.Title = rs.Title
-		}
-		for _, us := range sub.Payload.Unranked {
-			e := get(us.ID)
-			e.Artist = us.Artist
-			e.Title = us.Title
+		for _, v := range sub.Votes {
+			e := get(v.VideoID)
+			e.Artist = v.Artist
+			e.Title = v.Title
+			e.Country = v.Country
+			e.Year = v.Year
+			if v.Position != nil {
+				e.Points += v.Points
+			}
 		}
 	}
 	totals := make([]totalEntry, 0, len(order))
@@ -448,14 +456,16 @@ func aggregateTotals(subs []store.Submission) []totalEntry {
 	return totals
 }
 
-// buildPayload validates the request and computes the stored payload.
-// It returns an empty message on success, or an English error message.
-func buildPayload(ids []string, req submissionRequest) (voting.SubmissionPayload, string) {
+// buildSubmission validates the request and computes the votes to store.
+// Points follow from the position in the ranking, exactly like the frontend's
+// points.js. It returns an empty message on success, or an English error
+// message.
+func buildSubmission(ids []string, req submissionRequest) (voting.Submission, string) {
 	if utf8.RuneCountInString(req.Voter) > maxVoterLength {
-		return voting.SubmissionPayload{}, "voter must be at most 200 characters"
+		return voting.Submission{}, "voter must be at most 200 characters"
 	}
 	if len(req.Ranked) == 0 {
-		return voting.SubmissionPayload{}, "ranked must not be empty"
+		return voting.Submission{}, "ranked must not be empty"
 	}
 	idSet := make(map[string]bool, len(ids))
 	for _, id := range ids {
@@ -484,29 +494,28 @@ func buildPayload(ids []string, req submissionRequest) (voting.SubmissionPayload
 		return "", true
 	}
 	if msg, ok := check(req.Ranked, "ranked"); !ok {
-		return voting.SubmissionPayload{}, msg
+		return voting.Submission{}, msg
 	}
 	if msg, ok := check(req.Unranked, "unranked"); !ok {
-		return voting.SubmissionPayload{}, msg
+		return voting.Submission{}, msg
 	}
 
 	total := len(req.Ranked) + len(req.Unranked)
-	payload := voting.SubmissionPayload{
+	sub := voting.Submission{
 		Voter:    req.Voter,
-		Total:    total,
 		Ranked:   make([]voting.RankedSong, 0, len(req.Ranked)),
 		Unranked: make([]voting.Song, 0, len(req.Unranked)),
 	}
 	for i, song := range req.Ranked {
-		payload.Ranked = append(payload.Ranked, voting.RankedSong{
+		sub.Ranked = append(sub.Ranked, voting.RankedSong{
 			Song:   voting.Song{ID: song.ID, Artist: song.Artist, Title: song.Title},
 			Points: voting.PointsForPosition(i+1, total),
 		})
 	}
 	for _, song := range req.Unranked {
-		payload.Unranked = append(payload.Unranked, voting.Song{ID: song.ID, Artist: song.Artist, Title: song.Title})
+		sub.Unranked = append(sub.Unranked, voting.Song{ID: song.ID, Artist: song.Artist, Title: song.Title})
 	}
-	return payload, ""
+	return sub, ""
 }
 
 // --- helpers ---------------------------------------------------------------

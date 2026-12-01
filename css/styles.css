@@ -339,6 +339,59 @@ h2 {
   color: transparent;
 }
 
+/* The home page's public list of votings that still accept votes. */
+.open-votings {
+  margin-bottom: 24px;
+  padding: 20px 22px 22px;
+}
+
+.open-votings h2 {
+  margin: 0;
+}
+
+.open-votings-list {
+  margin: 14px 0 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 8px;
+}
+
+.open-votings-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px 16px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: rgba(10, 10, 24, 0.55);
+}
+
+.open-votings-link {
+  color: var(--text);
+  font-weight: 600;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+
+.open-votings-link:hover,
+.open-votings-link:focus-visible {
+  text-decoration: underline;
+}
+
+.open-votings-deadline {
+  color: var(--muted);
+  font-size: 0.82rem;
+}
+
+.open-votings-empty {
+  margin: 14px 0 0;
+  color: var(--muted);
+  font-style: italic;
+}
+
 .empty-state h2 {
   margin: 14px 0 6px;
   font-size: 1.55rem;
@@ -814,6 +867,43 @@ h2 {
   font-size: 0.86rem;
   line-height: 1.55;
   resize: vertical;
+}
+
+/* The review of what will be sent: the slim per-song list, never a wall of
+   text (the plain-text form lives in the .send-raw fold below it). */
+.send-review {
+  margin: 12px 20px 0;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: #0f0f20;
+  font-size: 0.86rem;
+  line-height: 1.5;
+}
+
+.send-review-title {
+  margin: 0 0 6px;
+  font-weight: 700;
+}
+
+.send-review-points {
+  color: #ffd76e;
+  font-weight: 600;
+}
+
+.send-review-unranked {
+  margin-top: 6px;
+  color: var(--muted-2);
+}
+
+.send-raw {
+  margin: 12px 20px 0;
+  font-size: 0.82rem;
+  color: var(--muted-2);
+}
+
+.send-raw summary {
+  cursor: pointer;
 }
 
 .send-field {

@@ -15,7 +15,8 @@ import {
   serializeDraft,
 } from './logic/draft.js';
 import { oembedUrl, parseOembed, resolveMetadata } from './logic/metadata.js';
-import { formatResults } from './logic/results.js';
+import { formatResults, songLabel } from './logic/results.js';
+import { fetchOpenVotings, openVotingsMarkup, openVotingsUrl } from './logic/votings.js';
 
 const $ = (selector, root = document) => root.querySelector(selector);
 
@@ -25,6 +26,9 @@ const els = {
   votingStatsLink: $('#voting-stats-link'),
   escResultsLink: $('#esc-results-link'),
   escStatsLink: $('#esc-stats-link'),
+  openVotings: $('#open-votings'),
+  openVotingsList: $('#open-votings-list'),
+  openVotingsEmpty: $('#open-votings-empty'),
   emptyState: $('#empty-state'),
   voting: $('#voting'),
   rankingList: $('#ranking-list'),
@@ -534,13 +538,31 @@ function setupCreateVotingLink() {
     // cannot smuggle in a javascript: or other dangerous scheme.
     showCreateVotingLink(`${ui.apiBase}/create`);
     showEscResultsLinks(`${ui.apiBase}/esc`);
+    showOpenVotings(ui.apiBase);
     return;
   }
   probeSameOriginBackend().then((healthy) => {
     if (!healthy) return;
     showCreateVotingLink(`${window.location.origin}/create`);
     showEscResultsLinks(`${window.location.origin}/esc`);
+    showOpenVotings(null);
   });
+}
+
+/**
+ * Fill the home page's "Otwarte głosowania" section from the backend's public
+ * list. The section stays hidden while the request is in flight and when the
+ * backend is unreachable or rejects the call (a standalone copy of the SPA
+ * shows no dead section, and a public page never shows an error screen); an
+ * empty list renders the short note instead.
+ */
+async function showOpenVotings(apiBase) {
+  if (!els.openVotings) return;
+  const { ok, items } = await fetchOpenVotings(fetch, openVotingsUrl(apiBase));
+  if (!ok) return;
+  els.openVotingsList.innerHTML = openVotingsMarkup(items, apiBase);
+  els.openVotingsEmpty.hidden = items.length > 0;
+  els.openVotings.hidden = false;
 }
 
 /** One non-blocking /healthz probe of the same origin, ~1500 ms timeout. */
@@ -610,6 +632,33 @@ function buildResultsText() {
     return { id, artist: meta.artist, title: meta.title };
   });
   return formatResults(ranked, unranked);
+}
+
+/**
+ * Render the review of what "Wyślij wyniki" will submit as the same slim
+ * per-song list the history shows: the points each ranked song earns and a
+ * label. Nothing is echoed as a wall of text; the plain-text form stays one
+ * fold away (see buildResultsText).
+ */
+function renderSendReview() {
+  const total = state.allIds.length;
+  const ranked = state.ranked
+    .map((id, index) => {
+      const meta = resolveMetadata(id, state.metadata[id], state.fetched[id]);
+      const label = esc(songLabel({ id, artist: meta.artist, title: meta.title }));
+      return `<li><span class="send-review-points">${
+        pointsForPosition(index + 1, total)
+      } pkt</span> — ${label}</li>`;
+    })
+    .join('');
+  const unranked = state.sandbox.length;
+  const rest =
+    unranked > 0
+      ? `<li class="send-review-unranked">Poza rankingiem: ${unranked} — 0 pkt</li>`
+      : '';
+  sendEls.review.innerHTML = ranked + rest;
+  // The fold's text form is filled here, so it never goes stale.
+  sendEls.text.value = buildResultsText();
 }
 
 function openModal(dialog) {
@@ -690,8 +739,15 @@ function setupSendFeature() {
       <button class="icon-btn" id="close-send-x" type="button" aria-label="Zamknij wysyłanie wyników">×</button>
     </div>
     <p id="send-note" class="muted"></p>
-    <label class="sr-only" for="send-text">Podgląd wyników do wysłania</label>
-    <textarea id="send-text" readonly rows="10" spellcheck="false"></textarea>
+    <div class="send-review">
+      <p class="send-review-title">Do wysłania</p>
+      <ul id="send-review" class="send-history-list"></ul>
+    </div>
+    <details class="send-raw">
+      <summary>Pokaż jako tekst</summary>
+      <label class="sr-only" for="send-text">Podgląd wyników do wysłania</label>
+      <textarea id="send-text" readonly rows="10" spellcheck="false"></textarea>
+    </details>
     <label class="send-field" for="voter-name">
       <span>Imię/pseudonim</span>
       <input id="voter-name" type="text" placeholder="Twoje imię" autocomplete="off" spellcheck="false" minlength="4" />
@@ -725,6 +781,7 @@ function setupSendFeature() {
   sendEls = {
     button,
     dialog,
+    review: $('#send-review'),
     text: $('#send-text'),
     note: $('#send-note'),
     name: $('#voter-name'),
@@ -791,7 +848,7 @@ function saveUsername(username) {
 function openSendDialog() {
   if (!ui.apiBase || state.allIds.length === 0) return;
 
-  sendEls.text.value = buildResultsText();
+  renderSendReview();
   sendEls.note.textContent = `Ocenione: ${state.ranked.length} z ${
     state.allIds.length
   } · Nieocenione: ${state.sandbox.length}`;
@@ -965,9 +1022,11 @@ async function loadHistory() {
 
 /**
  * Render the history payload: a compact list of the latest submissions with
- * their dates and ranked songs. Unexpected shapes degrade gracefully.
+ * their dates and ranked songs, labelled from the voting's catalog (the API
+ * no longer echoes the submitter's own artist/title). Unexpected shapes
+ * degrade gracefully.
  *
- * @param {{ count?: number, submissions?: Array<{ createdAt?: string, ranked?: Array<{ artist?: string, title?: string, points?: number }> }> } | null} data
+ * @param {{ count?: number, submissions?: Array<{ createdAt?: string, ranked?: Array<{ id?: string, country?: string, year?: number | null, artist?: string, title?: string, points?: number }> }> } | null} data
  */
 function renderHistory(data) {
   const submissions = Array.isArray(data?.submissions) ? data.submissions : [];
@@ -990,7 +1049,7 @@ function renderHistory(data) {
       const lines = (Array.isArray(submission?.ranked) ? submission.ranked : [])
         .map((song, index) => {
           const points = typeof song?.points === 'number' ? song.points : 0;
-          return `${index + 1}. ${points} pkt — ${esc(song?.artist ?? '')} – ${esc(song?.title ?? '')}`;
+          return `${index + 1}. ${points} pkt — ${esc(songLabel(song ?? {}))}`;
         })
         .map((line) => `<li>${line}</li>`)
         .join('');

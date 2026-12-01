@@ -42,7 +42,10 @@ the exposed port).
 
 1. **Create** — the organizer opens the **`/create` wizard** on the backend and
    defines a voting (a set of YouTube songs).
-2. **Share** — the backend hands out a short link **`/v/{code}`**, which
+2. **Share** — the backend hands out a short link **`/v/{code}`**. The app's
+   home page also lists every voting that still accepts votes (its public
+   `GET {api}/api/votings/open`), so a voter who opens the backend root sees
+   the open votings instead of having to paste a link. The short link, which
    redirects to the app with the `v` (song IDs), `api` (backend base URL) and
    `c` (voting code) query parameters. A full link looks like:
 

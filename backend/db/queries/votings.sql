@@ -23,5 +23,13 @@ SELECT code, title, video_ids, voting_key, deadline, pin_hash, created_at
 FROM votings
 ORDER BY created_at, code;
 
+-- name: ListOpenVotings :many
+-- The public home-page list: votings still accepting votes (no deadline, or a
+-- deadline in the future), newest first. Codes break same-instant ties.
+SELECT code, title, deadline, created_at
+FROM votings
+WHERE deadline IS NULL OR deadline > now()
+ORDER BY created_at DESC, code DESC;
+
 -- name: DeleteVoting :exec
 DELETE FROM votings WHERE code = $1;

@@ -157,6 +157,10 @@ through the canonical label built from the normalized record:
   for that voting, newest first (max 50):
   `200 {"voter":"…","count":N,"submissions":[…]}` where `count` is the total
   matching (not truncated) count. Public, no auth.
+- `GET /api/votings/open` — the public home-page list of votings still
+  accepting votes (no `deadline`, or one in the future), newest first:
+  `200 {"votings":[{"code":"…","title":"…","deadline":"2026-12-31T21:00:00Z"}]}`
+  (`deadline` is `null` when the voting has none). No auth, no PIN, no votes.
 - `GET /api/votings/{votingKey}/submissions` — all submissions, oldest first.
 - `GET /api/votings/{votingKey}/totals` — aggregated points per song, points
   desc then id asc; artist/title from the latest submission containing it.
@@ -430,9 +434,9 @@ in reverse dependency order.
 | Table          | Purpose |
 |----------------|---------|
 | `songs`        | **Canonical song record, shared across votings**: one row per known `(country, year)` (partial unique index). Artist/title reflect the last non-empty organizer decision — creating another voting with the same country+year links to this row and updates it. Never deleted with a voting. |
-| `submissions`  | One row per submitted ranking: `voting_key`, `voter`, the full `payload` JSONB (kept for audit), `voting_code` (NULL for legacy/codeless submissions, `ON DELETE SET NULL`), `user_id` (NULL = anonymous, `ON DELETE SET NULL`). |
+| `submissions`  | One row per submitted ranking: `voting_key`, `voter`, `voting_code` (NULL for legacy/codeless submissions, `ON DELETE SET NULL`), `user_id` (NULL = anonymous, `ON DELETE SET NULL`). The ranking itself lives only in `song_votes` — there is no JSON copy of it (migration 000004 dropped the old `payload` column after backfilling `song_votes`). |
 | `votings`      | Managed votings created through the wizard: short `code`, `title`, ordered `video_ids`, canonical `voting_key` (unique), the stats-panel `pin_hash` (bcrypt; `''` = panel disabled for that voting), optional `deadline`. |
-| `voting_songs` | A voting's song catalog: one row per `(voting_code, video_id)` with creation `position` (1..N). `song_id` links to the canonical `songs` record when the song has a country+year identity (its own artist/title stay empty — display goes through `songs`); otherwise artist/title are the fallback, filled opportunistically from the first payload that carries them. `ON DELETE CASCADE` from the voting, `ON DELETE SET NULL` from the song. |
+| `voting_songs` | A voting's song catalog: one row per `(voting_code, video_id)` with creation `position` (1..N). `song_id` links to the canonical `songs` record when the song has a country+year identity (its own artist/title stay empty — display goes through `songs`); otherwise artist/title are the fallback, filled opportunistically from the first submission that carries them. `ON DELETE CASCADE` from the voting, `ON DELETE SET NULL` from the song. |
 | `song_votes`   | Normalized votes: one row per `(submission_id, video_id)` — `position` (NULL = unranked) and `points` (`ON DELETE CASCADE`). |
 | `users`        | Personal accounts: `username` (3–64 chars, `[A-Za-z0-9._-]`, case-sensitive, PK), `pin_hash` (bcrypt, cost 10 — the 4–8 digit PIN is never stored in plaintext), `display_name`, `created_at`. Created automatically on a voter's first submission with `"username"`+`"pin"`. |
 
@@ -443,9 +447,12 @@ step win, empty ones leave the stored record untouched) and linked via
 paste are rejected). Deleting a voting removes only its `voting_songs`
 rows — the canonical records survive for other votings.
 
-The write path (`POST .../submissions`) inserts the submission payload and
-its `song_votes` rows in one transaction, attaching `voting_code` when the
-optional body `code` names a voting with the same key. Voting creation writes
+The write path (`POST .../submissions`) inserts the submission row and its
+`song_votes` rows in one transaction, attaching `voting_code` when the
+optional body `code` names a voting with the same key. The submitted ranking
+is never stored as one blob: each song becomes one `song_votes` row (ranked
+ones with their position and points, unranked ones with `position NULL` and 0
+points). Voting creation writes
 the `votings` row plus its `voting_songs` catalog. All of this runs through
 sqlc-generated queries (`internal/db`); the store adapter lives in
 `internal/store/postgres.go` and uses `pgx` transactions (`.WithTx`) for the
@@ -491,4 +498,11 @@ key, so legacy codeless submissions count too), LEFT JOINed onto
 times ranked/unranked, averages (over all votes and over ranking voters only),
 max/min points, average/best/worst position, first places and the counts of
 each points value (12, 10, 8, …, 0), ordered by total points desc, then video
-id asc. The `GET .../totals` endpoint stays payload-based (unchanged shape).
+id asc.
+
+Every read path is normalized the same way: `GET .../submissions`,
+`GET .../voters/{voter}`, `GET .../totals`, the stats panel's "Głosy" list and
+`/me` read `song_votes` joined with `votings` → `voting_songs` → `songs`, so a
+vote's label is the catalog's country/year and artist/title (falling back to
+`voting_songs`' own names, then to the video id). Nothing decodes a JSONB
+ranking anymore, and a vote's points are never recomputed from a stored copy.

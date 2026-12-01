@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { oembedUrl, parseOembed, resolveMetadata } from '../js/logic/metadata.js';
-import { formatResults } from '../js/logic/results.js';
+import { formatResults, songLabel } from '../js/logic/results.js';
 
 const A = 'dQw4w9WgXcQ';
 const B = 'abcdEFGH123';
@@ -83,4 +83,59 @@ test('formatResults appends unranked songs with 0 pts', () => {
 test('formatResults handles an empty ranking', () => {
   const text = formatResults([], [{ id: A, artist: 'Artist A', title: 'Song A' }]);
   assert.equal(text, ['Moje wyniki głosowania', '', 'Nierankingowane', `- 0 pkt — Artist A – Song A (https://youtu.be/${A})`].join('\n'));
+});
+
+// songLabel labels the votes the API serves from song_votes: the submitter's
+// own artist/title are no longer stored, so the label comes from the voting's
+// catalog and falls back to the video id when no catalog row knows the song.
+
+test('songLabel prefers country, year, artist and title when all are known', () => {
+  assert.equal(
+    songLabel({ id: A, country: 'Polska', year: 2025, artist: 'Justyna', title: 'GAJA' }),
+    'Polska 2025 — Justyna – GAJA',
+  );
+});
+
+test('songLabel falls back to artist – title without a country/year', () => {
+  assert.equal(songLabel({ id: A, artist: 'Artist A', title: 'Song A' }), 'Artist A – Song A');
+  assert.equal(
+    songLabel({ id: A, country: 'Polska', artist: 'Artist A', title: 'Song A' }),
+    'Artist A – Song A',
+  );
+});
+
+test('songLabel falls back to the video id when nothing is known', () => {
+  assert.equal(songLabel({ id: A }), A);
+  assert.equal(songLabel({}), '');
+  assert.equal(songLabel(null), '');
+  // The metadata placeholder (artist and title both the id) is not a name.
+  assert.equal(songLabel({ id: A, artist: A, title: A }), A);
+});
+
+test('songLabel ignores a year without a country and vice versa', () => {
+  assert.equal(songLabel({ id: A, year: 2025, artist: 'A', title: 'T' }), 'A – T');
+  assert.equal(songLabel({ id: A, country: 'Polska', year: 0, artist: 'A', title: 'T' }), 'A – T');
+});
+
+// The "Wyślij wyniki" dialog used to echo the whole ranking as a read-only
+// textarea. Votes are stored per song now, so the review is a per-song list
+// and the plain-text form is only a fold away.
+
+test('the send dialog reviews the votes as a list, not as a wall of text', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const app = await readFile(new URL('../js/app.js', import.meta.url), 'utf8');
+  assert.match(app, /<ul id="send-review" class="send-history-list"><\/ul>/);
+  assert.match(app, /<details class="send-raw">/);
+  assert.match(app, /function renderSendReview\(\)/);
+  assert.match(app, /sendEls\.review\.innerHTML = ranked \+ rest/);
+  // Labels of the served votes come from songLabel, never from an echo.
+  assert.match(app, /import \{ formatResults, songLabel \} from '\.\/logic\/results\.js'/);
+  assert.match(app, /esc\(songLabel\(song \?\? \{\}\)\)/);
+});
+
+test('the send dialog still offers the plain-text form for copying', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const app = await readFile(new URL('../js/app.js', import.meta.url), 'utf8');
+  assert.match(app, /<textarea id="send-text" readonly rows="10" spellcheck="false"><\/textarea>/);
+  assert.match(app, /sendEls\.text\.value = buildResultsText\(\)/);
 });

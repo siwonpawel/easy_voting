@@ -196,8 +196,11 @@ func TestAccountCreateOnFirstVote(t *testing.T) {
 	if err != nil || len(subs) != 1 {
 		t.Fatalf("user submissions = %d (err %v), want 1", len(subs), err)
 	}
-	if subs[0].Payload.Voter != "Ola Nowak" {
-		t.Errorf("linked submission voter = %q", subs[0].Payload.Voter)
+	if subs[0].Voter != "Ola Nowak" {
+		t.Errorf("linked submission voter = %q", subs[0].Voter)
+	}
+	if len(subs[0].Votes) != 1 || subs[0].Votes[0].VideoID != "aaaaaaaaaaa" {
+		t.Errorf("linked submission votes = %+v", subs[0].Votes)
 	}
 }
 
