@@ -111,10 +111,11 @@ func (q *Queries) DeleteAnonymousVoterSubmissions(ctx context.Context, arg Delet
 	return result.RowsAffected(), nil
 }
 
-const deleteSubmission = `-- name: DeleteSubmission :execrows
+const deleteSubmission = `-- name: DeleteSubmission :one
 DELETE FROM submissions s
 USING votings v
 WHERE s.id = $1 AND v.code = $2 AND s.voting_key = v.voting_key
+RETURNING s.user_id
 `
 
 type DeleteSubmissionParams struct {
@@ -127,13 +128,14 @@ type DeleteSubmissionParams struct {
 // song_votes follow through ON DELETE CASCADE). It matches through the
 // voting's canonical key rather than submissions.voting_code, which stays
 // NULL for a submission sent without the code — a vote the panel shows is
-// thus always removable from it.
-func (q *Queries) DeleteSubmission(ctx context.Context, arg DeleteSubmissionParams) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteSubmission, arg.ID, arg.Code)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
+// thus always removable from it. RETURNING hands back the account the row
+// belonged to (NULL for an anonymous vote) as it disappears, so the caller
+// can drop that account in the same transaction without a second read.
+func (q *Queries) DeleteSubmission(ctx context.Context, arg DeleteSubmissionParams) (*string, error) {
+	row := q.db.QueryRow(ctx, deleteSubmission, arg.ID, arg.Code)
+	var user_id *string
+	err := row.Scan(&user_id)
+	return user_id, err
 }
 
 type InsertSongVotesParams struct {

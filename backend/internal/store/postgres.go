@@ -552,15 +552,47 @@ func (s *PostgresStore) DeleteVoting(ctx context.Context, code string) error {
 // is scoped to the voting's canonical key in SQL. Its song_votes rows are the
 // single stored copy of the votes, so the ON DELETE CASCADE of their foreign
 // key takes them with it; no other submission of the voting is touched.
+//
+// An account exists only to own its votes, so a vote removal that leaves the
+// vote's account without a single submission in any voting drops the account
+// too. Both statements run in one transaction: either the vote and its
+// now-voteless account go, or nothing changes. The account the deleted row
+// belonged to comes out of the DELETE itself (RETURNING user_id), so the row
+// cannot be re-linked between reading its owner and removing it, and
+// DeleteOrphanUser only matches that username and only while no submission
+// anywhere still points at it.
 func (s *PostgresStore) DeleteSubmission(ctx context.Context, votingCode string, submissionID int64) (bool, error) {
-	deleted, err := s.q.DeleteSubmission(ctx, db.DeleteSubmissionParams{
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return false, fmt.Errorf("begin: %w", err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // no-op after commit
+	q := s.q.WithTx(tx)
+
+	userID, err := q.DeleteSubmission(ctx, db.DeleteSubmissionParams{
 		ID:   submissionID,
 		Code: votingCode,
 	})
-	if err != nil {
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		// No submission of this voting carried that id: nothing was
+		// deleted, and no account can have become orphaned.
+		return false, nil
+	case err != nil:
 		return false, fmt.Errorf("delete submission: %w", err)
 	}
-	return deleted > 0, nil
+
+	// NULL user_id: an anonymous vote, so users stays as it is.
+	if userID != nil {
+		if _, err := q.DeleteOrphanUser(ctx, *userID); err != nil {
+			return false, fmt.Errorf("delete orphan user: %w", err)
+		}
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return false, fmt.Errorf("commit: %w", err)
+	}
+	return true, nil
 }
 
 // SetVotingDeadline implements Store: the query behind it is a single

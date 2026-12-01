@@ -13,3 +13,15 @@ WHERE username = $1;
 -- name: SetDisplayNameIfEmpty :exec
 UPDATE users SET display_name = $2
 WHERE username = $1 AND display_name = '';
+
+-- name: DeleteOrphanUser :execrows
+-- An account exists only to own its votes: once its last submission anywhere
+-- is gone, the row would be a login nobody can use, so the vote removal drops
+-- it. The NOT EXISTS guards the rule (only this username, only when no
+-- submission in any voting still points at it), and submissions.user_id is
+-- ON DELETE SET NULL, so nothing else can be surprised by the row going away.
+DELETE FROM users u
+WHERE u.username = $1
+	AND NOT EXISTS (
+		SELECT 1 FROM submissions s WHERE s.user_id = u.username
+	);

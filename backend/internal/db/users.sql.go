@@ -28,6 +28,27 @@ func (q *Queries) CreateUserOnConflictDoNothing(ctx context.Context, arg CreateU
 	return err
 }
 
+const deleteOrphanUser = `-- name: DeleteOrphanUser :execrows
+DELETE FROM users u
+WHERE u.username = $1
+	AND NOT EXISTS (
+		SELECT 1 FROM submissions s WHERE s.user_id = u.username
+	)
+`
+
+// An account exists only to own its votes: once its last submission anywhere
+// is gone, the row would be a login nobody can use, so the vote removal drops
+// it. The NOT EXISTS guards the rule (only this username, only when no
+// submission in any voting still points at it), and submissions.user_id is
+// ON DELETE SET NULL, so nothing else can be surprised by the row going away.
+func (q *Queries) DeleteOrphanUser(ctx context.Context, username string) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteOrphanUser, username)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const getUserAuth = `-- name: GetUserAuth :one
 SELECT username, pin_hash, display_name
 FROM users

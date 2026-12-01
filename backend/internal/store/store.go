@@ -205,7 +205,9 @@ type Store interface {
 	DeleteVoting(ctx context.Context, code string) error
 	// DeleteSubmission removes one submission of the voting with the given
 	// code, together with its song_votes (they cascade), and nothing else of
-	// that voting. It reports false when no submission with that id belongs
+	// that voting. When the removed vote was linked to an account that has no
+	// submission left in any voting, that account is deleted in the same
+	// transaction. It reports false when no submission with that id belongs
 	// to the voting, so the panel can answer 404 for a foreign id.
 	DeleteSubmission(ctx context.Context, votingCode string, submissionID int64) (bool, error)
 	// SetVotingDeadline changes one voting's deadline and nothing else (a

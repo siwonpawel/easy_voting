@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -844,6 +845,87 @@ func TestStatsPanelVoteDeleteFlow(t *testing.T) {
 	}
 	if _, body, _ := getWithCookie(t, ts, "/stats/"+v.Code+"?note=cokolwiek", cookie); strings.Contains(body, "cokolwiek") {
 		t.Errorf("an unknown note key reached the page")
+	}
+}
+
+// TestStatsPanelVoteDeleteDropsVotelessAccount covers the account side of the
+// removal: an account exists only to own its votes, so removing the vote that
+// was its last one anywhere deletes the account too and the panel's note names
+// it. An account that still has a submission in another voting survives, and
+// its removal keeps the plain note.
+func TestStatsPanelVoteDeleteDropsVotelessAccount(t *testing.T) {
+	ctx := context.Background()
+	ts, st := newTestServer(Config{})
+	defer ts.Close()
+	key := "aaaaaaaaaaa,bbbbbbbbbbb"
+	v := createVotingWithPIN(t, st, "Półfinał 1", key, "1234")
+	otherKey := "ccccccccccc"
+	createVotingWithPIN(t, st, "Inne", otherKey, "1234")
+
+	// Ola votes in both votings, Ewa only in this one.
+	submitWithAccount(t, ts, key, "ola.n", "1234", "Ola", "aaaaaaaaaaa")
+	submitWithAccount(t, ts, otherKey, "ola.n", "1234", "Ola", "ccccccccccc")
+	submitWithAccount(t, ts, key, "ewa.k", "1234", "Ewa", "bbbbbbbbbbb")
+	ids := submissionIDsByVoter(t, st, key)
+	if len(ids) != 2 || ids["Ola"] == 0 || ids["Ewa"] == 0 {
+		t.Fatalf("seeded submissions = %v", ids)
+	}
+	cookie := statsLogin(t, ts, v.Code, "1234")
+
+	// Ola still votes elsewhere: her account stays and the note is plain.
+	code, _, hdr := postWithCookie(t, ts, "/stats/"+v.Code+"/votes/delete/confirm", cookie, voteDeleteForm(ids["Ola"]))
+	if code != http.StatusSeeOther {
+		t.Fatalf("confirm status = %d, want 303", code)
+	}
+	if got, want := hdr.Get("Location"), "/stats/"+v.Code+"?note=glos-usuniety"; got != want {
+		t.Fatalf("Location = %q, want %q", got, want)
+	}
+	if _, err := st.GetUserAuth(ctx, "ola.n"); err != nil {
+		t.Errorf("ola.n was deleted although she still has a vote in another voting: %v", err)
+	}
+	if _, body, _ := getWithCookie(t, ts, hdr.Get("Location"), cookie); !strings.Contains(body, "Głos usunięty.") ||
+		strings.Contains(body, "też usunięte") {
+		t.Errorf("the plain note after a removal that kept the account: %s", body)
+	}
+
+	// Ewa's only vote: the account goes with it, and the note names it.
+	code, _, hdr = postWithCookie(t, ts, "/stats/"+v.Code+"/votes/delete/confirm", cookie, voteDeleteForm(ids["Ewa"]))
+	if code != http.StatusSeeOther {
+		t.Fatalf("confirm status = %d, want 303", code)
+	}
+	wantLocation := "/stats/" + v.Code + "?note=glos-usuniety-konto&konto=ewa.k"
+	if got := hdr.Get("Location"); got != wantLocation {
+		t.Fatalf("Location = %q, want %q", got, wantLocation)
+	}
+	if _, err := st.GetUserAuth(ctx, "ewa.k"); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("ewa.k survived the removal of its last vote: err = %v", err)
+	}
+	if got := submissionIDsByVoter(t, st, key); len(got) != 0 {
+		t.Errorf("submissions left in the voting: %v", got)
+	}
+	if got := submissionIDsByVoter(t, st, otherKey); len(got) != 1 {
+		t.Errorf("the other voting lost Ola's vote: %v", got)
+	}
+
+	// The panel the redirect points at tells the organizer about the account.
+	code, body, _ := getWithCookie(t, ts, wantLocation, cookie)
+	if code != http.StatusOK {
+		t.Fatalf("panel after the delete: status = %d", code)
+	}
+	want := "Głos usunięty. Konto ewa.k też usunięte — nie miało już żadnych głosów."
+	if !strings.Contains(body, want) {
+		t.Errorf("panel missing the account note %q", want)
+	}
+
+	// The account name is data, not message text: without a name that looks
+	// like a username the note falls back to the plain one, and no crafted
+	// string reaches the page.
+	for _, bad := range []string{"", "x", "<b>ewa</b>", "ewa%20k", "ewa.k%3Cscript%3E"} {
+		path := "/stats/" + v.Code + "?note=glos-usuniety-konto&konto=" + bad
+		if _, body, _ := getWithCookie(t, ts, path, cookie); strings.Contains(body, "też usunięte") ||
+			strings.Contains(body, "<b>") || strings.Contains(body, "script") {
+			t.Errorf("konto=%q put text into the note: %s", bad, body)
+		}
 	}
 }
 
