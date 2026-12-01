@@ -1790,16 +1790,22 @@ func TestESCStatsPage(t *testing.T) {
 		`"labels":["Szwecja","Irlandia","Wielka Brytania","Francja","Włochy","Holandia","Hiszpania","Niemcy","NO","DK","UA","AT","Polska","Finlandia","Szwajcaria","Pozostałe (3)"]`,
 		`"averages":[9.41,8.25,7,6.8,6.5,6.4,6.3,6.2,6.1,6,5.9,5.8,5.7,5.6,5.5,`,
 		`"votes":[1234,900,500,480,460,440,420,400,380,360,340,320,300,280,260,370]`,
-		// The jury ranking: same shape, jury averages only, and the note that
-		// the split exists only for the editions the EBU published it in.
+		// The jury ranking: same shape, jury averages only, same plain wording
+		// as the combined hint, plus the note that jury scores exist for part
+		// of the editions only.
 		`"labels":["Szwecja","Irlandia","Wielka Brytania","Francja","Holandia","Włochy","Hiszpania","Niemcy","NO","DK","UA","AT","Polska","Finlandia","Szwajcaria","Pozostałe (3)"]`,
 		`"averages":[9.4,8.2,7.6,7,6.4,6,5.6,5,4.4,4,3.6,3,2.6,2,1.6,`,
 		`"votes":[400,380,360,340,320,300,280,260,240,220,200,180,160,140,120,190]`,
 		`<li>1. <a href="/esc/country/se">Szwecja</a> — <span class="esc-rank-detail">średnio 9,4 pkt na głos (400 głosów)</span></li>`,
 		`<li>18. <a href="/esc/country/cc">CC</a> — <span class="esc-rank-detail">średnio 0,8 pkt na głos (30 głosów)</span></li>`,
+		// Both hints explain the average in the same plain words, and both spell
+		// out the threshold the query leaves to Go.
 		"co najmniej 30 głosów jury",
-		"istnieje tylko w edycjach, w których EBU go publikowała",
-		// The threshold the query leaves to Go is spelled out on the page.
+		"Ile punktów kraj średnio dostawał od jury w jednym głosowaniu",
+		"suma punktów jury podzielona przez liczbę głosów jury oddanych na ten kraj",
+		"Głosy jury publikowano tylko w części edycji (głównie 2016 i późniejsze)",
+		"Ile punktów kraj średnio dostawał w jednym głosowaniu",
+		"suma punktów podzielona przez liczbę głosów oddanych na ten kraj",
 		"co najmniej 30 głosów",
 		// Ranked lists: every row a link, with the figure of the ranking.
 		`<li>1. <a href="/esc/country/ie">Irlandia</a> — <span class="esc-rank-detail">7 zwycięstw</span></li>`,

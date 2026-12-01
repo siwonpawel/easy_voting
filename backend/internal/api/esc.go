@@ -1505,7 +1505,7 @@ var escStatsTemplate = template.Must(template.New("escStats").Parse(`<!DOCTYPE h
 <section>
   <h3>Ulubieńcy głosujących</h3>
   {{if .FavJSON}}
-  <p class="hint">Kraje uszeregowane według średniej punktów, jakie dostawały za każdy oddany na nie głos — ze wszystkich głosów, finałowych i półfinałowych razem. Liczą się tylko kraje, które dostały co najmniej {{.MinVotes}} głosów. Najlepsza piętnastka, resztę zbiera jeden słupek „Pozostałe”. Wymaga JavaScriptu.</p>
+  <p class="hint">Ile punktów kraj średnio dostawał w jednym głosowaniu — suma punktów podzielona przez liczbę głosów oddanych na ten kraj. Liczą się głosy finałowe i półfinałowe razem. W zestawieniu są tylko kraje, które dostały co najmniej {{.MinVotes}} głosów. Wykres pokazuje najlepszą piętnastkę, resztę zbiera jeden słupek „Pozostałe”. Wymaga JavaScriptu.</p>
   <div class="esc-chart" style="height: {{.FavH}}px"><canvas id="esc-stats-favourites" role="img" aria-label="Ulubieńcy głosujących — średnia punktów na głos"></canvas></div>
   {{else}}
   <p class="hint">Żaden kraj nie dostał jeszcze {{.MinVotes}} głosów w bazie.</p>
@@ -1520,7 +1520,7 @@ var escStatsTemplate = template.Must(template.New("escStats").Parse(`<!DOCTYPE h
 <section>
   <h3>Ulubieńcy jury</h3>
   {{if .JuryJSON}}
-  <p class="hint">Kraje uszeregowane według średniej punktów jury, jakie dostawały za każdy oddany przez jury głos. Liczą się tylko kraje, które dostały co najmniej {{.MinVotes}} głosów jury. Podział na głosy jury istnieje tylko w edycjach, w których EBU go publikowała (głównie 2016 i późniejsze), więc ten ranking obejmuje mniej lat niż zestawienie łączne. Najlepsza piętnastka, resztę zbiera jeden słupek „Pozostałe”. Wymaga JavaScriptu.</p>
+  <p class="hint">Ile punktów kraj średnio dostawał od jury w jednym głosowaniu — suma punktów jury podzielona przez liczbę głosów jury oddanych na ten kraj. Głosy jury publikowano tylko w części edycji (głównie 2016 i późniejsze), więc ten ranking obejmuje mniej lat niż zestawienie łączne. W zestawieniu są tylko kraje, które dostały co najmniej {{.MinVotes}} głosów jury. Wykres pokazuje najlepszą piętnastkę, resztę zbiera jeden słupek „Pozostałe”. Wymaga JavaScriptu.</p>
   <div class="esc-chart" style="height: {{.JuryH}}px"><canvas id="esc-stats-jury" role="img" aria-label="Ulubieńcy jury — średnia punktów jury na głos"></canvas></div>
   {{else}}
   <p class="hint">Żaden kraj nie dostał jeszcze {{.MinVotes}} głosów jury w bazie.</p>
