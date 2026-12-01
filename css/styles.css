@@ -339,17 +339,90 @@ h2 {
   color: transparent;
 }
 
-/* The home page's public list of votings that still accept votes. */
-.open-votings {
+/* The main page's account panel: log in with username + PIN so the voting
+   dialog can reuse that account. */
+.account-panel {
   margin-bottom: 24px;
   padding: 20px 22px 22px;
 }
 
-.open-votings h2 {
+.account-panel h2 {
   margin: 0;
 }
 
-.open-votings-list {
+.account-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px;
+  margin-top: 14px;
+}
+
+.account-form label {
+  display: block;
+  font-size: 0.85rem;
+}
+
+.account-form label span {
+  display: block;
+  margin-bottom: 6px;
+}
+
+.account-form input {
+  display: block;
+  min-width: 12rem;
+  padding: 10px 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  background: #0a0a18;
+  color: var(--text);
+  font: inherit;
+  font-size: 0.9rem;
+}
+
+.account-status {
+  margin: 10px 0 0;
+  font-size: 0.82rem;
+  color: #fecdd3;
+}
+
+.account-status.ok {
+  color: #bbf7d0;
+}
+
+.account-session {
+  margin-top: 14px;
+}
+
+.account-greeting {
+  margin: 0 0 10px;
+  font-weight: 600;
+}
+
+.account-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin: 0;
+}
+
+.account-links a {
+  color: var(--text);
+}
+
+/* The home page's public voting lists: open ones and closed ones, which share
+   the panel and row styles. */
+.voting-list-panel {
+  margin-bottom: 24px;
+  padding: 20px 22px 22px;
+}
+
+.voting-list-panel h2 {
+  margin: 0;
+}
+
+.voting-list {
   margin: 14px 0 0;
   padding: 0;
   list-style: none;
@@ -357,11 +430,10 @@ h2 {
   gap: 8px;
 }
 
-.open-votings-item {
+.voting-list-item {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
-  justify-content: space-between;
   gap: 6px 16px;
   padding: 10px 12px;
   border: 1px solid var(--border);
@@ -369,24 +441,38 @@ h2 {
   background: rgba(10, 10, 24, 0.55);
 }
 
-.open-votings-link {
+.voting-list-link {
   color: var(--text);
   font-weight: 600;
   text-decoration: none;
   overflow-wrap: anywhere;
 }
 
-.open-votings-link:hover,
-.open-votings-link:focus-visible {
+.voting-list-link:hover,
+.voting-list-link:focus-visible {
   text-decoration: underline;
 }
 
-.open-votings-deadline {
+.voting-list-deadline {
   color: var(--muted);
   font-size: 0.82rem;
+  margin-left: auto;
 }
 
-.open-votings-empty {
+/* "Wyniki" of a closed voting: its stats panel, public after the deadline. */
+.voting-list-results {
+  color: var(--accent, #a78bfa);
+  font-size: 0.82rem;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.voting-list-results:hover,
+.voting-list-results:focus-visible {
+  text-decoration: underline;
+}
+
+.voting-list-empty {
   margin: 14px 0 0;
   color: var(--muted);
   font-style: italic;
@@ -915,6 +1001,11 @@ h2 {
 .send-field span {
   display: block;
   margin-bottom: 6px;
+}
+
+.account-fields input[readonly] {
+  border-style: dashed;
+  color: var(--muted);
 }
 
 .send-field input,

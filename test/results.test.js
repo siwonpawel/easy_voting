@@ -139,3 +139,15 @@ test('the send dialog still offers the plain-text form for copying', async () =>
   assert.match(app, /<textarea id="send-text" readonly rows="10" spellcheck="false"><\/textarea>/);
   assert.match(app, /sendEls\.text\.value = buildResultsText\(\)/);
 });
+
+// "Newest wins": the send dialog tells the voter that a repeated send replaces
+// their earlier vote, and the success line distinguishes the two cases.
+
+test('the send dialog announces the replace-on-resend rule and the update result', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const app = await readFile(new URL('../js/app.js', import.meta.url), 'utf8');
+  assert.match(app, /Wysyłając ponownie pod tym samym imieniem, zastąpisz swój poprzedni głos\./);
+  assert.match(app, /updated = data\.updated === true/);
+  assert.match(app, /'Głos zaktualizowany — poprzednie głosy z tym imieniem zostały zastąpione\.'/);
+  assert.match(app, /'Głos zapisany\. Dziękujemy za głos!'/);
+});

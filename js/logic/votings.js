@@ -16,6 +16,17 @@ export function openVotingsUrl(apiBase = null) {
 }
 
 /**
+ * The closed half of the public list: votings whose deadline has passed, most
+ * recently closed first. Same payload shape as openVotingsUrl.
+ *
+ * @param {string | null} [apiBase]
+ * @returns {string}
+ */
+export function recentVotingsUrl(apiBase = null) {
+  return `${apiBaseFrom(apiBase)}/api/votings/recent`;
+}
+
+/**
  * The public short link of a voting: its join/vote page on the backend.
  *
  * @param {string} code
@@ -24,6 +35,18 @@ export function openVotingsUrl(apiBase = null) {
  */
 export function votingHref(code, apiBase = null) {
   return `${apiBaseFrom(apiBase)}/v/${encodeURIComponent(String(code))}`;
+}
+
+/**
+ * A voting's organizer panel. It needs no PIN once the deadline passed, which
+ * is why the closed list links to it as "Wyniki".
+ *
+ * @param {string} code
+ * @param {string | null} [apiBase]
+ * @returns {string}
+ */
+export function statsHref(code, apiBase = null) {
+  return `${apiBaseFrom(apiBase)}/stats/${encodeURIComponent(String(code))}`;
 }
 
 /**
@@ -50,14 +73,14 @@ export function formatVotingDeadline(deadline) {
 }
 
 /**
- * Normalize the endpoint's payload into list items. Anything without a usable
- * code is dropped; a missing title falls back to the code so a link is always
- * labelled.
+ * Normalize either list endpoint's payload into list items. Anything without a
+ * usable code is dropped; a missing title falls back to the code so a link is
+ * always labelled.
  *
  * @param {unknown} data
  * @returns {{ code: string, title: string, deadline: string | null }[]}
  */
-export function openVotingItems(data) {
+export function votingItems(data) {
   const raw = Array.isArray(data?.votings) ? data.votings : [];
   const items = [];
   const seen = new Set();
@@ -73,40 +96,62 @@ export function openVotingItems(data) {
 }
 
 /**
- * The list markup for the section: one link per open voting, the deadline
- * appended when the voting has one. Empty when there is nothing to show.
+ * The list markup of the "Otwarte głosowania" section: one link per voting,
+ * the deadline appended when the voting has one. Empty when there is nothing
+ * to show.
  *
  * @param {{ code: string, title: string, deadline: string | null }[]} items
  * @param {string | null} [apiBase]
  * @returns {string}
  */
 export function openVotingsMarkup(items, apiBase = null) {
+  return votingListMarkup(items, apiBase, false);
+}
+
+/**
+ * The list markup of the "Zakończone głosowania" section: the same row as the
+ * open list plus a "Wyniki" link to the voting's stats panel, which is public
+ * once the deadline passed.
+ *
+ * @param {{ code: string, title: string, deadline: string | null }[]} items
+ * @param {string | null} [apiBase]
+ * @returns {string}
+ */
+export function closedVotingsMarkup(items, apiBase = null) {
+  return votingListMarkup(items, apiBase, true);
+}
+
+/** Shared row builder of both lists. */
+function votingListMarkup(items, apiBase, withResults) {
   if (!Array.isArray(items)) return '';
   return items
     .map((item) => {
       const deadline = formatVotingDeadline(item?.deadline);
-      const when = deadline === '' ? '' : ` <span class="open-votings-deadline">${esc(deadline)}</span>`;
-      return `<li class="open-votings-item"><a class="open-votings-link" href="${esc(
+      const when = deadline === '' ? '' : ` <span class="voting-list-deadline">${esc(deadline)}</span>`;
+      const results = withResults
+        ? `<a class="voting-list-results" href="${esc(statsHref(item.code, apiBase))}">Wyniki</a>`
+        : '';
+      return `<li class="voting-list-item"><a class="voting-list-link" href="${esc(
         votingHref(item.code, apiBase),
-      )}">${esc(item.title)}</a>${when}</li>`;
+      )}">${esc(item.title)}</a>${when}${results}</li>`;
     })
     .join('');
 }
 
 /**
- * Fetch the open votings list. Never throws: an unreachable backend, a non-2xx
- * answer or a malformed payload all yield `{ ok: false }`, so the page can stay
- * quiet instead of showing an error.
+ * Fetch one voting list (open or recent). Never throws: an unreachable
+ * backend, a non-2xx answer or a malformed payload all yield `{ ok: false }`,
+ * so the page can stay quiet instead of showing an error.
  *
  * @param {typeof fetch} fetchImpl
  * @param {string} url
  * @returns {Promise<{ ok: boolean, items: { code: string, title: string, deadline: string | null }[] }>}
  */
-export async function fetchOpenVotings(fetchImpl, url) {
+export async function fetchVotingList(fetchImpl, url) {
   try {
     const response = await fetchImpl(url, { headers: { Accept: 'application/json' } });
     if (!response || !response.ok) return { ok: false, items: [] };
-    return { ok: true, items: openVotingItems(await response.json()) };
+    return { ok: true, items: votingItems(await response.json()) };
   } catch {
     return { ok: false, items: [] };
   }

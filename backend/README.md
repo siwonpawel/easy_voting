@@ -152,19 +152,56 @@ through the canonical label built from the normalized record:
   deadline has passed → `410 {"error":"voting deadline passed"}`. Optional
   `"username"`+`"pin"` fields (both or neither, 3–64 char username, 4–8 digit
   PIN): the first vote creates the account, later votes verify the PIN
-  (`401 {"error":"invalid pin"}` on mismatch) and link the submission to it.
+  (`401 {"error":"invalid pin"}` on mismatch) and link the submission to it —
+  an existing username can only vote with **its** PIN, and a rejected vote
+  stores nothing. The SPA's main page has a "Twoje konto" panel that logs in
+  through `POST /api/login`; the voting dialog then reuses that account
+  (username + PIN pre-filled and read-only, the voter name pre-filled with
+  the display name), so a typo cannot create a second account. The session
+  lives in `sessionStorage` for the tab (never `localStorage`, and the PIN is
+  never persisted beyond it), and voting anonymously stays possible.
+  **Newest wins** ("tylko najnowszy głos", as in the Google Form this
+  replaced): a second send from the same voter **replaces** their earlier
+  submission for that voting in the same transaction instead of appending to
+  it, so totals and statistics never count one voter twice. The identity is
+  the voter name for anonymous sends (only anonymous rows of that name are
+  removed, so typing a registered voter's name cannot delete their vote) and
+  the account for logged-in ones (all of that account's rows for the voting,
+  whatever name they carried). The response marks the case:
+  `201 {"id":…,"received":N,"updated":true}`.
 - `GET /api/votings/{votingKey}/voters/{voterName}` — one voter's submissions
   for that voting, newest first (max 50):
   `200 {"voter":"…","count":N,"submissions":[…]}` where `count` is the total
   matching (not truncated) count. Public, no auth.
+- `POST /api/login` — verify a voter account's username + PIN so the SPA can
+  keep it: body `{"username":"…","pin":"…"}`, `200
+  {"username":"…","displayName":"…"}`. Unknown usernames and wrong PINs both
+  answer `401 {"error":"invalid username or pin"}` (no account enumeration,
+  nothing about the hash is echoed); a malformed body or an out-of-shape
+  username/PIN answers `400`. There is no token and no cookie: the SPA keeps
+  the PIN for the browser tab (sessionStorage) and sends it again with every
+  submission, where the store re-verifies it. CORS stays `POST/GET` +
+  `Content-Type`, so the call works cross-origin from an `?api=` link.
 - `GET /api/votings/open` — the public home-page list of votings still
   accepting votes (no `deadline`, or one in the future), newest first:
   `200 {"votings":[{"code":"…","title":"…","deadline":"2026-12-31T21:00:00Z"}]}`
   (`deadline` is `null` when the voting has none). No auth, no PIN, no votes.
+- `GET /api/votings/recent` — the closed half of that list: votings whose
+  `deadline` has passed, most recently closed first (the deadline orders them,
+  codes breaking ties), same `{"votings":[…]}` shape. Closed votings need no
+  PIN for their stats panel, which is why the home page links to
+  `/stats/{code}` as "Wyniki".
 - `GET /api/votings/{votingKey}/submissions` — all submissions, oldest first.
 - `GET /api/votings/{votingKey}/totals` — aggregated points per song, points
   desc then id asc; artist/title from the latest submission containing it.
 - `GET /healthz` — `200 ok`.
+- **Static files** (`STATIC_DIR`) answer `Cache-Control: no-cache` for the
+  SPA's own entry points and bundles — `/` (and any `*.html`), `/js/…` and
+  `/css/…` — so a browser revalidates them on every load and a deploy can never
+  leave an old `index.html`/`app.js` behind; `Last-Modified` keeps the
+  revalidation cheap (`304 Not Modified`). Every other file in the directory
+  keeps the default caching, and the route handlers above never go through
+  that path.
 - `GET /create` (+ `POST /create/preview`, `POST /create/persist`) — the
   public creation wizard; see "Organizer side" above.
 - `GET /stats/{code}` (+ the `POST /stats/{code}` PIN form and
@@ -429,7 +466,11 @@ the applied version is logged. Real migration failures abort startup.
 
 There is **no legacy backfill code** — `db/migrations/000001_init.up.sql` is
 the full final schema from day one; the matching `.down.sql` drops everything
-in reverse dependency order.
+in reverse dependency order. Later migrations are additive: `000002`–`000003`
+add the Eurovision data, `000004` normalizes votes (drops the old `payload`
+column after backfilling `song_votes`) and `000005` is a data cleanup that
+keeps only the newest submission per voter and voting, written before the
+"newest wins" rule.
 
 | Table          | Purpose |
 |----------------|---------|
@@ -438,7 +479,7 @@ in reverse dependency order.
 | `votings`      | Managed votings created through the wizard: short `code`, `title`, ordered `video_ids`, canonical `voting_key` (unique), the stats-panel `pin_hash` (bcrypt; `''` = panel disabled for that voting), optional `deadline`. |
 | `voting_songs` | A voting's song catalog: one row per `(voting_code, video_id)` with creation `position` (1..N). `song_id` links to the canonical `songs` record when the song has a country+year identity (its own artist/title stay empty — display goes through `songs`); otherwise artist/title are the fallback, filled opportunistically from the first submission that carries them. `ON DELETE CASCADE` from the voting, `ON DELETE SET NULL` from the song. |
 | `song_votes`   | Normalized votes: one row per `(submission_id, video_id)` — `position` (NULL = unranked) and `points` (`ON DELETE CASCADE`). |
-| `users`        | Personal accounts: `username` (3–64 chars, `[A-Za-z0-9._-]`, case-sensitive, PK), `pin_hash` (bcrypt, cost 10 — the 4–8 digit PIN is never stored in plaintext), `display_name`, `created_at`. Created automatically on a voter's first submission with `"username"`+`"pin"`. |
+| `users`        | Personal accounts: `username` (3–64 chars, `[A-Za-z0-9._-]`, case-sensitive, PK), `pin_hash` (bcrypt, cost 10 — the 4–8 digit PIN is never stored in plaintext), `display_name`, `created_at`. Created automatically on a voter's first submission with `"username"`+`"pin"`; afterwards `POST /api/login` (and every vote) verifies the PIN against it. |
 
 Song link semantics: on voting creation every review row with both country
 and year is upserted into `songs` (non-empty artist/title from the review

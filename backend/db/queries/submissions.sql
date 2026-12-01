@@ -3,6 +3,21 @@ INSERT INTO submissions (voting_key, voter, voting_code, user_id)
 VALUES ($1, $2, $3, $4)
 RETURNING id, created_at;
 
+-- name: DeleteAnonymousVoterSubmissions :execrows
+-- "Newest wins": an anonymous submission replaces the anonymous rows the same
+-- voter name left for this voting (their song_votes cascade away). Rows linked
+-- to an account are never touched here, so typing someone's display name can
+-- not delete their vote.
+DELETE FROM submissions
+WHERE voting_key = $1 AND voter = $2 AND user_id IS NULL;
+
+-- name: DeleteAccountSubmissions :execrows
+-- The same rule for a logged-in voter, keyed by the account: every previous
+-- submission of that account for this voting is replaced (whatever voter name
+-- it carried), so an account can never multiply its votes by renaming.
+DELETE FROM submissions
+WHERE voting_key = $1 AND user_id = $2;
+
 -- name: InsertSongVotes :copyfrom
 INSERT INTO song_votes (submission_id, video_id, position, points)
 VALUES ($1, $2, $3, $4);

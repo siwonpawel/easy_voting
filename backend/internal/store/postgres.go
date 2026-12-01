@@ -84,10 +84,24 @@ func Migrate(databaseURL string) error {
 // verified (user created on first use) in the same transaction and the
 // submission is linked via user_id; a wrong PIN aborts with ErrInvalidPin and
 // stores nothing.
-func (s *PostgresStore) CreateSubmission(ctx context.Context, votingKey, code string, acct *Account, sub voting.Submission) (int64, time.Time, error) {
+//
+// Only the newest submission of a voter counts (the Google Form this replaced
+// counted "tylko najnowszy głos"), so the voter's previous row for this voting
+// is deleted first — song_votes follows through ON DELETE CASCADE and the new
+// rows are inserted under the new submission id, all before the commit. The
+// rule, by identity:
+//
+//   - anonymous: the anonymous rows (user_id IS NULL) with that voter name are
+//     replaced; rows linked to an account are never touched, so typing a
+//     registered voter's display name cannot delete their vote;
+//   - account: that account's rows are replaced whatever voter name they
+//     carried, and anonymous rows of the very same voter name go too (the same
+//     person having voted anonymously before logging in), so an account can
+//     neither multiply votes by renaming nor leave a stale anonymous twin.
+func (s *PostgresStore) CreateSubmission(ctx context.Context, votingKey, code string, acct *Account, sub voting.Submission) (StoredSubmission, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		return 0, time.Time{}, fmt.Errorf("begin: %w", err)
+		return StoredSubmission{}, fmt.Errorf("begin: %w", err)
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck // no-op after commit
 	q := s.q.WithTx(tx)
@@ -106,7 +120,7 @@ func (s *PostgresStore) CreateSubmission(ctx context.Context, votingKey, code st
 		case errors.Is(err, pgx.ErrNoRows):
 			// code unknown or key mismatch: keep the submission codeless
 		default:
-			return 0, time.Time{}, fmt.Errorf("lookup voting: %w", err)
+			return StoredSubmission{}, fmt.Errorf("lookup voting: %w", err)
 		}
 	}
 
@@ -118,7 +132,7 @@ func (s *PostgresStore) CreateSubmission(ctx context.Context, votingKey, code st
 		switch {
 		case err == nil:
 			if bcrypt.CompareHashAndPassword([]byte(auth.PinHash), []byte(acct.Pin)) != nil {
-				return 0, time.Time{}, ErrInvalidPin
+				return StoredSubmission{}, ErrInvalidPin
 			}
 			// Fill an empty display name from this submission's voter.
 			if auth.DisplayName == "" && sub.Voter != "" {
@@ -126,34 +140,55 @@ func (s *PostgresStore) CreateSubmission(ctx context.Context, votingKey, code st
 					Username:    acct.Username,
 					DisplayName: sub.Voter,
 				}); err != nil {
-					return 0, time.Time{}, fmt.Errorf("update display name: %w", err)
+					return StoredSubmission{}, fmt.Errorf("update display name: %w", err)
 				}
 			}
 		case errors.Is(err, pgx.ErrNoRows):
 			hash, herr := bcrypt.GenerateFromPassword([]byte(acct.Pin), 10)
 			if herr != nil {
-				return 0, time.Time{}, fmt.Errorf("hash pin: %w", herr)
+				return StoredSubmission{}, fmt.Errorf("hash pin: %w", herr)
 			}
 			if err := q.CreateUserOnConflictDoNothing(ctx, db.CreateUserOnConflictDoNothingParams{
 				Username:    acct.Username,
 				PinHash:     string(hash),
 				DisplayName: sub.Voter,
 			}); err != nil {
-				return 0, time.Time{}, fmt.Errorf("insert user: %w", err)
+				return StoredSubmission{}, fmt.Errorf("insert user: %w", err)
 			}
 			// A concurrent request may have created the user first; then
 			// ON CONFLICT DO NOTHING left the row untouched and we must
 			// verify against the existing hash.
 			existing, err := q.GetUserAuth(ctx, acct.Username)
 			if err != nil {
-				return 0, time.Time{}, fmt.Errorf("load user: %w", err)
+				return StoredSubmission{}, fmt.Errorf("load user: %w", err)
 			}
 			if bcrypt.CompareHashAndPassword([]byte(existing.PinHash), []byte(acct.Pin)) != nil {
-				return 0, time.Time{}, ErrInvalidPin
+				return StoredSubmission{}, ErrInvalidPin
 			}
 		default:
-			return 0, time.Time{}, fmt.Errorf("lookup user: %w", err)
+			return StoredSubmission{}, fmt.Errorf("lookup user: %w", err)
 		}
+	}
+
+	// Newest wins: drop the voter's earlier submission(s) for this voting
+	// before inserting the new one. Anonymous rows only replace anonymous
+	// rows of the same name; an account also clears its own older rows.
+	replaced, err := q.DeleteAnonymousVoterSubmissions(ctx, db.DeleteAnonymousVoterSubmissionsParams{
+		VotingKey: votingKey,
+		Voter:     sub.Voter,
+	})
+	if err != nil {
+		return StoredSubmission{}, fmt.Errorf("replace voter submission: %w", err)
+	}
+	if userID != nil {
+		n, err := q.DeleteAccountSubmissions(ctx, db.DeleteAccountSubmissionsParams{
+			VotingKey: votingKey,
+			UserID:    userID,
+		})
+		if err != nil {
+			return StoredSubmission{}, fmt.Errorf("replace account submission: %w", err)
+		}
+		replaced += n
 	}
 
 	row, err := q.CreateSubmission(ctx, db.CreateSubmissionParams{
@@ -163,7 +198,7 @@ func (s *PostgresStore) CreateSubmission(ctx context.Context, votingKey, code st
 		UserID:     userID,
 	})
 	if err != nil {
-		return 0, time.Time{}, fmt.Errorf("insert submission: %w", err)
+		return StoredSubmission{}, fmt.Errorf("insert submission: %w", err)
 	}
 
 	// song_votes: ranked entries carry their position and points; unranked
@@ -188,7 +223,7 @@ func (s *PostgresStore) CreateSubmission(ctx context.Context, votingKey, code st
 			})
 		}
 		if _, err := q.InsertSongVotes(ctx, votes); err != nil {
-			return 0, time.Time{}, fmt.Errorf("insert song votes: %w", err)
+			return StoredSubmission{}, fmt.Errorf("insert song votes: %w", err)
 		}
 	}
 
@@ -210,7 +245,7 @@ func (s *PostgresStore) CreateSubmission(ctx context.Context, votingKey, code st
 				Artist:     song.Artist,
 				Title:      song.Title,
 			}); err != nil {
-				return 0, time.Time{}, fmt.Errorf("upsert song names: %w", err)
+				return StoredSubmission{}, fmt.Errorf("upsert song names: %w", err)
 			}
 			if err := q.FillCanonicalSongNames(ctx, db.FillCanonicalSongNamesParams{
 				Artist:     song.Artist,
@@ -218,15 +253,15 @@ func (s *PostgresStore) CreateSubmission(ctx context.Context, votingKey, code st
 				VotingCode: *votingCode,
 				VideoID:    song.ID,
 			}); err != nil {
-				return 0, time.Time{}, fmt.Errorf("fill canonical song names: %w", err)
+				return StoredSubmission{}, fmt.Errorf("fill canonical song names: %w", err)
 			}
 		}
 	}
 
 	if err := tx.Commit(ctx); err != nil {
-		return 0, time.Time{}, fmt.Errorf("commit: %w", err)
+		return StoredSubmission{}, fmt.Errorf("commit: %w", err)
 	}
-	return row.ID, row.CreatedAt.Time, nil
+	return StoredSubmission{ID: row.ID, CreatedAt: row.CreatedAt.Time, Replaced: replaced > 0}, nil
 }
 
 // ListSubmissions implements Store.
@@ -443,21 +478,39 @@ func (s *PostgresStore) ListAllVotings(ctx context.Context) ([]Voting, error) {
 }
 
 // OpenVotings implements Store.
-func (s *PostgresStore) OpenVotings(ctx context.Context) ([]OpenVoting, error) {
+func (s *PostgresStore) OpenVotings(ctx context.Context) ([]ListedVoting, error) {
 	rows, err := s.q.ListOpenVotings(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("query open votings: %w", err)
 	}
-	votings := make([]OpenVoting, 0, len(rows))
+	votings := make([]ListedVoting, 0, len(rows))
 	for _, r := range rows {
-		v := OpenVoting{Code: r.Code, Title: r.Title}
-		if r.Deadline.Valid {
-			d := r.Deadline.Time
-			v.Deadline = &d
-		}
-		votings = append(votings, v)
+		votings = append(votings, listedVoting(r.Code, r.Title, r.Deadline))
 	}
 	return votings, nil
+}
+
+// RecentVotings implements Store.
+func (s *PostgresStore) RecentVotings(ctx context.Context) ([]ListedVoting, error) {
+	rows, err := s.q.ListRecentVotings(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("query recent votings: %w", err)
+	}
+	votings := make([]ListedVoting, 0, len(rows))
+	for _, r := range rows {
+		votings = append(votings, listedVoting(r.Code, r.Title, r.Deadline))
+	}
+	return votings, nil
+}
+
+// listedVoting maps one public-list row (open or closed) into the store type.
+func listedVoting(code, title string, deadline pgtype.Timestamptz) ListedVoting {
+	v := ListedVoting{Code: code, Title: title}
+	if deadline.Valid {
+		d := deadline.Time
+		v.Deadline = &d
+	}
+	return v
 }
 
 // ListSongs implements Store.

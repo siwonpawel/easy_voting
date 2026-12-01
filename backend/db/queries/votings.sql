@@ -31,5 +31,14 @@ FROM votings
 WHERE deadline IS NULL OR deadline > now()
 ORDER BY created_at DESC, code DESC;
 
+-- name: ListRecentVotings :many
+-- The public home-page list of votings that already closed: their deadline
+-- has passed. Most recently closed first (the deadline is the moment that
+-- matters for a finished voting), codes breaking ties.
+SELECT code, title, deadline, created_at
+FROM votings
+WHERE deadline IS NOT NULL AND deadline <= now()
+ORDER BY deadline DESC, code DESC;
+
 -- name: DeleteVoting :exec
 DELETE FROM votings WHERE code = $1;

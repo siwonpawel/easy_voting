@@ -68,6 +68,49 @@ func (q *Queries) CreateSubmission(ctx context.Context, arg CreateSubmissionPara
 	return i, err
 }
 
+const deleteAccountSubmissions = `-- name: DeleteAccountSubmissions :execrows
+DELETE FROM submissions
+WHERE voting_key = $1 AND user_id = $2
+`
+
+type DeleteAccountSubmissionsParams struct {
+	VotingKey string
+	UserID    *string
+}
+
+// The same rule for a logged-in voter, keyed by the account: every previous
+// submission of that account for this voting is replaced (whatever voter name
+// it carried), so an account can never multiply its votes by renaming.
+func (q *Queries) DeleteAccountSubmissions(ctx context.Context, arg DeleteAccountSubmissionsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteAccountSubmissions, arg.VotingKey, arg.UserID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deleteAnonymousVoterSubmissions = `-- name: DeleteAnonymousVoterSubmissions :execrows
+DELETE FROM submissions
+WHERE voting_key = $1 AND voter = $2 AND user_id IS NULL
+`
+
+type DeleteAnonymousVoterSubmissionsParams struct {
+	VotingKey string
+	Voter     string
+}
+
+// "Newest wins": an anonymous submission replaces the anonymous rows the same
+// voter name left for this voting (their song_votes cascade away). Rows linked
+// to an account are never touched here, so typing someone's display name can
+// not delete their vote.
+func (q *Queries) DeleteAnonymousVoterSubmissions(ctx context.Context, arg DeleteAnonymousVoterSubmissionsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteAnonymousVoterSubmissions, arg.VotingKey, arg.Voter)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 type InsertSongVotesParams struct {
 	SubmissionID int64
 	VideoID      string

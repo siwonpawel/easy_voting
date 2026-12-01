@@ -44,8 +44,10 @@ the exposed port).
    defines a voting (a set of YouTube songs).
 2. **Share** — the backend hands out a short link **`/v/{code}`**. The app's
    home page also lists every voting that still accepts votes (its public
-   `GET {api}/api/votings/open`), so a voter who opens the backend root sees
-   the open votings instead of having to paste a link. The short link, which
+   `GET {api}/api/votings/open`) and, underneath, the closed ones
+   (`GET {api}/api/votings/recent`) with a **"Wyniki"** link to their stats
+   panel — public once the deadline passed — so a voter who opens the backend
+   root sees what can be voted on and what already finished. The short link, which
    redirects to the app with the `v` (song IDs), `api` (backend base URL) and
    `c` (voting code) query parameters. A full link looks like:
 
@@ -54,7 +56,10 @@ the exposed port).
    ```
 
 3. **Vote** — the voter ranks the songs in the browser (drafts are saved
-   locally) and clicks **"Wyślij wyniki"**. The dialog reviews the ranking,
+   locally) and clicks **"Wyślij wyniki"**. **Only the newest vote counts**:
+   sending again under the same name (or with the same account) replaces the
+   earlier submission — "głos zaktualizowany" — so improving a ranking never
+   doubles a voter's points. The dialog reviews the ranking,
    takes the voter's **Imię/pseudonim** (min. 4 characters) and optional
    account fields (**Nazwa użytkownika** + **PIN**), then POSTs the current
    order:
@@ -81,6 +86,15 @@ the exposed port).
    historię"** (name lookup for the current voting) or log into the personal
    dashboard at **`{api}/me`** (username + PIN, browser-native HTTP Basic
    auth) to see all their votings.
+
+5. **Account** — the app's main page has a **"Twoje konto"** panel: the voter
+   logs in with the username + PIN they set when voting
+   (`POST {api}/api/login`), and the voting dialog then reuses exactly those
+   credentials (pre-filled and read-only) so the next votes land on the same
+   account. A vote sent with a known username but the wrong PIN is refused
+   (`401`, nothing stored) — accounts are never silently duplicated. The
+   session is kept in `sessionStorage` for the tab, so it ends with the tab,
+   and **"Wyloguj"** returns to anonymous voting.
 
 The organizer's own view is the statistics panel at
 **`{api}/stats/{code}`** — the **"Wyniki organizatora"** button in the app

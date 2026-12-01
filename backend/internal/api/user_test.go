@@ -21,14 +21,13 @@ func TestVoterHistoryHappyPath(t *testing.T) {
 	defer ts.Close()
 
 	key := testKey
-	post := func(voter, top string) {
-		postJSON(t, ts, "/api/votings/"+key+"/submissions",
-			`{"voter":"`+voter+`","ranked":[{"id":"`+top+`","artist":"A","title":"T"}],"unranked":[{"id":"bbbbbbbbbbb","artist":"B","title":"U"}]}`)
-	}
-	post("Ala", "aaaaaaaaaaa")
-	post("Bob", "aaaaaaaaaaa")
-	post("Ala", "ccccccccccc")
-	post("Ala", "aaaaaaaaaaa")
+	// Legacy duplicates: a database written before the "newest wins" rule may
+	// already hold several rows for one voter, and the history still lists
+	// them all (newest first) rather than hiding them.
+	bobID := seedSubmission(t, st, key, "Bob", "aaaaaaaaaaa")
+	alaOldest := seedSubmission(t, st, key, "Ala", "aaaaaaaaaaa")
+	alaMiddle := seedSubmission(t, st, key, "Ala", "ccccccccccc")
+	alaNewest := seedSubmission(t, st, key, "Ala", "aaaaaaaaaaa")
 
 	code, body, hdr := get(t, ts, "/api/votings/"+key+"/voters/Ala")
 	if code != http.StatusOK {
@@ -59,11 +58,13 @@ func TestVoterHistoryHappyPath(t *testing.T) {
 	if len(hist.Submissions) != 3 {
 		t.Fatalf("returned %d submissions, want 3", len(hist.Submissions))
 	}
-	// Newest first: Ala's ids are 1, 3 and 4 (Bob got 2).
-	if hist.Submissions[0].ID != 4 || hist.Submissions[1].ID != 3 || hist.Submissions[2].ID != 1 {
-		t.Errorf("order = %d,%d,%d, want 4,3,1",
-			hist.Submissions[0].ID, hist.Submissions[1].ID, hist.Submissions[2].ID)
+	// Newest first.
+	if hist.Submissions[0].ID != alaNewest || hist.Submissions[1].ID != alaMiddle || hist.Submissions[2].ID != alaOldest {
+		t.Errorf("order = %d,%d,%d, want %d,%d,%d",
+			hist.Submissions[0].ID, hist.Submissions[1].ID, hist.Submissions[2].ID,
+			alaNewest, alaMiddle, alaOldest)
 	}
+	_ = bobID
 	// RFC3339 dates, points from the stored payload.
 	if _, err := time.Parse(time.RFC3339, hist.Submissions[0].CreatedAt); err != nil {
 		t.Errorf("createdAt not RFC3339: %q", hist.Submissions[0].CreatedAt)
@@ -78,12 +79,14 @@ func TestVoterHistoryHappyPath(t *testing.T) {
 }
 
 func TestVoterHistoryTruncationAtFifty(t *testing.T) {
-	ts, _ := newTestServer(Config{})
+	ts, st := newTestServer(Config{})
 	defer ts.Close()
 
+	// Seeded straight into the store: with "newest wins" the API cannot create
+	// 55 rows for one voter anymore, but legacy data can still hold them and
+	// the history keeps capping what it returns.
 	for i := 0; i < 55; i++ {
-		postJSON(t, ts, "/api/votings/aaaaaaaaaaa/submissions",
-			`{"voter":"Maraton","ranked":[{"id":"aaaaaaaaaaa","artist":"","title":""}],"unranked":[]}`)
+		seedSubmission(t, st, "aaaaaaaaaaa", "Maraton", "aaaaaaaaaaa")
 	}
 	code, body, _ := get(t, ts, "/api/votings/aaaaaaaaaaa/voters/Maraton")
 	if code != http.StatusOK {
@@ -246,9 +249,12 @@ func TestAccountRightPinSecondVote(t *testing.T) {
 	if auth.DisplayName != "Ola Nowak" {
 		t.Errorf("display name overwritten: %q", auth.DisplayName)
 	}
+	// All three votes carried the same account, so each replaced the previous
+	// one: the account keeps a single submission per voting ("newest wins"),
+	// which is what stops a logged-in voter from multiplying their votes.
 	subs, _ := st.ListUserSubmissions(ctx, "ola.n")
-	if len(subs) != 3 {
-		t.Errorf("user has %d submissions, want 3", len(subs))
+	if len(subs) != 1 {
+		t.Errorf("user has %d submissions, want 1 (the account's votes replace each other)", len(subs))
 	}
 }
 
@@ -424,5 +430,292 @@ func TestMeWorksAlongsideStaticDir(t *testing.T) {
 	code, _, _ = get(t, ts, "/api/votings/aaaaaaaaaaa/voters/Ola")
 	if code != http.StatusOK {
 		t.Errorf("history with STATIC_DIR: %d", code)
+	}
+}
+
+// TestLoginEndpoint covers the SPA's "Zaloguj się" panel: a known username
+// with its PIN answers the account, everything else answers 400/401 without
+// leaking whether the account exists or anything about the stored hash.
+func TestLoginEndpoint(t *testing.T) {
+	ts, _ := newTestServer(Config{})
+	defer ts.Close()
+
+	// The account is created by a first vote, exactly like a real voter.
+	if code, body := submitWithAccount(t, ts, "aaaaaaaaaaa", "ola.n", "1234", "Ola Nowak", "aaaaaaaaaaa"); code != http.StatusCreated {
+		t.Fatalf("seed status = %d, body = %s", code, body)
+	}
+
+	login := func(body string) (int, string) {
+		t.Helper()
+		code, respBody, _ := postJSON(t, ts, "/api/login", body)
+		return code, respBody
+	}
+
+	// Correct credentials: the account, with its display name.
+	code, body := login(`{"username":"ola.n","pin":"1234"}`)
+	if code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", code, body)
+	}
+	var account struct {
+		Username    string `json:"username"`
+		DisplayName string `json:"displayName"`
+	}
+	if err := json.Unmarshal([]byte(body), &account); err != nil {
+		t.Fatalf("bad JSON: %v (%s)", err, body)
+	}
+	if account.Username != "ola.n" || account.DisplayName != "Ola Nowak" {
+		t.Errorf("account = %+v", account)
+	}
+	// Nothing about the PIN or its hash may come back.
+	for _, leak := range []string{"pin", "1234", "$2a$", "$2b$"} {
+		if strings.Contains(body, leak) {
+			t.Errorf("login response leaks %q: %s", leak, body)
+		}
+	}
+
+	// Wrong PIN and unknown username answer the same 401 (no enumeration).
+	wrongPin := `{"username":"ola.n","pin":"9999"}`
+	unknown := `{"username":"nobody.here","pin":"1234"}`
+	codeWrong, bodyWrong := login(wrongPin)
+	codeUnknown, bodyUnknown := login(unknown)
+	if codeWrong != http.StatusUnauthorized || codeUnknown != http.StatusUnauthorized {
+		t.Errorf("statuses = %d/%d, want 401/401", codeWrong, codeUnknown)
+	}
+	if bodyWrong != bodyUnknown {
+		t.Errorf("different answers leak account existence: %q vs %q", bodyWrong, bodyUnknown)
+	}
+
+	// Malformed bodies and out-of-shape credentials are 400s.
+	for _, bad := range []string{
+		`{"username":`,
+		`{}`,
+		`{"username":"ab","pin":"1234"}`,
+		`{"username":"ola.n","pin":"12"}`,
+		`{"username":"ola n","pin":"1234"}`,
+		`{"username":"ola.n","pin":"abcd"}`,
+	} {
+		if code, body := login(bad); code != http.StatusBadRequest {
+			t.Errorf("body %s: status = %d (%s), want 400", bad, code, body)
+		}
+	}
+}
+
+// TestLoginOnlyTransportsJSON: a GET (or any non-POST) must not reach the
+// handler, and CORS stays limited to POST/GET + Content-Type (the login body
+// carries the credentials, so no custom headers are needed cross-origin).
+func TestLoginMethodAndCORS(t *testing.T) {
+	ts, _ := newTestServer(Config{AllowedOrigins: []string{"*"}})
+	defer ts.Close()
+
+	code, _, _ := get(t, ts, "/api/login")
+	if code != http.StatusMethodNotAllowed && code != http.StatusNotFound {
+		t.Errorf("GET /api/login = %d, want 405/404", code)
+	}
+
+	req, _ := http.NewRequest(http.MethodOptions, ts.URL+"/api/login", nil)
+	req.Header.Set("Origin", "https://example.com")
+	code, _, hdr := doRequest(t, ts, req)
+	if code != http.StatusNoContent {
+		t.Fatalf("preflight = %d", code)
+	}
+	if got := hdr.Get("Access-Control-Allow-Headers"); !strings.Contains(got, "Content-Type") {
+		t.Errorf("Allow-Headers = %q, want Content-Type", got)
+	}
+	if got := hdr.Get("Access-Control-Allow-Methods"); !strings.Contains(got, "POST") {
+		t.Errorf("Allow-Methods = %q, want POST", got)
+	}
+}
+
+// storedSubmissionResponse is the answer of POST .../submissions.
+type storedSubmissionResponse struct {
+	ID       int64 `json:"id"`
+	Received int   `json:"received"`
+	Updated  bool  `json:"updated"`
+}
+
+// TestResubmissionReplacesTheVotersVote covers the "tylko najnowszy głos"
+// rule: sending again with the same voter name replaces that voter's earlier
+// submission (votes, points and all) instead of appending a second one that
+// would double-count in totals and statistics.
+func TestResubmissionReplacesTheVotersVote(t *testing.T) {
+	ctx := context.Background()
+	ts, st := newTestServer(Config{})
+	defer ts.Close()
+
+	post := func(body string) (int, string) {
+		t.Helper()
+		code, respBody, _ := postJSON(t, ts, vKeyURL, body)
+		return code, respBody
+	}
+
+	// First vote: a > b, c unranked.
+	if code, body := post(`{"voter":"Ala","ranked":[{"id":"aaaaaaaaaaa","artist":"A","title":"T"},{"id":"bbbbbbbbbbb","artist":"B","title":"U"}],"unranked":[{"id":"ccccccccccc","artist":"C","title":"V"}]}`); code != http.StatusCreated {
+		t.Fatalf("first vote: status = %d, body = %s", code, body)
+	}
+	var created storedSubmissionResponse
+	// Second vote from the same name: b > c only.
+	code, body := post(`{"voter":"Ala","ranked":[{"id":"bbbbbbbbbbb","artist":"B","title":"U"},{"id":"ccccccccccc","artist":"C","title":"V"}],"unranked":[]}`)
+	if code != http.StatusCreated {
+		t.Fatalf("second vote: status = %d, body = %s", code, body)
+	}
+	if err := json.Unmarshal([]byte(body), &created); err != nil {
+		t.Fatalf("bad JSON: %v (%s)", err, body)
+	}
+	if !created.Updated {
+		t.Errorf("second vote answered updated=false, want true (it replaced the first)")
+	}
+
+	// Exactly one submission, holding the newest points and nothing stale.
+	subs, err := st.ListSubmissions(ctx, testKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(subs) != 1 {
+		t.Fatalf("stored %d submissions, want 1 (the second vote replaces the first): %+v", len(subs), subs)
+	}
+	if subs[0].ID != created.ID {
+		t.Errorf("kept submission %d, want the newest (%d)", subs[0].ID, created.ID)
+	}
+	votes := subs[0].Votes
+	if len(votes) != 2 {
+		t.Fatalf("kept %d votes, want the 2 of the newest ranking: %+v", len(votes), votes)
+	}
+	if votes[0].VideoID != "bbbbbbbbbbb" || votes[0].Position == nil || *votes[0].Position != 1 || votes[0].Points != 12 {
+		t.Errorf("votes[0] = %+v, want b first with 12", votes[0])
+	}
+	if votes[1].VideoID != "ccccccccccc" || votes[1].Points != 10 {
+		t.Errorf("votes[1] = %+v, want c second with 10", votes[1])
+	}
+
+	// Totals count the newest vote only: no double counting.
+	_, totalsBody, _ := get(t, ts, "/api/votings/"+testKey+"/totals")
+	var totals struct {
+		Totals []struct {
+			ID     string `json:"id"`
+			Points int    `json:"points"`
+		} `json:"totals"`
+	}
+	if err := json.Unmarshal([]byte(totalsBody), &totals); err != nil {
+		t.Fatalf("bad JSON: %v (%s)", err, totalsBody)
+	}
+	want := map[string]int{"bbbbbbbbbbb": 12, "ccccccccccc": 10}
+	if len(totals.Totals) != len(want) {
+		t.Fatalf("totals = %+v, want only the newest ranking's songs", totals.Totals)
+	}
+	for _, entry := range totals.Totals {
+		if entry.Points != want[entry.ID] {
+			t.Errorf("%s = %d points, want %d", entry.ID, entry.Points, want[entry.ID])
+		}
+	}
+	if _, stale := want["aaaaaaaaaaa"]; stale {
+		t.Error("test bug: a must not be in the newest ranking")
+	}
+	for _, entry := range totals.Totals {
+		if entry.ID == "aaaaaaaaaaa" {
+			t.Errorf("totals still count the replaced vote for a: %+v", entry)
+		}
+	}
+
+	// The voter history shows the single current submission.
+	_, histBody, _ := get(t, ts, "/api/votings/"+testKey+"/voters/Ala")
+	var hist struct {
+		Count       int `json:"count"`
+		Submissions []struct {
+			ID int64 `json:"id"`
+		} `json:"submissions"`
+	}
+	if err := json.Unmarshal([]byte(histBody), &hist); err != nil {
+		t.Fatalf("bad JSON: %v (%s)", err, histBody)
+	}
+	if hist.Count != 1 || len(hist.Submissions) != 1 || hist.Submissions[0].ID != created.ID {
+		t.Errorf("history = %+v, want the one current submission %d", hist, created.ID)
+	}
+
+	// A different voter appends a second submission: two rows, two counts.
+	bobCode, bobBody := post(`{"voter":"Bob","ranked":[{"id":"aaaaaaaaaaa","artist":"A","title":"T"}],"unranked":[]}`)
+	if bobCode != http.StatusCreated {
+		t.Fatalf("other voter: status = %d, body = %s", bobCode, bobBody)
+	}
+	var bob storedSubmissionResponse
+	if err := json.Unmarshal([]byte(bobBody), &bob); err != nil {
+		t.Fatal(err)
+	}
+	if bob.Updated {
+		t.Errorf("a new voter's first vote answered updated=true")
+	}
+	subs, _ = st.ListSubmissions(ctx, testKey)
+	if len(subs) != 2 {
+		t.Errorf("stored %d submissions, want 2 (one per voter)", len(subs))
+	}
+}
+
+// TestResubmissionAccountRule covers the account half of "newest wins": an
+// account replaces its own earlier rows whatever voter name it used, and never
+// touches another voter's rows — while an anonymous submission cannot delete a
+// registered voter's row by typing their display name.
+func TestResubmissionAccountRule(t *testing.T) {
+	ctx := context.Background()
+	ts, st := newTestServer(Config{})
+	defer ts.Close()
+
+	// A registered voter votes, then votes again under another display name.
+	if code, body := submitWithAccount(t, ts, "aaaaaaaaaaa", "ola.n", "1234", "Ola", "aaaaaaaaaaa"); code != http.StatusCreated {
+		t.Fatalf("first account vote: %d %s", code, body)
+	}
+	if code, body := submitWithAccount(t, ts, "aaaaaaaaaaa", "ola.n", "1234", "Ola Nowak", "aaaaaaaaaaa"); code != http.StatusCreated {
+		t.Fatalf("second account vote: %d %s", code, body)
+	}
+	subs, err := st.ListSubmissions(ctx, "aaaaaaaaaaa")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(subs) != 1 {
+		t.Fatalf("stored %d submissions, want 1 (the account replaced its own row): %+v", len(subs), subs)
+	}
+	if subs[0].Voter != "Ola Nowak" {
+		t.Errorf("kept voter = %q, want the newest display name", subs[0].Voter)
+	}
+
+	// An anonymous voter typing that account's display name must not delete it.
+	if anonCode, anonBody, _ := postJSON(t, ts, "/api/votings/aaaaaaaaaaa/submissions",
+		`{"voter":"Ola Nowak","ranked":[{"id":"aaaaaaaaaaa","artist":"A","title":"T"}],"unranked":[]}`); anonCode != http.StatusCreated {
+		t.Fatalf("anonymous vote: %d %s", anonCode, anonBody)
+	}
+	subs, _ = st.ListSubmissions(ctx, "aaaaaaaaaaa")
+	if len(subs) != 2 {
+		t.Fatalf("stored %d submissions, want 2 (the account's row survives): %+v", len(subs), subs)
+	}
+	if subs[0].UserID != "ola.n" {
+		t.Errorf("account row = %+v, want it kept and unchanged", subs[0])
+	}
+
+	// The account then votes once more: it replaces its own row plus the
+	// anonymous row of the same name (the same person before logging in), and
+	// leaves the other voter's row alone.
+	if code, body := submitWithAccount(t, ts, "aaaaaaaaaaa", "ola.n", "1234", "Ola Nowak", "aaaaaaaaaaa"); code != http.StatusCreated {
+		t.Fatalf("third account vote: %d %s", code, body)
+	}
+	subs, _ = st.ListSubmissions(ctx, "aaaaaaaaaaa")
+	if len(subs) != 1 {
+		t.Fatalf("stored %d submissions, want 1 after the account voted again: %+v", len(subs), subs)
+	}
+	if subs[0].UserID != "ola.n" || subs[0].Voter != "Ola Nowak" {
+		t.Errorf("kept = %+v, want the account's newest row", subs[0])
+	}
+
+	// A different account with the same display name is never deleted by it.
+	if code, body := submitWithAccount(t, ts, "aaaaaaaaaaa", "ola.two", "1234", "Ola Nowak", "aaaaaaaaaaa"); code != http.StatusCreated {
+		t.Fatalf("other account vote: %d %s", code, body)
+	}
+	if code, body := submitWithAccount(t, ts, "aaaaaaaaaaa", "ola.n", "1234", "Ola Nowak", "aaaaaaaaaaa"); code != http.StatusCreated {
+		t.Fatalf("fourth account vote: %d %s", code, body)
+	}
+	subs, _ = st.ListSubmissions(ctx, "aaaaaaaaaaa")
+	var accounts []string
+	for _, sub := range subs {
+		accounts = append(accounts, sub.UserID)
+	}
+	if len(subs) != 2 || accounts[0] != "ola.two" && accounts[1] != "ola.two" {
+		t.Errorf("submissions = %+v, want one row per account (ola.n and ola.two)", subs)
 	}
 }

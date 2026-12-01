@@ -90,9 +90,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/votings/{votingKey}/submissions", s.handleListSubmissions)
 	mux.HandleFunc("GET /api/votings/{votingKey}/totals", s.handleTotals)
 	mux.HandleFunc("GET /api/votings/{votingKey}/voters/{voterName}", s.handleVoterHistory)
-	// The home page's public list of votings still accepting votes. The
-	// literal path is more specific than the {votingKey} patterns above.
+	// The home page's public lists of votings: still accepting votes, and
+	// already closed. The literal paths are more specific than the
+	// {votingKey} patterns above.
 	mux.HandleFunc("GET /api/votings/open", s.handleOpenVotings)
+	mux.HandleFunc("GET /api/votings/recent", s.handleRecentVotings)
 	mux.HandleFunc("GET /healthz", s.handleHealth)
 	// Eurovision reference data: JSON search for the create-wizard picker
 	// and the server-rendered browse pages.
@@ -120,13 +122,51 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /stats/{code}/delete/confirm", s.handleStatsDelete)
 	mux.HandleFunc("GET /v/{code}", s.handleShortLink) // public short link, works regardless of STATIC_DIR
 	mux.HandleFunc("GET /me", s.handleMe)              // personal dashboard, always on
+	// The SPA's "Zaloguj się" panel: verifies a username + PIN pair so the
+	// voting dialog can reuse that account (JSON, no cookie — the SPA keeps
+	// the credentials for the tab).
+	mux.HandleFunc("POST /api/login", s.handleLogin)
 	if s.staticDir != "" {
-		mux.Handle("/", http.FileServer(http.Dir(s.staticDir)))
+		mux.Handle("/", s.staticHandler())
 	}
 	if len(s.allowedOrigins) > 0 {
 		return s.withCORS(mux)
 	}
 	return mux
+}
+
+// staticHandler serves STATIC_DIR with revalidation forced on the SPA's own
+// assets. Without Cache-Control a browser happily keeps index.html and app.js
+// from a previous deploy (it has no ETag to compare), which showed up as a
+// stale page after a release. `no-cache` stores them but revalidates every
+// time, so http.FileServer's Last-Modified answers the usual 304 and nothing
+// is re-downloaded unless it changed: the entry HTML (`/`, `*.html`) and the
+// JS/CSS bundles (`/js/…`, `/css/…`) get the header; any other file in the
+// directory keeps the default caching.
+func (s *Server) staticHandler() http.Handler {
+	files := http.FileServer(http.Dir(s.staticDir))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if needsRevalidation(r.URL.Path) {
+			w.Header().Set("Cache-Control", "no-cache")
+		}
+		files.ServeHTTP(w, r)
+	})
+}
+
+// needsRevalidation reports whether a static path is one of the SPA's own
+// entry points or bundles: its HTML, its JavaScript and its stylesheets.
+func needsRevalidation(path string) bool {
+	switch {
+	case path == "" || path == "/":
+		return true
+	case strings.HasSuffix(path, ".html"):
+		return true
+	case strings.HasPrefix(path, "/js/"):
+		return true
+	case strings.HasPrefix(path, "/css/"):
+		return true
+	}
+	return false
 }
 
 // --- request / response shapes -------------------------------------------
@@ -147,9 +187,13 @@ type submissionRequest struct {
 	Pin      string      `json:"pin"`      // optional: account PIN, together with username
 }
 
+// createSubmissionResponse is the answer to a stored submission. Updated
+// marks the "newest wins" case: the voter had already voted in this voting and
+// their earlier submission was replaced, not added to.
 type createSubmissionResponse struct {
 	ID       int64 `json:"id"`
 	Received int   `json:"received"`
+	Updated  bool  `json:"updated"`
 }
 
 // submissionResponse is one stored submission as the API serves it: the
@@ -313,7 +357,7 @@ func (s *Server) handleCreateSubmission(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 
-	id, _, err := s.store.CreateSubmission(r.Context(), key, req.Code, acct, sub)
+	stored, err := s.store.CreateSubmission(r.Context(), key, req.Code, acct, sub)
 	if errors.Is(err, store.ErrInvalidPin) {
 		writeError(w, http.StatusUnauthorized, "invalid pin")
 		return
@@ -322,7 +366,11 @@ func (s *Server) handleCreateSubmission(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusInternalServerError, "failed to store submission")
 		return
 	}
-	writeJSON(w, http.StatusCreated, createSubmissionResponse{ID: id, Received: len(sub.Ranked)})
+	writeJSON(w, http.StatusCreated, createSubmissionResponse{
+		ID:       stored.ID,
+		Received: len(sub.Ranked),
+		Updated:  stored.Replaced,
+	})
 }
 
 // handleVoterHistory returns one voter's submissions for a voting key,
@@ -361,8 +409,21 @@ func (s *Server) handleVoterHistory(w http.ResponseWriter, r *http.Request) {
 // vote data — just enough for the SPA home page to link to them.
 func (s *Server) handleOpenVotings(w http.ResponseWriter, r *http.Request) {
 	votings, err := s.store.OpenVotings(r.Context())
+	writeVotingList(w, votings, err, "failed to list open votings")
+}
+
+// handleRecentVotings serves the closed half of that list: votings whose
+// deadline has passed, the most recently closed first. The stats panel of a
+// closed voting is public (no PIN), which is why the home page links to it.
+func (s *Server) handleRecentVotings(w http.ResponseWriter, r *http.Request) {
+	votings, err := s.store.RecentVotings(r.Context())
+	writeVotingList(w, votings, err, "failed to list recent votings")
+}
+
+// writeVotingList renders one public voting list (open or recent) as JSON.
+func writeVotingList(w http.ResponseWriter, votings []store.ListedVoting, err error, failure string) {
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to list open votings")
+		writeError(w, http.StatusInternalServerError, failure)
 		return
 	}
 	out := openVotingsResponse{Votings: make([]openVotingEntry, 0, len(votings))}

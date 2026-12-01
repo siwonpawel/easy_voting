@@ -1,15 +1,31 @@
 package api
 
 import (
+	"encoding/json"
 	"errors"
 	"html/template"
 	"net/http"
+	"strings"
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
 
 	"easy-voting/backend/internal/store"
 )
+
+// loginRequest is the JSON body of POST /api/login.
+type loginRequest struct {
+	Username string `json:"username"`
+	Pin      string `json:"pin"`
+}
+
+// loginResponse is the account the SPA keeps for the browser tab. It never
+// carries the PIN or the hash: the SPA resends the PIN it already has with
+// every submission, and the store verifies it again there.
+type loginResponse struct {
+	Username    string `json:"username"`
+	DisplayName string `json:"displayName"`
+}
 
 // meRealm is the Basic auth challenge for the personal dashboard.
 const meRealm = `Basic realm="easy-voting-user"`
@@ -79,6 +95,40 @@ type meData struct {
 	Username    string
 	DisplayName string
 	Submissions []meSubmission
+}
+
+// handleLogin verifies a username + PIN pair for the SPA's "Zaloguj się" panel
+// and answers the account's username and display name. There is no token and
+// no cookie: the SPA keeps the credentials for the tab and posts them again
+// with every vote, where the store re-verifies them (a wrong PIN still fails
+// with 401 and stores nothing). Unknown usernames and wrong PINs answer the
+// same 401 so the endpoint cannot enumerate accounts.
+func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
+	var req loginRequest
+	body := http.MaxBytesReader(w, r.Body, maxBodyBytes)
+	if err := json.NewDecoder(body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	username := strings.TrimSpace(req.Username)
+	if !usernamePattern.MatchString(username) || !pinPattern.MatchString(req.Pin) {
+		writeError(w, http.StatusBadRequest, "invalid username or pin")
+		return
+	}
+	auth, err := s.store.GetUserAuth(r.Context(), username)
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusUnauthorized, "invalid username or pin")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to load user")
+		return
+	}
+	if bcrypt.CompareHashAndPassword([]byte(auth.PinHash), []byte(req.Pin)) != nil {
+		writeError(w, http.StatusUnauthorized, "invalid username or pin")
+		return
+	}
+	writeJSON(w, http.StatusOK, loginResponse{Username: auth.Username, DisplayName: auth.DisplayName})
 }
 
 // handleMe renders the personal dashboard behind browser-native Basic auth
