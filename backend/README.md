@@ -80,6 +80,18 @@ env vars are gone and `/dashboard` returns 404. The organizer side is:
   network, put it behind a reverse proxy / network restriction — anyone who
   can reach it can create votings.
 
+Step 1 offers **two creation modes**, picked with a radio pair at the top of the
+form: **"Zwykłe"** (the default) is exactly the flow above — the Filmy textarea
+plus the ESC search picker that appends lines to it — while **"Eurowizja"**
+hides the textarea and replaces it with a list builder whose songs can only come
+from `/api/esc/search` (entries without a YouTube link are disabled, clicking a
+suggestion appends the usual line to the hidden textarea, duplicates of the same
+country and year are refused, and every row can be removed again). Both modes
+post the same `videos` field, so preview and persist are untouched, and the
+radios carry no `name` at all — the server never learns (or cares) which mode
+was used. Without JavaScript the second mode is inert: it shows only a hint
+that it needs JavaScript and the wizard keeps working in the ordinary way.
+
 ### Line format (Filmy textarea)
 
 ```

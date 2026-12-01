@@ -1083,3 +1083,42 @@ func TestCreatePageHasESCPicker(t *testing.T) {
 		t.Error("esc-query input should have no name attribute")
 	}
 }
+
+// TestCreatePageModes checks the second creation mode: the mode radios, the
+// esc list-builder markup and the no-JavaScript hint. Both modes post the same
+// videos field, so the radios must never be submitted themselves.
+func TestCreatePageModes(t *testing.T) {
+	ts, _ := newTestServer(Config{ESCStore: newESCFake()})
+	defer ts.Close()
+
+	status, body, _ := get(t, ts, "/create")
+	if status != http.StatusOK {
+		t.Fatalf("status = %d", status)
+	}
+	for _, want := range []string{
+		"Zwykłe",
+		"Eurowizja",
+		`id="mode-custom"`,
+		`id="mode-esc"`,
+		`id="custom-fields"`,
+		`<div id="esc-builder" class="mode-panel esc-builder" hidden>`,
+		`id="esc-mode-query"`,
+		`id="esc-mode-results"`,
+		`id="esc-mode-list"`,
+		`id="esc-mode-count"`,
+		`id="esc-mode-error"`,
+		"Dodaj co najmniej jeden utwór",
+		"Tryb Eurowizja wymaga JavaScriptu — użyj trybu zwykłego.",
+		`name="videos"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("create page missing %q", want)
+		}
+	}
+	// The mode radios and the builder input add nothing to the posted form.
+	for _, unwanted := range []string{`name="mode"`, `name="esc-mode-query"`} {
+		if strings.Contains(body, unwanted) {
+			t.Errorf("create page must not contain %q", unwanted)
+		}
+	}
+}
