@@ -440,38 +440,51 @@ func escHostLabel(y store.ESCContestYear, names map[string]string) string {
 // with a final place, best place first), the semi-final tables (by sf_num,
 // 0 = the single semi-final of 2004-2007) and the plain line-up (entries with
 // no place at all, e.g. the cancelled 2020 edition, whose entries carry only
-// the semi-final allocation drawn before it was called off).
+// the semi-final allocation drawn before it was called off). A qualifier
+// carries BOTH results: it appears in the final table AND in its semi-final
+// table, so each semi shows its full line-up of 15/16 entries.
 func groupESCEntries(entries []store.ESCEntry) ([]escYearEntry, []escYearSection, []escYearEntry) {
 	var final []escYearEntry
 	var songs []escYearEntry
 	semis := map[int][]escYearEntry{}
 	for _, e := range entries {
-		row := escYearEntry{
+		base := escYearEntry{
 			Country:    escCountryName(e),
 			Performer:  e.Performer,
 			Song:       e.Song,
 			YouTubeURL: e.YouTubeURL,
 			HasYouTube: e.HasYouTube,
 		}
-		switch {
-		case e.PlaceFinal != nil:
+		inFinal := e.PlaceFinal != nil
+		if inFinal {
+			row := base
 			row.Place = escIntLabel(e.PlaceFinal)
 			row.IsWinner = row.Place == "1"
 			row.Points = escIntLabel(e.PointsFinal)
 			row.Tele = escIntLabel(e.PointsTeleFinal)
 			row.Jury = escIntLabel(e.PointsJuryFinal)
 			final = append(final, row)
-		case e.SFNum != nil && e.PlaceSF != nil:
+		}
+		inSemi := e.SFNum != nil && e.PlaceSF != nil
+		if inSemi {
+			row := base
 			row.Place = escIntLabel(e.PlaceSF)
 			row.SFPoints = escIntLabel(e.PointsSF)
 			semis[*e.SFNum] = append(semis[*e.SFNum], row)
-		default:
-			songs = append(songs, row)
+		}
+		if !inFinal && !inSemi {
+			songs = append(songs, base)
 		}
 	}
 	// The store already orders by place, but the final table must not depend
 	// on that: a stable sort keeps tied places (1969: four firsts) together.
 	sort.SliceStable(final, func(i, j int) bool { return escPlaceLess(final[i].Place, final[j].Place) })
+	// The store orders final places first, so each semi table must be
+	// re-sorted by its own semi-final place (ties keep the store order).
+	for n := range semis {
+		rows := semis[n]
+		sort.SliceStable(rows, func(i, j int) bool { return escPlaceLess(rows[i].Place, rows[j].Place) })
+	}
 
 	nums := make([]int, 0, len(semis))
 	for n := range semis {

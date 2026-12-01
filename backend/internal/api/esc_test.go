@@ -60,6 +60,7 @@ func newESCFake() *escFake {
 			{Year: 2023, CountryCode: "se", NameEN: "Sweden", NamePL: "Szwecja", Performer: "Loreen",
 				Song: "Tattoo", PlaceContest: intPtr(1), PlaceFinal: intPtr(1), PointsFinal: intPtr(583),
 				PointsTeleFinal: intPtr(243), PointsJuryFinal: intPtr(340),
+				SFNum: intPtr(1), PlaceSF: intPtr(2), PointsSF: intPtr(135),
 				YouTubeURL: "https://youtube.com/watch?v=P00HMxdsVZI", HasYouTube: true},
 			{Year: 2023, CountryCode: "fi", NameEN: "Finland", NamePL: "Finlandia", Performer: "Käärijä",
 				Song: "Cha Cha Cha", PlaceContest: intPtr(2), PlaceFinal: intPtr(2), PointsFinal: intPtr(526),
@@ -533,12 +534,29 @@ func TestESCYearPage(t *testing.T) {
 		"Tattoo", "Loreen", "583", "243", "340",
 		"Solo", "Blanka", "93", "81", "12",
 		"Burning Daylight", "Półfinał 1", "13", // semi-finalist, rów without final place
+		"135", // Loreen's semi-final points, next to her final row data
 		`href="https://youtube.com/watch?v=P00HMxdsVZI"`, "YouTube",
 		`href="/esc"`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("body missing %q", want)
 		}
+	}
+	// Qualifiers appear in BOTH tables: Loreen has a final row and a
+	// Półfinał 1 row (135 = her semi-final points total).
+	if got := strings.Count(body, "Tattoo"); got != 2 {
+		t.Errorf("Loreen should be in the final and the semi table, got %d mentions of \"Tattoo\"", got)
+	}
+	// The semi table is ordered by its own places: Loreen (2nd in SF1)
+	// before Mia Nicolai & Dion Cooper (13th in SF1).
+	semiAt := strings.Index(body, "<h3>Półfinał 1</h3>")
+	if semiAt < 0 {
+		t.Fatalf("no Półfinał 1 section")
+	}
+	lorenSF := strings.Index(body[semiAt:], "Loreen")
+	nlSF := strings.Index(body[semiAt:], "Burning Daylight")
+	if lorenSF < 0 || nlSF < 0 || lorenSF > nlSF {
+		t.Errorf("semi-final table not ordered by semi place (Loreen at %d, Burning Daylight at %d)", lorenSF, nlSF)
 	}
 	// The final table is ordered by place: Loreen (1) before Blanka (19).
 	if strings.Index(body, "Loreen") > strings.Index(body, "Blanka") {
