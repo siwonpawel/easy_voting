@@ -345,7 +345,7 @@ function renderSandbox() {
   els.sandboxSummary.textContent = `${count} ${polishPlural(count, [
     'piosenka',
     'piosenki',
-    'piosnek',
+    'piosenek',
   ])} w kolejce`;
 
   if (count === 0) {
