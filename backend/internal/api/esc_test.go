@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -1329,19 +1330,19 @@ func TestESCCountryPage(t *testing.T) {
 		`<span class="esc-stat-label">Średnie miejsce w finale</span><span class="esc-stat-value">10,0</span>`,
 		`<span class="esc-stat-label">Punkty w finale (razem)</span><span class="esc-stat-value">393</span>`,
 		`<span class="esc-stat-label">Średnia punktów na finał</span><span class="esc-stat-value">196,5</span>`,
-		// Four canvases with aria-labels and fixed heights.
-		`id="esc-country-points"`, `id="esc-country-places"`,
+		// Three canvases with aria-labels and fixed heights: one merged
+		// per-year chart plus the two average-vote charts.
+		`id="esc-country-results"`,
 		`id="esc-country-received"`, `id="esc-country-given"`,
-		`role="img" aria-label="Punkty w finale według roku — Polska"`,
-		`role="img" aria-label="Miejsce w finale według roku — Polska"`,
+		`role="img" aria-label="Wyniki w finale według roku — Polska"`,
 		`role="img" aria-label="Średnia punktów otrzymanych od krajów — Polska"`,
-		`style="height: 320px"`,
-		"Punkty w finale według roku", "Miejsce w finale według roku",
+		`style="height: 360px"`,
+		"Wyniki w finale według roku",
 		"Średnia punktów otrzymanych od krajów (cała historia)",
 		"Średnia punktów przyznanych krajom (cała historia)",
 		`src="/js/vendor/chart.umd.js"`,
-		// The per-year charts run over every edition, null where Poland was
-		// not in the final (1956, 1969, the cancelled 2020, 2022).
+		// The merged chart runs over every edition, null where Poland was not
+		// in the final (1956, 1969, the cancelled 2020, 2022).
 		`"labels":["1956","1969","2020","2021","2022","2023"]`,
 		`"points":[null,null,null,300,null,93]`,
 		`"places":[null,null,null,1,null,19]`,
@@ -1351,8 +1352,12 @@ func TestESCCountryPage(t *testing.T) {
 		// The average-vote charts, Polish labels first.
 		`"labels":["Szwecja","Niemcy"],"averages":[8.5,2],"votes":[4,2]`,
 		`"labels":["Szwecja"],"averages":[10],"votes":[2]`,
-		// The reverse place axis.
-		`reverse: true, min: 1`,
+		// One Chart instance, two datasets on two axes: the points bars on the
+		// left axis and the place line on the reversed right one.
+		`label: "Punkty w finale"`, `label: "Miejsce w finale"`,
+		`yAxisID: "y"`, `yAxisID: "y2"`, `type: "line"`,
+		`y2: { position: "right", reverse: true, min: 1`,
+		`interaction: { mode: "index", intersect: false }`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("country page missing %q", want)
@@ -1404,10 +1409,10 @@ func TestESCCountryPageWithoutEntries(t *testing.T) {
 			t.Errorf("wld page missing %q", want)
 		}
 	}
-	// No entries: no summary values and no per-year canvases at all.
+	// No entries: no summary values and no per-year canvas at all.
 	for _, unwanted := range []string{
-		`class="esc-stat-value"`, `id="esc-country-points"`,
-		`id="esc-country-places"`, `id="esc-country-received"`,
+		`class="esc-stat-value"`, `id="esc-country-results"`,
+		`id="esc-country-received"`,
 	} {
 		if strings.Contains(body, unwanted) {
 			t.Errorf("wld page must not show %q", unwanted)
@@ -1470,6 +1475,84 @@ func TestESCCountryLinks(t *testing.T) {
 	// both rows link to the same page.
 	if got := strings.Count(year, `href="/esc/country/se"`); got < 2 {
 		t.Errorf("Sweden links = %d, want the final and semi tables", got)
+	}
+}
+
+// The merged per-year chart only exists for countries with a final result, and
+// it carries points and places separately: a place-only or a points-only entry
+// still plots the half it has.
+func TestESCCountryResultsGating(t *testing.T) {
+	years := []store.ESCContestYear{{Year: 2023}, {Year: 2022}, {Year: 2021}, {Year: 2020}}
+
+	// No entries, and entries without any final result: nothing to draw.
+	if raw := escCountryResults(nil, years); raw != "" {
+		t.Errorf("no entries: %q, want no chart", raw)
+	}
+	semiOnly := []store.ESCEntry{
+		{Year: 2021, CountryCode: "pl", NamePL: "Polska", Performer: "Rafał", Song: "The Ride",
+			SFNum: intPtr(2), PlaceSF: intPtr(14)},
+	}
+	if raw := escCountryResults(semiOnly, years); raw != "" {
+		t.Errorf("semi-final only: %q, want no chart", raw)
+	}
+
+	// A finalist: the points and the place of its edition, nulls elsewhere, and
+	// the full edition axis oldest first (the store returns it newest first).
+	var got escCountryResultsData
+	raw := escCountryResults([]store.ESCEntry{{
+		Year: 2022, CountryCode: "pl", NamePL: "Polska", Performer: "Ochman", Song: "River",
+		PlaceFinal: intPtr(12), PointsFinal: intPtr(151),
+	}}, []store.ESCContestYear{{Year: 2023}, {Year: 2022}, {Year: 2021}, {Year: 2020}})
+	if raw == "" {
+		t.Fatal("no chart data for a finalist")
+	}
+	if err := json.Unmarshal([]byte(raw), &got); err != nil {
+		t.Fatalf("chart json %s: %v", raw, err)
+	}
+	if strings.Join(got.Labels, ",") != "2020,2021,2022,2023" {
+		t.Errorf("labels = %v, want the editions oldest first", got.Labels)
+	}
+	if len(got.Points) != 4 || len(got.Places) != 4 || len(got.Notes) != 4 {
+		t.Fatalf("datasets = %d/%d/%d, want one slot per edition", len(got.Points), len(got.Places), len(got.Notes))
+	}
+	if got.Points[2] == nil || *got.Points[2] != 151 || got.Places[2] == nil || *got.Places[2] != 12 {
+		t.Errorf("2022 = points %v place %v, want 151/12", got.Points[2], got.Places[2])
+	}
+	if got.Points[0] != nil || got.Places[0] != nil || got.Notes[0] != nil {
+		t.Errorf("2020 must stay empty, got points %v place %v note %v", got.Points[0], got.Places[0], got.Notes[0])
+	}
+	if got.Notes[2] == nil || *got.Notes[2] != "Ochman – River · 12. miejsce" {
+		t.Errorf("2022 note = %v", got.Notes[2])
+	}
+}
+
+// A country that competed but never reached a final gets the short notice where
+// the merged chart would be, not an empty canvas.
+func TestESCCountryResultsNotice(t *testing.T) {
+	entries := []store.ESCEntry{
+		{Year: 2021, CountryCode: "pl", NamePL: "Polska", Performer: "Rafał", Song: "The Ride",
+			SFNum: intPtr(2), PlaceSF: intPtr(14)},
+	}
+	var buf bytes.Buffer
+	if err := escCountryTemplate.Execute(&buf, escCountryData{
+		Code:       "pl",
+		Name:       "Polska",
+		HasEntries: true,
+		Stats:      escCountryStats(entries),
+		ResultsH:   escCountryResultsH,
+		HasCharts:  true,
+	}); err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	body := buf.String()
+	if !strings.Contains(body, "Wyniki w finale według roku") {
+		t.Error("results section missing")
+	}
+	if !strings.Contains(body, "Ten kraj nie ma żadnego wyniku w finale w bazie") {
+		t.Error("no notice for a country without final results")
+	}
+	if strings.Contains(body, `id="esc-country-results"`) {
+		t.Error("an empty canvas is rendered instead of the notice")
 	}
 }
 

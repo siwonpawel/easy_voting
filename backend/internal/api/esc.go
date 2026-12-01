@@ -959,9 +959,9 @@ var escYearTemplate = template.Must(template.New("escYear").Parse(`<!DOCTYPE htm
 
 // --- country statistics page -------------------------------------------------
 
-// escCountryYearChartH is the pixel height of each of the two per-year charts
-// (the edition axis is the same in both).
-const escCountryYearChartH = 320
+// escCountryResultsH is the pixel height of the merged per-year chart (points
+// bars on the left axis, the place line on its own right axis).
+const escCountryResultsH = 360
 
 // escCountryVoteTop is how many countries the average-vote charts draw before
 // merging the tail into one "Pozostałe (n)" bar.
@@ -983,21 +983,21 @@ type escCountryOption struct {
 type escCountryData struct {
 	Code         string // dataset code, to preselect it in the jump form
 	Name         string // Polish country name
+	HasEntries   bool   // the country competed at least once
 	Stats        []escCountryStat
 	Countries    []escCountryOption
-	YearJSON     template.JS // both per-year charts: every edition on the x axis
+	ResultsJSON  template.JS // points + place per edition, every edition on the x axis
 	VoteReceived template.JS // average points this country received per country
 	VoteGiven    template.JS // average points it gave per country
-	PointsH      int         // pixel heights of the four canvases
-	PlacesH      int
+	ResultsH     int         // pixel heights of the three canvases
 	ReceivedH    int
 	GivenH       int
 	HasCharts    bool
 }
 
-// escCountryTemplate renders one country's statistics: a summary row, the two
-// per-year charts (points and places, over every edition) and the two average
-// vote charts.
+// escCountryTemplate renders one country's statistics: a summary row, the
+// merged per-year chart (points and places, over every edition) and the two
+// average vote charts.
 var escCountryTemplate = template.Must(template.New("escCountry").Parse(`<!DOCTYPE html>
 <html lang="pl">
 <head>
@@ -1033,7 +1033,7 @@ var escCountryTemplate = template.Must(template.New("escCountry").Parse(`<!DOCTY
 
 <section>
   <h3>Statystyki</h3>
-  {{if .Stats}}
+  {{if .HasEntries}}
   <ul class="esc-stats">
     {{range .Stats}}<li><span class="esc-stat-label">{{.Label}}</span><span class="esc-stat-value">{{.Value}}</span></li>{{end}}
   </ul>
@@ -1042,16 +1042,15 @@ var escCountryTemplate = template.Must(template.New("escCountry").Parse(`<!DOCTY
   {{end}}
 </section>
 
-{{if .YearJSON}}
+{{if .HasEntries}}
 <section>
-  <h3>Punkty w finale według roku</h3>
-  <p class="hint">Punkty zdobyte w finale w każdym roku — oś pokrywa wszystkie edycje, także te bez udziału. Lata bez finału (brak udziału, brak awansu, odwołane 2020) zostają puste. Wymaga JavaScriptu.</p>
-  <div class="esc-chart" style="height: {{.PointsH}}px"><canvas id="esc-country-points" role="img" aria-label="Punkty w finale według roku — {{.Name}}"></canvas></div>
-</section>
-<section>
-  <h3>Miejsce w finale według roku</h3>
-  <p class="hint">Miejsce zdobyte w finale w każdym roku; oś jest odwrócona, więc pierwsze miejsce jest na górze. Wymaga JavaScriptu.</p>
-  <div class="esc-chart" style="height: {{.PlacesH}}px"><canvas id="esc-country-places" role="img" aria-label="Miejsce w finale według roku — {{.Name}}"></canvas></div>
+  <h3>Wyniki w finale według roku</h3>
+  {{if .ResultsJSON}}
+  <p class="hint">Punkty w finale (słupki, lewa oś) i miejsce w finale (linia, prawa oś — odwrócona, więc pierwsze miejsce jest na górze) w każdym roku. Oś pokrywa wszystkie edycje, także te bez udziału; lata bez finału (brak udziału, brak awansu, odwołane 2020) zostają puste. Wymaga JavaScriptu.</p>
+  <div class="esc-chart" style="height: {{.ResultsH}}px"><canvas id="esc-country-results" role="img" aria-label="Wyniki w finale według roku — {{.Name}}"></canvas></div>
+  {{else}}
+  <p class="hint">Ten kraj nie ma żadnego wyniku w finale w bazie — w edycjach, w których startował, zatrzymał się w półfinale.</p>
+  {{end}}
 </section>
 {{end}}
 
@@ -1088,51 +1087,55 @@ var escCountryTemplate = template.Must(template.New("escCountry").Parse(`<!DOCTY
   {{if .VoteGiven}}
   var given = {{.VoteGiven}};
   {{end}}
-  {{if .YearJSON}}
-  var years = {{.YearJSON}};
-  /* Tooltip line of one edition: "wykonawca – tytuł · 3. miejsce", or null
-     for an edition the country was not in the final of. */
-  var yearTip = function (ctx) { return years.notes[ctx.dataIndex]; };
-  var c1 = document.getElementById("esc-country-points");
-  if (c1) {
-    new Chart(c1, {
+  {{if .ResultsJSON}}
+  var results = {{.ResultsJSON}};
+  /* The entry note of the hovered year ("wykonawca – tytuł · 3. miejsce", or
+     that it stayed in the semi-final) rides along under the two values. */
+  var resultNote = function (items) {
+    if (!items || !items.length) return [];
+    var note = results.notes[items[0].dataIndex];
+    return note ? [note] : [];
+  };
+  /* One chart, two axes: the final points as bars on the left linear axis and
+     the final place as a line on its own reversed right axis, so place 1 sits
+     on top. Both series carry null for the years the country was not in the
+     final of, which Chart.js leaves as gaps. */
+  var resultsCanvas = document.getElementById("esc-country-results");
+  if (resultsCanvas) {
+    new Chart(resultsCanvas, {
       type: "bar",
-      data: { labels: years.labels, datasets: [
-        { label: "Punkty w finale", data: years.points, backgroundColor: BAR, borderRadius: 3 }
+      data: { labels: results.labels, datasets: [
+        { type: "bar", label: "Punkty w finale", data: results.points, yAxisID: "y",
+          backgroundColor: BAR, borderRadius: 3 },
+        { type: "line", label: "Miejsce w finale", data: results.places, yAxisID: "y2",
+          borderColor: GOLD, backgroundColor: GOLD, borderWidth: 2, fill: false,
+          spanGaps: false, tension: 0, pointRadius: 3, pointHoverRadius: 5 }
       ] },
       options: {
         responsive: true,
         maintainAspectRatio: false,
+        /* Points and place of the same year belong together in one tooltip. */
+        interaction: { mode: "index", intersect: false },
         scales: {
           x: { grid: { display: false }, ticks: { color: TICKS, maxRotation: 90, minRotation: 0 } },
-          y: { grid: { color: GRID }, ticks: { color: TICKS }, beginAtZero: true,
-               title: { display: true, text: "Punkty", color: TICKS } }
+          y: { position: "left", grid: { color: GRID }, ticks: { color: TICKS }, beginAtZero: true,
+               title: { display: true, text: "Punkty", color: TICKS } },
+          /* The place axis runs downwards (place 1 on top) and keeps its grid
+             off, so it cannot be read as the points grid. */
+          y2: { position: "right", reverse: true, min: 1, grid: { display: false },
+                ticks: { color: GOLD, precision: 0 },
+                title: { display: true, text: "Miejsce", color: GOLD } }
         },
-        plugins: { legend: { display: false },
-                   tooltip: { callbacks: { label: yearTip } } }
-      }
-    });
-  }
-  var c2 = document.getElementById("esc-country-places");
-  if (c2) {
-    new Chart(c2, {
-      type: "line",
-      data: { labels: years.labels, datasets: [
-        { label: "Miejsce w finale", data: years.places, borderColor: GOLD,
-          backgroundColor: GOLD, spanGaps: false, pointRadius: 3, pointHoverRadius: 5 }
-      ] },
-      options: {
-        responsive: true,
-        maintainAspectRatio: false,
-        scales: {
-          x: { grid: { display: false }, ticks: { color: TICKS, maxRotation: 90, minRotation: 0 } },
-          /* The place axis runs downwards: place 1 sits on top. */
-          y: { reverse: true, min: 1, grid: { color: GRID },
-               ticks: { color: TICKS, precision: 0 },
-               title: { display: true, text: "Miejsce", color: TICKS } }
-        },
-        plugins: { legend: { display: false },
-                   tooltip: { callbacks: { label: yearTip } } }
+        plugins: {
+          legend: { labels: { color: LEGEND } },
+          tooltip: { callbacks: {
+            label: function (ctx) {
+              if (ctx.dataset.yAxisID === "y2") return "Miejsce w finale: " + ctx.parsed.y + ".";
+              return "Punkty w finale: " + ctx.parsed.y;
+            },
+            afterBody: resultNote
+          } }
+        }
       }
     });
   }
@@ -1176,10 +1179,11 @@ var escCountryTemplate = template.Must(template.New("escCountry").Parse(`<!DOCTY
 </html>
 `))
 
-// escCountryChartData is the payload of the two per-year charts: every edition
-// of the dataset on the x axis, so the years the country missed stay visible as
-// gaps. Points/Places are null for those years and Notes carry the tooltip.
-type escCountryChartData struct {
+// escCountryResultsData is the payload of the merged per-year chart: every
+// edition of the dataset on the x axis, so the years the country missed stay
+// visible as gaps. Points/Places are null for those years and Notes carry the
+// tooltip text.
+type escCountryResultsData struct {
 	Labels []string  `json:"labels"`
 	Points []*int    `json:"points"`
 	Places []*int    `json:"places"`
@@ -1193,11 +1197,23 @@ type escCountryVoteChartData struct {
 	Votes    []int     `json:"votes"`
 }
 
-// escCountryYearCharts marshals the two per-year charts of one country over the
-// full edition list (ascending, including editions it did not take part in).
-// Empty when the country has no entries at all.
-func escCountryYearCharts(entries []store.ESCEntry, years []store.ESCContestYear) template.JS {
+// escCountryResults marshals the merged per-year chart of one country over the
+// full edition list (ascending, including editions it did not take part in):
+// the final points as bars and the final place as a line on its own axis.
+// Empty when the country has no final result at all (no final place and no
+// final points), so the page can show a notice instead of an empty chart.
+func escCountryResults(entries []store.ESCEntry, years []store.ESCContestYear) template.JS {
 	if len(entries) == 0 || len(years) == 0 {
+		return ""
+	}
+	hasFinal := false
+	for _, e := range entries {
+		if e.PlaceFinal != nil || e.PointsFinal != nil {
+			hasFinal = true
+			break
+		}
+	}
+	if !hasFinal {
 		return ""
 	}
 	byYear := make(map[int]store.ESCEntry, len(entries))
@@ -1211,7 +1227,7 @@ func escCountryYearCharts(entries []store.ESCEntry, years []store.ESCContestYear
 	// The store returns editions newest first; the axis runs oldest first.
 	asc := append([]store.ESCContestYear(nil), years...)
 	sort.Slice(asc, func(i, j int) bool { return asc[i].Year < asc[j].Year })
-	cd := escCountryChartData{
+	cd := escCountryResultsData{
 		Labels: make([]string, 0, len(asc)),
 		Points: make([]*int, 0, len(asc)),
 		Places: make([]*int, 0, len(asc)),
@@ -1496,21 +1512,21 @@ func (s *Server) handleESCCountry(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	data := escCountryData{
-		Code:      code,
-		Name:      name,
-		Stats:     escCountryStats(entries),
-		Countries: options,
-		PointsH:   escCountryYearChartH,
-		PlacesH:   escCountryYearChartH,
+		Code:       code,
+		Name:       name,
+		HasEntries: len(entries) > 0,
+		Stats:      escCountryStats(entries),
+		Countries:  options,
+		ResultsH:   escCountryResultsH,
 	}
-	// Without the edition list there is no full x axis to plot over: the year
-	// charts are dropped, the vote charts still draw.
+	// Without the edition list there is no full x axis to plot over: the
+	// per-year chart is dropped, the vote charts still draw.
 	if years, err := s.esc.ESCContestYears(r.Context()); err == nil {
-		data.YearJSON = escCountryYearCharts(entries, years)
+		data.ResultsJSON = escCountryResults(entries, years)
 	}
 	data.VoteReceived, data.ReceivedH = escCountryVoteChart(received, names)
 	data.VoteGiven, data.GivenH = escCountryVoteChart(given, names)
-	data.HasCharts = data.YearJSON != "" || data.VoteReceived != "" || data.VoteGiven != ""
+	data.HasCharts = data.ResultsJSON != "" || data.VoteReceived != "" || data.VoteGiven != ""
 	renderESCPage(w, escCountryTemplate, data)
 }
 
