@@ -20,11 +20,11 @@ import (
 
 const maxWizardTitleLength = 200
 
-// oEmbed prefill tuning: at most 8 concurrent lookups, each bounded by the
+// oEmbed lookup tuning: at most 8 concurrent lookups, each bounded by the
 // client's ~3s per-request timeout, inside an ~8s overall budget.
 const (
-	oembedPrefillWorkers = 8
-	oembedPrefillBudget  = 8 * time.Second
+	oembedWorkers = 8
+	oembedBudget  = 8 * time.Second
 )
 
 // maxSongFieldLength is the shared cap for artist/title inputs.
@@ -107,7 +107,9 @@ var wizardStep1Template = template.Must(template.New("create1").Parse(`<!DOCTYPE
     <span class="hint">Jeden utwór na linię: opcjonalny opis + link YouTube, np.<br>
       <code>1. Armenia 2014 - Aram MP3 "Not Alone" https://www.youtube.com/watch?v=…</code><br>
       <code>Polska 2025 - Justyna Steczkowska - GAJA eg5RtEX1zJ0</code><br>
-      Sam link też zadziała — opis (kraj, rok, artysta, tytuł) jest rozpoznawany automatycznie.</span>
+      Sam link też zadziała — opis (kraj, rok, artysta, tytuł) jest rozpoznawany automatycznie.<br>
+      Dozwolone są tylko utwory z Eurowizji: każdy wideo sprawdzamy po tytule i kanale YouTube
+      (musi zawierać „Eurovision”/„Eurowizja”), a wiersze z innymi filmami są pomijane.</span>
   </label>
   <label>Deadline (opcjonalnie)
     <input type="datetime-local" name="deadline" value="{{.Form.Deadline}}">
@@ -244,6 +246,10 @@ func (s *Server) handleCreatePreview(w http.ResponseWriter, r *http.Request) {
 	}
 
 	data := wizardData{Form: form, Rows: []wizardRow{}, Dropped: []wizardDropped{}}
+	// rows/lines are parallel: the line is remembered so a row dropped by
+	// the Eurovision verification can be shown with its original text.
+	rows := []wizardRow{}
+	lines := []string{}
 	seen := map[string]bool{}
 	seenCountryYear := map[string]bool{}
 	for i, rawLine := range strings.Split(form.Videos, "\n") {
@@ -280,100 +286,145 @@ func (s *Server) handleCreatePreview(w http.ResponseWriter, r *http.Request) {
 				seenCountryYear[key] = true
 			}
 		}
-		data.Rows = append(data.Rows, row)
+		rows = append(rows, row)
+		lines = append(lines, line)
 	}
-	if len(data.Rows) == 0 {
+	if len(rows) == 0 {
 		renderWizardStep1(w, http.StatusBadRequest, form, "Żaden wiersz nie zawiera linku do YouTube.")
 		return
 	}
+
+	// Only links to Eurovision songs are allowed: look every video up on
+	// YouTube and drop the ones whose title/channel carry no Eurovision
+	// marker. A video that cannot be looked up at all stays in the list
+	// with an "unverified" warning, mirroring the graceful prefill.
+	ids := make([]string, len(rows))
+	for i := range rows {
+		ids[i] = rows[i].VideoID
+	}
+	details := s.lookupSongDetails(r.Context(), ids)
+	kept := make([]wizardRow, 0, len(rows))
+	for i := range rows {
+		d := details[rows[i].VideoID]
+		switch {
+		case d.Err != nil:
+			rows[i].Warnings = append(rows[i].Warnings,
+				"Nie udało się pobrać szczegółów z YouTube — utwór nie został zweryfikowany; uzupełnij dane ręcznie.")
+			kept = append(kept, rows[i])
+		case !voting.IsEurovisionUpload(d.Title, d.Channel):
+			data.Dropped = append(data.Dropped, wizardDropped{
+				Line:    lines[i],
+				Warning: "to nie wygląda na utwór z Eurowizji — w tytule i nazwie kanału nie ma słowa „Eurovision”/„Eurowizja”",
+			})
+		default:
+			applySongDetails(&rows[i], d)
+			kept = append(kept, rows[i])
+		}
+	}
+	if len(kept) == 0 {
+		renderWizardStep1(w, http.StatusBadRequest, form,
+			"Żaden wiersz nie jest potwierdzonym utworem z Eurowizji.")
+		return
+	}
+	data.Rows = kept
 	if len(data.Dropped) > 0 {
 		data.Warning = fmt.Sprintf("Pominięto %d wiersz(e) — głosowanie powstanie z %d utworu/ów poniżej.", len(data.Dropped), len(data.Rows))
 	}
-	s.prefillSongDetails(r.Context(), data.Rows)
 	data.SongCount = len(data.Rows)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
 	wizardStep2Template.Execute(w, data)
 }
 
-// prefillSongDetails fills the artist/title fields of the review rows from
-// YouTube's public oEmbed endpoint (organizer-time only, once per song at
-// creation). Parsed values are never overwritten; rows whose fields are
-// already complete are not fetched at all. Lookups run with bounded
-// concurrency inside an overall budget so a huge paste cannot hang the
-// preview; failures are graceful — the fields stay empty and the row gets
-// a warning asking the organizer to fill them in by hand.
-func (s *Server) prefillSongDetails(ctx context.Context, rows []wizardRow) {
-	needed := 0
-	for i := range rows {
-		if rows[i].Artist == "" || rows[i].Title == "" {
-			needed++
+// songDetails is the outcome of one oEmbed lookup: the video's channel
+// name and title, or the reason the lookup failed.
+type songDetails struct {
+	Channel string
+	Title   string
+	Err     error
+}
+
+// lookupSongDetails fetches the oEmbed channel name and video title for
+// every given video id (organizer-time only, once per song at creation;
+// ids are de-duplicated). Lookups run with bounded concurrency inside an
+// overall budget so a huge paste cannot hang the wizard; failures are
+// reported per song and handled gracefully by the callers.
+func (s *Server) lookupSongDetails(ctx context.Context, ids []string) map[string]songDetails {
+	unique := make([]string, 0, len(ids))
+	seen := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		if !seen[id] {
+			seen[id] = true
+			unique = append(unique, id)
 		}
 	}
-	if needed == 0 {
-		return
+	out := make(map[string]songDetails, len(unique))
+	if len(unique) == 0 {
+		return out
 	}
 
-	budget, cancel := context.WithTimeout(ctx, oembedPrefillBudget)
+	budget, cancel := context.WithTimeout(ctx, oembedBudget)
 	defer cancel()
 
-	workers := oembedPrefillWorkers
-	if workers > needed {
-		workers = needed
+	workers := oembedWorkers
+	if workers > len(unique) {
+		workers = len(unique)
 	}
-	jobs := make(chan int)
+	jobs := make(chan string)
+	var mu sync.Mutex
 	var wg sync.WaitGroup
 	for w := 0; w < workers; w++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for i := range jobs {
-				// The budget bounds the whole prefill; the client adds its
+			for id := range jobs {
+				// The budget bounds the whole pass; the client adds its
 				// own hard per-request timeout on top.
-				author, videoTitle, err := s.oembed.SongDetails(budget, rows[i].VideoID)
-				if err != nil {
-					rows[i].Warnings = append(rows[i].Warnings,
-						"Nie udało się pobrać szczegółów z YouTube — uzupełnij ręcznie.")
-					continue
-				}
-				// Prefer values derived from the video title's
-				// "Artist - Title (Country) … Year …" shape; fall back to
-				// the channel name / raw title for whatever it did not
-				// produce. Line-parsed values are never touched (each
-				// assignment below only fills empty fields).
-				artistVal, titleVal := author, videoTitle
-				countryVal, yearVal := "", 0
-				if info, ok := voting.ParseOEmbedTitle(videoTitle); ok {
-					if info.Artist != "" {
-						artistVal = info.Artist
-					}
-					if info.Title != "" {
-						titleVal = info.Title
-					}
-					countryVal, yearVal = info.Country, info.Year
-				}
-				if rows[i].Artist == "" {
-					rows[i].Artist = truncateField(artistVal, maxSongFieldLength)
-				}
-				if rows[i].Title == "" {
-					rows[i].Title = truncateField(titleVal, maxSongFieldLength)
-				}
-				if rows[i].Country == "" {
-					rows[i].Country = truncateField(countryVal, maxWizardCountryLength)
-				}
-				if rows[i].Year == "" && yearVal != 0 {
-					rows[i].Year = strconv.Itoa(yearVal)
-				}
+				channel, videoTitle, err := s.oembed.SongDetails(budget, id)
+				mu.Lock()
+				out[id] = songDetails{Channel: channel, Title: videoTitle, Err: err}
+				mu.Unlock()
 			}
 		}()
 	}
-	for i := range rows {
-		if rows[i].Artist == "" || rows[i].Title == "" {
-			jobs <- i
-		}
+	for _, id := range unique {
+		jobs <- id
 	}
 	close(jobs)
 	wg.Wait()
+	return out
+}
+
+// applySongDetails fills a review row's empty metadata fields from one
+// oEmbed lookup. Values derived from the video title's
+// "Artist - Title (Country) … Year …" shape win; the channel name / raw
+// title are the fallback for whatever they did not produce. Values
+// already parsed from the pasted line are never overwritten (each
+// assignment below only fills an empty field).
+func applySongDetails(row *wizardRow, d songDetails) {
+	artistVal, titleVal := d.Channel, d.Title
+	countryVal, yearVal := "", 0
+	if info, ok := voting.ParseOEmbedTitle(d.Title); ok {
+		if info.Artist != "" {
+			artistVal = info.Artist
+		}
+		if info.Title != "" {
+			titleVal = info.Title
+		}
+		countryVal, yearVal = info.Country, info.Year
+	}
+	if row.Artist == "" {
+		row.Artist = truncateField(artistVal, maxSongFieldLength)
+	}
+	if row.Title == "" {
+		row.Title = truncateField(titleVal, maxSongFieldLength)
+	}
+	if row.Country == "" {
+		row.Country = truncateField(countryVal, maxWizardCountryLength)
+	}
+	if row.Year == "" && yearVal != 0 {
+		row.Year = strconv.Itoa(yearVal)
+	}
 }
 
 // handleCreatePersist validates the reviewed rows and stores the voting.
@@ -433,6 +484,25 @@ func (s *Server) handleCreatePersist(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		renderWizardStep1(w, http.StatusBadRequest, form, "Nieprawidłowy format terminu.")
 		return
+	}
+
+	// Only links to Eurovision songs are allowed, so re-check the submitted
+	// videos the same way the preview step did — the review form is a plain
+	// POST and must not be able to smuggle a non-Eurovision video in. A
+	// failed lookup stays graceful (the preview already warned about it),
+	// but a video that is definitively not a Eurovision upload is rejected.
+	ids := make([]string, len(songs))
+	for i := range songs {
+		ids[i] = songs[i].VideoID
+	}
+	details := s.lookupSongDetails(r.Context(), ids)
+	for _, song := range songs {
+		if d := details[song.VideoID]; d.Err == nil && !voting.IsEurovisionUpload(d.Title, d.Channel) {
+			s.renderWizardStep2(w, r, http.StatusBadRequest, form,
+				fmt.Sprintf("Utwór %s (%s) nie wygląda na utwór z Eurowizji — w głosowaniu mogą być tylko utwory z Eurowizji.",
+					song.VideoID, song.Title))
+			return
+		}
 	}
 
 	pinHash, err := bcrypt.GenerateFromPassword([]byte(form.Pin), 10)
