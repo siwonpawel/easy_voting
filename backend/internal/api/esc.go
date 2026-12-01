@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"fmt"
 	"html/template"
 	"net/http"
@@ -236,13 +237,16 @@ type escYearSection struct {
 }
 
 type escYearData struct {
-	Year     int
-	Host     string
-	PrevYear int // 0 = no earlier edition (1956)
-	NextYear int // 0 = no later edition
-	Final    []escYearEntry
-	Semis    []escYearSection
-	Songs    []escYearEntry
+	Year       int
+	Host       string
+	PrevYear   int // 0 = no earlier edition (1956)
+	NextYear   int // 0 = no later edition
+	Final      []escYearEntry
+	Semis      []escYearSection
+	Songs      []escYearEntry
+	ChartsJSON template.JS // chart datasets; empty when the edition has no final
+	ChartH     int         // pixel height of one chart
+	HasSplit   bool        // the edition publishes televote/jury points
 }
 
 // escYearTemplate renders one edition: the final result table, the semi-final
@@ -326,6 +330,65 @@ var escYearTemplate = template.Must(template.New("escYear").Parse(`<!DOCTYPE htm
     {{end}}
   </ol>
 </section>
+{{end}}
+
+{{if .ChartsJSON}}
+<section>
+  <h3>Wykresy</h3>
+  <p class="hint">Punkty finalistów na tle historycznej średniej ich krajów; teległosy i jury jako składowe wyniku. Wykresy wymagają JavaScriptu.</p>
+  <div class="esc-chart" style="height: {{.ChartH}}px"><canvas id="esc-chart-points" role="img" aria-label="Punkty finalistów na tle historycznej średniej"></canvas></div>
+  {{if .HasSplit}}
+  <div class="esc-chart" style="height: {{.ChartH}}px"><canvas id="esc-chart-split" role="img" aria-label="Teległosy i głosy jury finalistów"></canvas></div>
+  {{end}}
+</section>
+<script src="/js/vendor/chart.umd.js"></script>
+<script>
+(function () {
+  var data = {{.ChartsJSON}};
+  if (typeof Chart === "undefined") return;
+  var opts = {
+    indexAxis: "y",
+    responsive: true,
+    maintainAspectRatio: false,
+    scales: {
+      x: { grid: { color: "#2c2c44" }, ticks: { color: "#a6a6c3" } },
+      y: { grid: { display: false }, ticks: { color: "#c3c3dd", autoSkip: false } }
+    },
+    plugins: { legend: { labels: { color: "#c3c3dd" } } }
+  };
+  var c1 = document.getElementById("esc-chart-points");
+  if (c1) {
+    new Chart(c1, {
+      type: "bar",
+      data: { labels: data.labels, datasets: [
+        { label: "Punkty w finale", data: data.points,
+          backgroundColor: "rgba(90,90,140,.85)", borderRadius: 3 },
+        { type: "line", label: "Średnia historyczna", data: data.averages,
+          showLine: false, pointStyle: "rectRot", pointRadius: 6,
+          pointHoverRadius: 8, borderColor: "transparent",
+          backgroundColor: "#ffd76e" }
+      ]},
+      options: opts
+    });
+  }
+  var c2 = document.getElementById("esc-chart-split");
+  if (c2 && data.tele) {
+    var stacked = JSON.parse(JSON.stringify(opts));
+    stacked.scales.x.stacked = true;
+    stacked.scales.y.stacked = true;
+    new Chart(c2, {
+      type: "bar",
+      data: { labels: data.labels, datasets: [
+        { label: "Teległosy", data: data.tele,
+          backgroundColor: "rgba(34,211,238,.8)", borderRadius: 3 },
+        { label: "Głosy jury", data: data.jury,
+          backgroundColor: "rgba(167,139,250,.8)", borderRadius: 3 }
+      ]},
+      options: stacked
+    });
+  }
+})();
+</script>
 {{end}}
 
 {{range .Semis}}
@@ -457,7 +520,61 @@ func (s *Server) handleESCYear(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	data.Final, data.Semis, data.Songs = groupESCEntries(entries)
+	if len(data.Final) > 0 {
+		avgs, _ := s.esc.ESCCountryAverages(r.Context()) // missing history = no markers, not a failure
+		data.ChartsJSON, data.ChartH, data.HasSplit = escYearCharts(entries, avgs)
+	}
 	renderESCPage(w, escYearTemplate, data)
+}
+
+// escYearCharts marshals the chart datasets for one edition: the finalists'
+// points, their countries' all-time final averages and — when the edition
+// publishes them — the televote/jury split. Empty string when there is
+// nothing to draw (no finalists).
+func escYearCharts(entries []store.ESCEntry, avgs []store.ESCCountryAverage) (template.JS, int, bool) {
+	byCountry := make(map[string]store.ESCCountryAverage, len(avgs))
+	for _, a := range avgs {
+		byCountry[a.CountryCode] = a
+	}
+	type chartData struct {
+		Labels   []string `json:"labels"`
+		Points   []int    `json:"points"`
+		Averages []*int   `json:"averages"`
+		Tele     []*int   `json:"tele,omitempty"`
+		Jury     []*int   `json:"jury,omitempty"`
+		Split    bool     `json:"split"`
+	}
+	cd := chartData{Labels: []string{}, Points: []int{}, Averages: []*int{}}
+	var tele, jury []*int
+	for _, e := range entries {
+		if e.PlaceFinal == nil {
+			continue
+		}
+		cd.Labels = append(cd.Labels, escCountryName(e)+" "+strconv.Itoa(*e.PlaceFinal)+".")
+		cd.Points = append(cd.Points, *e.PointsFinal)
+		if a, ok := byCountry[e.CountryCode]; ok {
+			cd.Averages = append(cd.Averages, &a.AvgPoints)
+		} else {
+			cd.Averages = append(cd.Averages, nil)
+		}
+		tele = append(tele, e.PointsTeleFinal)
+		jury = append(jury, e.PointsJuryFinal)
+		if e.PointsTeleFinal != nil {
+			cd.Split = true
+		}
+	}
+	if len(cd.Labels) == 0 {
+		return "", 0, false
+	}
+	if cd.Split {
+		cd.Tele, cd.Jury = tele, jury
+	}
+	raw, err := json.Marshal(cd)
+	if err != nil {
+		return "", 0, false
+	}
+	// ~26px per finalist row plus legend space.
+	return template.JS(raw), len(cd.Labels)*26 + 70, cd.Split
 }
 
 // escHostNames returns the country names by code for the host labels.

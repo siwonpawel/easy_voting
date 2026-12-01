@@ -24,6 +24,7 @@ type escFake struct {
 	entries   []store.ESCEntry
 	years     []store.ESCContestYear
 	countries []store.ESCCountry
+	averages  []store.ESCCountryAverage
 	err       error
 	// last call, for the limit/token assertions
 	lastYear   *int
@@ -38,6 +39,11 @@ func intPtr(v int) *int { return &v }
 // the index has three editions to order.
 func newESCFake() *escFake {
 	return &escFake{
+		averages: []store.ESCCountryAverage{
+			{CountryCode: "se", AvgPoints: 214, Finals: 49},
+			{CountryCode: "fi", AvgPoints: 150, Finals: 40},
+			{CountryCode: "pl", AvgPoints: 60, Finals: 17},
+		},
 		countries: []store.ESCCountry{
 			{Code: "ch", NameEN: "Switzerland", NamePL: "Szwajcaria"},
 			{Code: "es", NameEN: "Spain", NamePL: "Hiszpania"},
@@ -186,6 +192,15 @@ func (f *escFake) ESCCountries(_ context.Context) ([]store.ESCCountry, error) {
 		return nil, f.err
 	}
 	return append([]store.ESCCountry(nil), f.countries...), nil
+}
+
+func (f *escFake) ESCCountryAverages(_ context.Context) ([]store.ESCCountryAverage, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return nil, f.err
+	}
+	return append([]store.ESCCountryAverage(nil), f.averages...), nil
 }
 
 // --- search endpoint ---------------------------------------------------------
@@ -566,6 +581,26 @@ func TestESCYearPage(t *testing.T) {
 	}
 	if strings.Contains(body, "/esc/2024") {
 		t.Error("year page must not link to a non-existent next edition")
+	}
+	// The chart block: datasets for the points chart (with the all-time
+	// averages) and, because the fake's 2023 final has televote/jury
+	// points, the split chart too.
+	for _, want := range []string{
+		`id="esc-chart-points"`, `id="esc-chart-split"`,
+		`"points":[583,526,93]`, `"averages":[214,150,60]`,
+		"chart.umd.js",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("charts missing %q", want)
+		}
+	}
+	// 1969 has no televote/jury split: points chart only.
+	_, body69, _ := get(t, ts, "/esc/1969")
+	if !strings.Contains(body69, `id="esc-chart-points"`) {
+		t.Error("1969 page missing the points chart")
+	}
+	if strings.Contains(body69, `id="esc-chart-split"`) {
+		t.Error("1969 page must not show the tele/jury split chart")
 	}
 	// The final table is ordered by place: Loreen (1) before Blanka (19).
 	if strings.Index(body, "Loreen") > strings.Index(body, "Blanka") {

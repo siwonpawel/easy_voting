@@ -186,3 +186,14 @@ ORDER BY e.year DESC, e.country_code, e.performer;
 SELECT code, name_en, name_pl
 FROM esc_countries
 ORDER BY name_pl;
+
+-- name: ESCCountryFinalAverages :many
+-- All-time average final points per country: how the current edition's
+-- results compare against every final the country ever reached.
+SELECT country_code,
+       ROUND(AVG(points_final))::int AS avg_points,
+       COUNT(*)::int AS finals_count
+FROM esc_entries
+WHERE points_final IS NOT NULL
+GROUP BY country_code
+ORDER BY country_code;

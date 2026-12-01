@@ -31,6 +31,44 @@ func (q *Queries) DeleteESCYearVotes(ctx context.Context, year int32) error {
 	return err
 }
 
+const eSCCountryFinalAverages = `-- name: ESCCountryFinalAverages :many
+SELECT country_code,
+       ROUND(AVG(points_final))::int AS avg_points,
+       COUNT(*)::int AS finals_count
+FROM esc_entries
+WHERE points_final IS NOT NULL
+GROUP BY country_code
+ORDER BY country_code
+`
+
+type ESCCountryFinalAveragesRow struct {
+	CountryCode string
+	AvgPoints   int32
+	FinalsCount int32
+}
+
+// All-time average final points per country: how the current edition's
+// results compare against every final the country ever reached.
+func (q *Queries) ESCCountryFinalAverages(ctx context.Context) ([]ESCCountryFinalAveragesRow, error) {
+	rows, err := q.db.Query(ctx, eSCCountryFinalAverages)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ESCCountryFinalAveragesRow
+	for rows.Next() {
+		var i ESCCountryFinalAveragesRow
+		if err := rows.Scan(&i.CountryCode, &i.AvgPoints, &i.FinalsCount); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const eSCPointsVerification = `-- name: ESCPointsVerification :many
 SELECT
   e.year,
