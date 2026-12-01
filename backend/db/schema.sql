@@ -1,6 +1,6 @@
--- Canonical schema (kept in sync with db/migrations: the 000001_init and
--- 000002_esc up migrations in order are an exact copy of this file). This
--- is the sqlc input.
+-- Canonical schema (kept in sync with db/migrations: the 000001_init,
+-- 000002_esc and 000003_esc_trgm up migrations in order compose this file).
+-- This is the sqlc input.
 
 CREATE TABLE votings (
 	code TEXT PRIMARY KEY,
@@ -67,10 +67,10 @@ CREATE TABLE song_votes (
 );
 CREATE INDEX song_votes_video_id_idx ON song_votes (video_id);
 
--- Eurovision Song Contest reference data (from db/migrations/000002_esc.up.sql).
--- Populated by cmd/escimport from the esc_data CSV export; read by the
--- /api/esc/search endpoint, the /esc browse pages and the create-wizard ESC
--- picker.
+-- Eurovision Song Contest reference data (from db/migrations/000002_esc.up.sql
+-- and its 000003_esc_trgm.up.sql search indexes). Populated by cmd/escimport
+-- from the esc_data CSV export; read by the /api/esc/search endpoint, the
+-- /esc browse pages and the create-wizard ESC picker.
 
 CREATE TABLE esc_countries (
 	code          TEXT PRIMARY KEY,   -- dataset ids ('pl'), 'wld' = Rest of the World
@@ -115,9 +115,17 @@ CREATE TABLE esc_entries (
 	song_norm         TEXT NOT NULL DEFAULT '',
 	created_at        TIMESTAMPTZ NOT NULL DEFAULT now()
 );
-CREATE UNIQUE INDEX esc_entries_identity_key ON esc_entries (year, country_code, performer, song);
+CREATE INDEX esc_entries_identity_key ON esc_entries (year, country_code, performer, song);
 CREATE INDEX esc_entries_year_idx ON esc_entries (year);
 CREATE INDEX esc_entries_country_idx ON esc_entries (country_code);
+
+-- Fuzzy search (000003): trigram indexes over the *_norm columns back the
+-- word_similarity() fallback of the search query.
+CREATE EXTENSION IF NOT EXISTS pg_trgm;
+CREATE INDEX esc_entries_performer_trgm_idx ON esc_entries USING gin (performer_norm gin_trgm_ops);
+CREATE INDEX esc_entries_song_trgm_idx ON esc_entries USING gin (song_norm gin_trgm_ops);
+CREATE INDEX esc_countries_name_en_trgm_idx ON esc_countries USING gin (name_en_norm gin_trgm_ops);
+CREATE INDEX esc_countries_name_pl_trgm_idx ON esc_countries USING gin (name_pl_norm gin_trgm_ops);
 
 -- Country-to-country points in one round. 'wld' = Rest of the World (2023).
 -- Self-votes (from = to) exist in the source and are all 0 points.

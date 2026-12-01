@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"unicode/utf8"
 
 	"easy-voting/backend/internal/store"
 )
@@ -28,6 +29,9 @@ type escFake struct {
 	averages  []store.ESCCountryAverage
 	votes     map[string][]store.ESCCountryVote // "year:country" → votes in query order
 	err       error
+	// fuzzyHits counts how often the stub fallback actually produced rows, so a
+	// test can tell the strict path from the fuzzy one.
+	fuzzyHits int
 	// last call, for the limit/token assertions
 	lastYear   *int
 	lastTokens []string
@@ -77,7 +81,7 @@ func newESCFake() *escFake {
 		years: []store.ESCContestYear{
 			{Year: 2023, HostCountry: "gb", HostCity: "Liverpool", EntryCount: 4},
 			{Year: 2022, HostCountry: "it", HostCity: "Turin", EntryCount: 1},
-			{Year: 2020, HostCountry: "", HostCity: "", EntryCount: 1},
+			{Year: 2020, HostCountry: "", HostCity: "", EntryCount: 2},
 			{Year: 1969, HostCountry: "es", HostCity: "Madrid", EntryCount: 4},
 			{Year: 1956, HostCountry: "ch", HostCity: "Lugano", EntryCount: 2},
 		},
@@ -105,6 +109,11 @@ func newESCFake() *escFake {
 			// so it must land in the plain line-up, not in a Półfinał table.
 			{Year: 2020, CountryCode: "nl", NameEN: "Netherlands", NamePL: "Holandia", Performer: "Jeangu Macrooy",
 				Song: "Grow", SFNum: intPtr(1), YouTubeURL: "https://youtube.com/watch?v=4F0t9B4mQ5I", HasYouTube: true},
+			// The fuzzy-search fixture: "Alicja" matches strictly, and the typo
+			// "alcja" in TestESCSearchFuzzyFallback reaches it through the
+			// stub fallback only.
+			{Year: 2020, CountryCode: "pl", NameEN: "Poland", NamePL: "Polska", Performer: "Alicja Szemplińska",
+				Song: "Empires", SFNum: intPtr(1), YouTubeURL: "", HasYouTube: false},
 			{Year: 1969, CountryCode: "es", NameEN: "Spain", NamePL: "Hiszpania", Performer: "Salomé",
 				Song: "Vivo cantando", PlaceContest: intPtr(1), PlaceFinal: intPtr(1), PointsFinal: intPtr(18),
 				RunningFinal: intPtr(1),
@@ -131,6 +140,12 @@ func newESCFake() *escFake {
 	}
 }
 
+// fakeHaystack is the folded text a token is matched against: the country
+// names, performer and song of one entry.
+func fakeHaystack(e store.ESCEntry) string {
+	return store.FoldSearchToken(strings.Join([]string{e.NameEN, e.NamePL, e.Performer, e.Song}, " "))
+}
+
 // searchRows applies the fake's matching and ordering to its dataset.
 func (f *escFake) searchRows(year *int, tokens []string) []store.ESCEntry {
 	matched := make([]store.ESCEntry, 0, len(f.entries))
@@ -138,9 +153,7 @@ func (f *escFake) searchRows(year *int, tokens []string) []store.ESCEntry {
 		if year != nil && e.Year != *year {
 			continue
 		}
-		haystack := store.FoldSearchToken(strings.Join([]string{
-			e.NameEN, e.NamePL, e.Performer, e.Song,
-		}, " "))
+		haystack := fakeHaystack(e)
 		ok := true
 		for _, token := range tokens {
 			if !strings.Contains(haystack, token) {
@@ -152,6 +165,70 @@ func (f *escFake) searchRows(year *int, tokens []string) []store.ESCEntry {
 			matched = append(matched, e)
 		}
 	}
+	sortSearchRows(matched)
+	return matched
+}
+
+// fuzzyMinTokenLen mirrors the store's trigram rule: a shorter token is noise
+// for a similarity scan.
+const fuzzyMinTokenLen = 4
+
+// fuzzyRows stands in for the store's trigram fallback (the SQL
+// SearchESCEntriesFuzzy query). Once the strict search came back empty and
+// every token is long enough, an entry also matches a token that is one
+// character away from a word of its folded text ("alcja" for "alicja"), which
+// is the typo class word_similarity() is there for. The real similarity is far
+// looser and threshold-driven; this stub stays deterministic so the endpoint
+// test can assert exactly which fixture it finds.
+func (f *escFake) fuzzyRows(year *int, tokens []string) []store.ESCEntry {
+	if len(tokens) == 0 {
+		return nil
+	}
+	for _, token := range tokens {
+		if utf8.RuneCountInString(token) < fuzzyMinTokenLen {
+			return nil
+		}
+	}
+	matched := make([]store.ESCEntry, 0, len(f.entries))
+	for _, e := range f.entries {
+		if year != nil && e.Year != *year {
+			continue
+		}
+		haystack := fakeHaystack(e)
+		ok := true
+		for _, token := range tokens {
+			if !strings.Contains(haystack, token) && !oneDeletionMatch(haystack, token) {
+				ok = false
+				break
+			}
+		}
+		if ok {
+			matched = append(matched, e)
+		}
+	}
+	sortSearchRows(matched)
+	return matched
+}
+
+// oneDeletionMatch reports whether token is a word of haystack with one
+// character missing (the "alcja"/"alicja" direction of a typo).
+func oneDeletionMatch(haystack, token string) bool {
+	for _, word := range strings.Fields(haystack) {
+		if len(word) != len(token)+1 {
+			continue
+		}
+		for i := range len(word) {
+			if word[:i]+word[i+1:] == token {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// sortSearchRows applies the query's ordering: year desc, final place, contest
+// place, performer.
+func sortSearchRows(matched []store.ESCEntry) {
 	sort.SliceStable(matched, func(i, j int) bool {
 		a, b := matched[i], matched[j]
 		if a.Year != b.Year {
@@ -173,7 +250,6 @@ func (f *escFake) searchRows(year *int, tokens []string) []store.ESCEntry {
 		}
 		return a.Performer < b.Performer
 	})
-	return matched
 }
 
 func (f *escFake) ESCSearch(_ context.Context, year *int, tokens []string, limit int) ([]store.ESCEntry, error) {
@@ -184,6 +260,14 @@ func (f *escFake) ESCSearch(_ context.Context, year *int, tokens []string, limit
 		return nil, f.err
 	}
 	rows := f.searchRows(year, tokens)
+	// Same shape as the real store: strict first, the trigram pass only when
+	// nothing matched (and the tokens are long enough to mean something).
+	if len(rows) == 0 {
+		if fuzzy := f.fuzzyRows(year, tokens); len(fuzzy) > 0 {
+			f.fuzzyHits++
+			rows = fuzzy
+		}
+	}
 	if limit > 0 && len(rows) > limit {
 		rows = rows[:limit]
 	}
@@ -320,6 +404,65 @@ func TestESCSearchPerformerTokenAndNulls(t *testing.T) {
 	if !strings.Contains(body, "Grow") || !strings.Contains(body, `"place_final":null`) {
 		t.Errorf("year-only body = %s", body)
 	}
+}
+
+// The search falls back to the trigram pass only when the strict substring
+// match found nothing: q=alcja reaches the "Alicja Szemplińska" fixture through
+// the fallback, q=Alicja finds it strictly without the fallback ever running,
+// and a token too short for trigrams stays empty.
+func TestESCSearchFuzzyFallback(t *testing.T) {
+	fake := newESCFake()
+	ts, _ := newTestServer(Config{ESCStore: fake})
+	defer ts.Close()
+
+	status, body, _ := get(t, ts, "/api/esc/search?q=alcja")
+	if status != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", status, body)
+	}
+	var hits []escSearchEntry
+	if err := json.Unmarshal([]byte(body), &hits); err != nil {
+		t.Fatalf("body %q: %v", body, err)
+	}
+	if len(hits) != 1 {
+		t.Fatalf("typo search hits = %+v, want the one fuzzy fixture", hits)
+	}
+	got := hits[0]
+	if got.Year != 2020 || got.CountryCode != "pl" || got.Performer != "Alicja Szemplińska" || got.Song != "Empires" {
+		t.Errorf("fuzzy hit = %+v", got)
+	}
+	fake.mu.Lock()
+	if fake.fuzzyHits != 1 {
+		t.Errorf("fuzzy pass ran %d times for q=alcja, want 1", fake.fuzzyHits)
+	}
+	fake.mu.Unlock()
+
+	// A strict hit never reaches the fallback.
+	status, body, _ = get(t, ts, "/api/esc/search?q=Alicja")
+	if status != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", status, body)
+	}
+	if !strings.Contains(body, "Empires") || !strings.Contains(body, `"year":2020`) {
+		t.Errorf("strict search body = %s", body)
+	}
+	fake.mu.Lock()
+	if fake.fuzzyHits != 1 {
+		t.Errorf("fuzzy pass ran %d times, want it to stay at 1 (strict hit first)", fake.fuzzyHits)
+	}
+	fake.mu.Unlock()
+
+	// Three characters are noise for trigrams: the empty result is final.
+	status, body, _ = get(t, ts, "/api/esc/search?q=acz")
+	if status != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", status, body)
+	}
+	if strings.TrimSpace(body) != "[]" {
+		t.Errorf("short-token body = %s, want []", body)
+	}
+	fake.mu.Lock()
+	if fake.fuzzyHits != 1 {
+		t.Errorf("fuzzy pass ran %d times for a 3-char token, want it to stay at 1", fake.fuzzyHits)
+	}
+	fake.mu.Unlock()
 }
 
 func TestESCSearchRequiresQuery(t *testing.T) {

@@ -213,6 +213,8 @@ type ESCStore interface {
 	// folded/lowercased by the caller; none = match all) across all
 	// editions when year is nil, else in that edition only. Ordered by
 	// year desc, then final place, then contest place, then performer.
+	// A query the strict substring match cannot answer is retried with
+	// trigram word similarity before the empty result is returned.
 	ESCSearch(ctx context.Context, year *int, tokens []string, limit int) ([]ESCEntry, error)
 	// ESCContestYears returns every edition, newest first.
 	ESCContestYears(ctx context.Context) ([]ESCContestYear, error)
