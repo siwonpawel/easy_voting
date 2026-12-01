@@ -1,8 +1,9 @@
 /**
  * The live standings of a voting (`GET /api/votings/{key}/totals`), as the send
  * dialog shows them once a vote was saved: the endpoint's URL, the
- * normalization of its payload and the markup of the "Aktualne wyniki"
- * section. Pure and DOM-free, so the tests can drive it without a page.
+ * normalization of its payload, the chart data of the standings and the markup
+ * of the "Aktualne wyniki" section. Pure and DOM-free, so the tests can drive
+ * it without a page.
  */
 
 import { songLabel } from './results.js';
@@ -78,22 +79,113 @@ export function totalsMarkup(rows) {
   return `<ol class="send-history-list totals-list">${items}</ol>`;
 }
 
+/** The canvas' accessible name, since a chart says nothing to a screen reader. */
+export const TOTALS_CHART_LABEL = 'Aktualne wyniki głosowania';
+
+/** Under the canvas, like the note the ESC year pages put next to theirs. */
+export const TOTALS_CHART_HINT = 'Wykresy wymagają JavaScriptu.';
+
+/** Room for one bar with its song label, and the frame's minimum. */
+const CHART_ROW_HEIGHT = 26;
+const CHART_MIN_HEIGHT = 120;
+
 /**
- * The whole inner markup of the "Aktualne wyniki" section: the title with its
- * "Odśwież" button, the standings, and — only when the fetch failed — the
- * muted note that the results could not be loaded. A load in progress says so
- * and never shows stale rows.
+ * Whether the chart can be drawn: Chart.js is loaded from a vendored script,
+ * which a blocked or failed download can leave out. Without it the section
+ * falls back to the plain list.
  *
- * @param {{ rows?: { id: string, label: string, points: number, votes: number | null }[], error?: boolean, loading?: boolean }} [state]
+ * @param {{ Chart?: unknown } | null | undefined} scope the global object
+ * @returns {boolean}
+ */
+export function chartAvailable(scope) {
+  return typeof scope?.Chart === 'function';
+}
+
+/**
+ * The chart's data, from the same rows the list shows: the labels in the rows'
+ * order (points desc, as the endpoint and `totalRows` sort them), their points,
+ * their vote counts when the payload carries any, and which bars lead (every
+ * bar tied for the top score — none while every score is 0).
+ *
+ * Chart.js paints onto a canvas, so these labels never reach the DOM and need
+ * no HTML escaping; the markup around the canvas is static.
+ *
+ * @param {{ label: string, points: number, votes: number | null }[]} rows
+ * @returns {{ labels: string[], points: number[], votes: (number | null)[], leaders: boolean[] }}
+ */
+export function totalsChartData(rows) {
+  const list = Array.isArray(rows) ? rows.filter((row) => row && typeof row === 'object') : [];
+  const labels = list.map((row) => String(row.label ?? ''));
+  const points = list.map((row) => (Number.isFinite(row.points) && row.points > 0 ? Math.round(row.points) : 0));
+  const votes = list.map((row) =>
+    Number.isFinite(row.votes) && row.votes >= 0 ? Math.round(row.votes) : null,
+  );
+  const best = points.length === 0 ? 0 : Math.max(...points);
+  const leaders = points.map((value) => best > 0 && value === best);
+  return { labels, points, votes, leaders };
+}
+
+/**
+ * One bar's tooltip: its points, plus the vote count when the payload carries
+ * one ("10 pkt · 2 gł."), in the wording of the list's own `totals-votes`.
+ *
+ * @param {{ points?: number, votes?: number | null }} [entry]
  * @returns {string}
  */
-export function totalsSectionMarkup({ rows = [], error = false, loading = false } = {}) {
+export function totalsBarLabel({ points = 0, votes = null } = {}) {
+  const score = `${Number.isFinite(points) ? Math.round(points) : 0} pkt`;
+  return Number.isFinite(votes) && votes >= 0 ? `${score} · ${Math.round(votes)} gł.` : score;
+}
+
+/**
+ * The standings as a horizontal bar chart: one bar per song with its label and
+ * its points (the caller fills the canvas through Chart.js). Nobody having
+ * voted yet reads as the same empty note the list shows, instead of a blank
+ * chart frame.
+ *
+ * @param {{ id: string, label: string, points: number, votes: number | null }[]} rows
+ * @returns {string}
+ */
+export function totalsChartMarkup(rows) {
+  if (!Array.isArray(rows) || rows.length === 0) {
+    return `<p class="totals-empty">${esc(TOTALS_EMPTY_MESSAGE)}</p>`;
+  }
+  const height = Math.max(CHART_MIN_HEIGHT, rows.length * CHART_ROW_HEIGHT + 24);
+  return (
+    `<div class="totals-chart"><div class="totals-chart-frame" style="height: ${height}px">` +
+    `<canvas id="send-totals-chart" role="img" aria-label="${esc(TOTALS_CHART_LABEL)}"></canvas>` +
+    `</div></div><p class="hint">${esc(TOTALS_CHART_HINT)}</p>`
+  );
+}
+
+/**
+ * The standings body: the chart when Chart.js is there, the list otherwise, so
+ * a blocked vendor script degrades to the plain rows.
+ *
+ * @param {{ id: string, label: string, points: number, votes: number | null }[]} rows
+ * @param {{ chart?: boolean }} [options]
+ * @returns {string}
+ */
+export function totalsResultsMarkup(rows, { chart = false } = {}) {
+  return chart ? totalsChartMarkup(rows) : totalsMarkup(rows);
+}
+
+/**
+ * The whole inner markup of the "Aktualne wyniki" section: the title with its
+ * "Odśwież" button, the standings (chart or list), and — only when the fetch
+ * failed — the muted note that the results could not be loaded. A load in
+ * progress says so and never shows stale rows.
+ *
+ * @param {{ rows?: { id: string, label: string, points: number, votes: number | null }[], error?: boolean, loading?: boolean, chart?: boolean }} [state]
+ * @returns {string}
+ */
+export function totalsSectionMarkup({ rows = [], error = false, loading = false, chart = false } = {}) {
   // A failed fetch shows the failure note alone: no stale list, and the note
   // stays inside this section so the saved-vote status keeps reading as saved.
   let body = '';
   if (loading) body = '<p class="totals-empty">Pobieram aktualne wyniki…</p>';
   else if (error) body = `<p class="totals-error">${esc(TOTALS_ERROR_MESSAGE)}</p>`;
-  else body = totalsMarkup(rows);
+  else body = totalsResultsMarkup(rows, { chart });
 
   return `<p class="send-history-title">Aktualne wyniki <button class="totals-refresh" type="button" data-totals-refresh${
     loading ? ' disabled' : ''

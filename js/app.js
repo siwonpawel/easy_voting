@@ -33,7 +33,14 @@ import {
   saveAccount,
 } from './logic/account.js';
 import { accountFieldsState, buildSubmission as buildSubmissionPayload } from './logic/submission.js';
-import { totalRows, totalsSectionMarkup, totalsUrl } from './logic/totals.js';
+import {
+  chartAvailable,
+  totalRows,
+  totalsBarLabel,
+  totalsChartData,
+  totalsSectionMarkup,
+  totalsUrl,
+} from './logic/totals.js';
 
 const $ = (selector, root = document) => root.querySelector(selector);
 
@@ -882,6 +889,18 @@ function votingKey() {
 const ACCOUNT_HINT =
   'Nowa nazwa zakłada konto, a istniejąca wymaga jej dotychczasowego PIN-u. Z kontem zobaczysz historię wszystkich swoich głosowań (panel „Twoje głosowania”, nazwa + PIN).';
 
+/**
+ * The standings chart's palette, taken from the ESC year pages
+ * (backend/internal/api/esc.go) so both kinds of chart look alike: purple
+ * bars, gold for the leader(s), the panel's grid and tick colors.
+ */
+const TOTALS_CHART_COLORS = {
+  bar: 'rgba(90,90,140,.85)',
+  leader: '#ffd76e',
+  grid: '#2c2c44',
+  ticks: '#a6a6c3',
+};
+
 /** Build the header button and the send dialog; both exist only with ?api=. */
 function setupSendFeature() {
   const button = document.createElement('button');
@@ -970,6 +989,8 @@ function setupSendFeature() {
     inFlight: false,
     /** Number of the totals request whose answer is still wanted. */
     totalsRequest: 0,
+    /** The live standings chart, so a refresh reuses it and closing frees it. */
+    totalsChart: null,
   };
 
   $('#close-send').addEventListener('click', closeSendDialog);
@@ -1056,6 +1077,7 @@ function openSendDialog() {
   sendEls.history.hidden = true;
   sendEls.history.innerHTML = '';
   sendEls.totals.hidden = true;
+  destroyTotalsChart();
   sendEls.totals.innerHTML = '';
   sendEls.totalsRequest += 1; // an answer still in flight is no longer wanted
   // A logged-in tab votes with that account: the dialog reuses the same
@@ -1085,6 +1107,9 @@ function openSendDialog() {
 }
 
 function closeSendDialog() {
+  // The section's markup is dropped on the next open, so the chart drawn into
+  // it goes with it here instead of leaking its listeners.
+  destroyTotalsChart();
   closeModal(sendEls.dialog);
   sendEls.button.focus();
 }
@@ -1242,7 +1267,7 @@ async function loadTotals() {
 
   const request = (sendEls.totalsRequest += 1);
   sendEls.totals.hidden = false;
-  sendEls.totals.innerHTML = totalsSectionMarkup({ loading: true });
+  renderTotals({ loading: true });
 
   try {
     const response = await fetch(totalsUrl(votingKey(), ui.apiBase), {
@@ -1252,11 +1277,88 @@ async function loadTotals() {
     const rows = totalRows(await response.json());
     // A newer request (or a reopened dialog) owns the section by now.
     if (request !== sendEls.totalsRequest) return;
-    sendEls.totals.innerHTML = totalsSectionMarkup({ rows });
+    renderTotals({ rows });
   } catch {
     if (request !== sendEls.totalsRequest) return;
-    sendEls.totals.innerHTML = totalsSectionMarkup({ error: true });
+    renderTotals({ error: true });
   }
+}
+
+/**
+ * Fill the "Aktualne wyniki" section: the markup from the pure helpers, then —
+ * when Chart.js is loaded and there are rows to draw — the chart inside the
+ * canvas that markup just created. Without Chart.js the section keeps the
+ * plain list, so a blocked vendor script only costs the chart.
+ *
+ * @param {{ rows?: { id: string, label: string, points: number, votes: number | null }[], error?: boolean, loading?: boolean }} [state]
+ */
+function renderTotals({ rows = [], error = false, loading = false } = {}) {
+  destroyTotalsChart();
+  const chart = chartAvailable(window);
+  sendEls.totals.innerHTML = totalsSectionMarkup({ rows, error, loading, chart });
+  if (chart && !loading && !error) drawTotalsChart(rows);
+}
+
+/**
+ * Draw the standings chart into the canvas the section rendered. The instance
+ * is kept on sendEls so a refresh replaces it instead of stacking a second one
+ * on the same canvas.
+ *
+ * @param {{ id: string, label: string, points: number, votes: number | null }[]} rows
+ */
+function drawTotalsChart(rows) {
+  const canvas = $('#send-totals-chart', sendEls.totals);
+  const data = totalsChartData(rows);
+  // No canvas means no rows: the empty note took the chart's place.
+  if (!canvas || data.labels.length === 0) return;
+
+  const colors = TOTALS_CHART_COLORS;
+  sendEls.totalsChart = new window.Chart(canvas, {
+    type: 'bar',
+    data: {
+      labels: data.labels,
+      datasets: [
+        {
+          label: 'Punkty',
+          data: data.points,
+          // Every song tied for the top score leads, so ties all turn gold.
+          backgroundColor: data.leaders.map((leader) => (leader ? colors.leader : colors.bar)),
+          borderRadius: 3,
+        },
+      ],
+    },
+    options: {
+      indexAxis: 'y', // horizontal bars: the song labels stay readable
+      responsive: true,
+      maintainAspectRatio: false,
+      scales: {
+        x: {
+          beginAtZero: true,
+          grid: { color: colors.grid },
+          ticks: { color: colors.ticks, precision: 0 },
+        },
+        y: { grid: { display: false }, ticks: { color: colors.ticks, autoSkip: false } },
+      },
+      plugins: {
+        legend: { display: false },
+        tooltip: {
+          // One bar per song, so the box of the dataset's color adds nothing.
+          displayColors: false,
+          callbacks: {
+            label: (item) =>
+              totalsBarLabel({ points: data.points[item.dataIndex], votes: data.votes[item.dataIndex] }),
+          },
+        },
+      },
+    },
+  });
+}
+
+/** Drop the chart and its listeners; the canvas it drew on is about to go. */
+function destroyTotalsChart() {
+  if (!sendEls.totalsChart) return;
+  sendEls.totalsChart.destroy();
+  sendEls.totalsChart = null;
 }
 
 /** Fetch and render the voter's previous submissions for this voting. */

@@ -1192,6 +1192,26 @@ h2 {
   color: var(--muted-2);
 }
 
+/* The standings chart: a scroll box around a frame whose pixel height fits one
+   bar per song, so a long voting scrolls instead of squeezing its labels. */
+.totals-chart {
+  max-height: 420px;
+  margin-top: 8px;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+.totals-chart-frame {
+  position: relative;
+  min-height: 120px;
+}
+
+.send-totals .hint {
+  margin: 6px 0 0;
+  color: var(--muted-2);
+  font-size: 0.78rem;
+}
+
 .dialog-actions {
   display: flex;
   flex-wrap: wrap;
