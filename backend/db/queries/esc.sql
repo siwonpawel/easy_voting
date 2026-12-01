@@ -190,16 +190,27 @@ FROM esc_countries
 ORDER BY name_pl;
 
 -- name: ESCCountryRecentAverages :many
--- Average final points per country across the 15 editions before the
--- viewed one (editions are annual, so a year window equals an edition
--- window; 2020 has no final points and simply does not count). This is
--- the baseline the points chart draws for the current edition.
+-- Average final points per country across the N editions before the viewed
+-- one (editions are annual, so a year window equals an edition window; 2020
+-- has no final points and simply does not count). This is the baseline the
+-- points chart draws for the current edition, and the page lets the reader
+-- choose how many editions N the baseline covers.
 SELECT country_code,
        ROUND(AVG(points_final))::int AS avg_points,
        COUNT(*)::int AS finals_count
 FROM esc_entries
 WHERE points_final IS NOT NULL
-  AND year > $1 - 15
-  AND year < $1
+  AND year > sqlc.arg('view_year')::int - sqlc.arg('window')::int
+  AND year < sqlc.arg('view_year')::int
 GROUP BY country_code
 ORDER BY country_code;
+
+-- name: ESCCountryYearVotes :many
+-- Every vote cast for one country in one edition, all rounds at once:
+-- the pie chart on the year page groups them by round in Go.
+SELECT v.round, v.from_country, c.name_pl AS from_name_pl,
+       v.total_points, v.tele_points, v.jury_points
+FROM esc_votes v
+JOIN esc_countries c ON c.code = v.from_country
+WHERE v.year = $1 AND v.to_country = $2
+ORDER BY v.round, v.total_points DESC, v.from_country;

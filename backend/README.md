@@ -149,11 +149,20 @@ through the canonical label built from the normalized record:
   no value, `youtube_url`, `has_youtube`); `400 {"error":"missing query"}`
   without `q`; `503 {"error":"esc data unavailable"}` when the deployment has
   no imported data.
+- `GET /api/esc/votes?year=…&country=…` — every vote one country received in
+  one edition, behind the year page's vote pie: `200` JSON
+  `{"year", "country", "country_pl", "rounds": {"final": [{"from", "name",
+  "points", "tele", "jury"}]}}`, rounds keyed as stored (`final`,
+  `semi-final`, `semi-final-1`, `semi-final-2`), an empty `rounds` object when
+  the country got no vote, `tele`/`jury` `null` when that half of the vote is
+  not published. `400 {"error":…}` for a missing/invalid 4-digit year
+  (1956–2030) or a country that is not exactly two lowercase letters; `503
+  {"error":"esc data unavailable"}` without imported data.
 - `GET /esc` (+ `GET /esc/{year}`) — server-rendered browse pages: every
   edition newest first with its host and entry count, then one edition's
-  final table, its semi-final tables, its charts and — for editions without
-  results — the plain line-up; unknown year → 404, missing data → a short
-  notice.
+  final table, its semi-final tables, its charts, the vote-split pie and — for
+  editions without results — the plain line-up; unknown year → 404, missing
+  data → a short notice.
 
 ## Running locally (Go only)
 
@@ -254,11 +263,17 @@ part of the server: it applies the pending migrations itself, writes the
 dataset in one transaction through batched `pgx` pipelines, then verifies what
 it wrote. `/esc/{year}` also charts those numbers (`escYearCharts` → Chart.js
 v4, vendored at `js/vendor/chart.umd.js`): the finalists' points against their
-countries' final average over the 15 editions before the viewed one, the
-televote/jury split and the difference between the two, the points by final
-running order (`running_final`) and the jury × televote scatter — each chart is
-dropped when the edition lacks the data it needs (no final in 1956/2020, no
-split before 2016, no running order where the export has none).
+countries' final average over the editions before the viewed one — 10 by
+default, picked from the chart's own 2–20 `?avg=` control
+(`ESCCountryRecentAverages`) — the televote/jury split and the difference
+between the two, the points by final running order (`running_final`) and the
+jury × televote scatter — each chart is dropped when the edition lacks the data
+it needs (no final in 1956/2020, no split before 2016, no running order where
+the export has none). The "Rozkład głosów" section below the charts picks one
+of the edition's countries and draws a pie of the points it received in one
+round (`ESCCountryYearVotes` behind `/api/esc/votes`), split by voting
+country, with the televote/jury halves offered only for rounds that publish
+them.
 
 The importer has two sources, each behind its own flag:
 

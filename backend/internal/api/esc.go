@@ -27,8 +27,22 @@ const (
 	escMaxYear = 2030
 )
 
+// The points chart draws each finalist against its country's average final
+// points over a window of editions before the browsed one: 10 by default, and
+// the page's select offers every width from escAvgWindowMin to
+// escAvgWindowMax.
+const (
+	escAvgWindowDefault = 10
+	escAvgWindowMin     = 2
+	escAvgWindowMax     = 20
+)
+
 // escYearToken matches a 4-digit query token (already whitespace-split).
 var escYearToken = regexp.MustCompile(`^\d{4}$`)
+
+// escVotesCountry matches the country parameter of GET /api/esc/votes: the
+// dataset's lowercase two-letter codes ('pl', 'gb', 'wld').
+var escVotesCountry = regexp.MustCompile(`^[a-z]{2}$`)
 
 // --- search endpoint ---------------------------------------------------------
 
@@ -142,6 +156,37 @@ func parseESCSearchLimit(raw string) int {
 	return n
 }
 
+// parseESCAvgWindow reads the points chart's window from the page's ?avg=
+// parameter, defaulting to escAvgWindowDefault and clamping to
+// [escAvgWindowMin, escAvgWindowMax].
+func parseESCAvgWindow(raw string) int {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return escAvgWindowDefault
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil {
+		return escAvgWindowDefault
+	}
+	if n < escAvgWindowMin {
+		n = escAvgWindowMin
+	}
+	if n > escAvgWindowMax {
+		n = escAvgWindowMax
+	}
+	return n
+}
+
+// escAvgWindowChoices lists the windows the chart control offers: every whole
+// number of editions from escAvgWindowMin to escAvgWindowMax.
+func escAvgWindowChoices() []int {
+	choices := make([]int, 0, escAvgWindowMax-escAvgWindowMin+1)
+	for n := escAvgWindowMin; n <= escAvgWindowMax; n++ {
+		choices = append(choices, n)
+	}
+	return choices
+}
+
 // escCountryName renders an entry's country in Polish, falling back to the
 // English name and finally the dataset code.
 func escCountryName(e store.ESCEntry) string {
@@ -152,6 +197,109 @@ func escCountryName(e store.ESCEntry) string {
 		return e.NameEN
 	}
 	return strings.ToUpper(e.CountryCode)
+}
+
+// --- votes endpoint ----------------------------------------------------------
+
+// escVoteEntry is one voter of GET /api/esc/votes. Tele/Jury stay pointers so
+// an unpublished half of the vote encodes as null.
+type escVoteEntry struct {
+	From   string `json:"from"`
+	Name   string `json:"name"`
+	Points int    `json:"points"`
+	Tele   *int   `json:"tele"`
+	Jury   *int   `json:"jury"`
+}
+
+// escVotesResponse is one country's votes in one edition, grouped by round
+// ('final', 'semi-final', 'semi-final-1', 'semi-final-2'). The pie on the year
+// page picks one round out of it.
+type escVotesResponse struct {
+	Year      int                       `json:"year"`
+	Country   string                    `json:"country"`
+	CountryPL string                    `json:"country_pl,omitempty"`
+	Rounds    map[string][]escVoteEntry `json:"rounds"`
+}
+
+// handleESCVotes serves the year page's vote pie: every vote the given country
+// received in the given edition, grouped by round.
+func (s *Server) handleESCVotes(w http.ResponseWriter, r *http.Request) {
+	if s.esc == nil {
+		writeError(w, http.StatusServiceUnavailable, "esc data unavailable")
+		return
+	}
+	query := r.URL.Query()
+	rawYear := strings.TrimSpace(query.Get("year"))
+	if rawYear == "" {
+		writeError(w, http.StatusBadRequest, "missing year")
+		return
+	}
+	year, err := strconv.Atoi(rawYear)
+	if !escYearToken.MatchString(rawYear) || err != nil || year < escMinYear || year > escMaxYear {
+		writeError(w, http.StatusBadRequest, "invalid year")
+		return
+	}
+	country := strings.TrimSpace(query.Get("country"))
+	if country == "" {
+		writeError(w, http.StatusBadRequest, "missing country")
+		return
+	}
+	if !escVotesCountry.MatchString(country) {
+		writeError(w, http.StatusBadRequest, "invalid country")
+		return
+	}
+
+	votes, err := s.esc.ESCCountryVotes(r.Context(), year, country)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to load esc votes")
+		return
+	}
+	out := escVotesResponse{Year: year, Country: country, Rounds: map[string][]escVoteEntry{}}
+	for _, v := range votes {
+		out.Rounds[v.Round] = append(out.Rounds[v.Round], escVoteEntry{
+			From:   v.FromCode,
+			Name:   v.FromNamePl,
+			Points: v.Points,
+			Tele:   escPointsOrNil(v.TelePoints),
+			Jury:   escPointsOrNil(v.JuryPoints),
+		})
+	}
+	// The Polish name of the voted-for country is a nicety: the country list
+	// is one small query and a failure only drops the label.
+	if countries, err := s.esc.ESCCountries(r.Context()); err == nil {
+		for _, c := range countries {
+			if c.Code == country {
+				out.CountryPL = c.NamePL
+				break
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// escPointsOrNil maps the store's -1 ("not published") to a JSON null.
+func escPointsOrNil(v int) *int {
+	if v < 0 {
+		return nil
+	}
+	return &v
+}
+
+// escPickLabel renders one option of the vote-split select: the Polish country
+// name, then " — " and the performer and song when the dataset has them.
+func escPickLabel(e store.ESCEntry) string {
+	label := escCountryName(e)
+	detail := e.Performer
+	switch {
+	case detail != "" && e.Song != "":
+		detail += " – " + e.Song
+	case detail == "":
+		detail = e.Song
+	}
+	if detail != "" {
+		label += " — " + detail
+	}
+	return label
 }
 
 // --- shared page pieces ------------------------------------------------------
@@ -249,6 +397,8 @@ type escYearData struct {
 	Songs      []escYearEntry
 	ChartsJSON template.JS // chart datasets; empty when the edition has no final
 	ChartH     int         // pixel height of one chart
+	AvgWindow  int         // editions the chart's average baseline covers
+	AvgWindows []int       // selectable baseline widths, narrowest first
 	HasSplit   bool        // the edition publishes televote/jury points
 	HasRunning bool        // at least one finalist has a final running order slot
 }
@@ -286,6 +436,21 @@ var escYearTemplate = template.Must(template.New("escYear").Parse(`<!DOCTYPE htm
                border-radius: .3rem; padding: .35rem .9rem; font: inherit;
                text-align: center; text-decoration: none; }
   .esc-nav a:hover { background: #4c4c7a; }
+  /* Baseline control of the points chart: how many editions the country
+     average covers. */
+  .esc-avg-window { margin: .4rem 0 .8rem; }
+  .esc-avg-window label { display: inline; font-weight: 400; }
+  .esc-avg-window select { background: #14141c; color: #e8e8ef; border: 1px solid #2c2c44;
+                           border-radius: .3rem; padding: .2rem .35rem; font: inherit; }
+  /* Vote-split controls: the country, round and vote group of the pie. */
+  .esc-votes-controls { display: flex; flex-wrap: wrap; gap: .8rem; margin: .4rem 0 .8rem; }
+  .esc-votes-controls label { display: inline; font-weight: 400; }
+  .esc-votes-controls select { background: #14141c; color: #e8e8ef; border: 1px solid #2c2c44;
+                               border-radius: .3rem; padding: .2rem .35rem; font: inherit; }
+  @media (max-width: 39.9rem) {
+    .esc-votes-controls { flex-direction: column; gap: .5rem; }
+    .esc-votes-controls select { width: 100%; }
+  }
 </style>
 </head>
 <body>
@@ -342,8 +507,10 @@ var escYearTemplate = template.Must(template.New("escYear").Parse(`<!DOCTYPE htm
 {{if .ChartsJSON}}
 <section>
   <h3>Wykresy</h3>
-  <p class="hint">Punkty finalistów na tle średniej z ostatnich 15 lat, teległosy i jury jako składowe wyniku, ich różnica, punkty wg kolejności występów oraz zestawienie głosów jury z teległosami. Wykresy wymagają JavaScriptu.</p>
-  <div class="esc-chart" style="height: {{.ChartH}}px"><canvas id="esc-chart-points" role="img" aria-label="Punkty finalistów na tle średniej z ostatnich 15 lat"></canvas></div>
+  <p class="hint">Punkty finalistów na tle średniej z ich ostatnich {{.AvgWindow}} lat, teległosy i jury jako składowe wyniku, ich różnica, punkty wg kolejności występów oraz zestawienie głosów jury z teległosami. Wykresy wymagają JavaScriptu.</p>
+  <p class="esc-avg-window"><label for="esc-chart-avg">Średnia z ostatnich</label>
+    <select id="esc-chart-avg">{{range .AvgWindows}}<option value="{{.}}"{{if eq . $.AvgWindow}} selected{{end}}>{{.}}</option>{{end}}</select> lat</p>
+  <div class="esc-chart" style="height: {{.ChartH}}px"><canvas id="esc-chart-points" role="img" aria-label="Punkty finalistów na tle średniej z ich ostatnich {{.AvgWindow}} lat"></canvas></div>
   {{if .HasSplit}}
   <div class="esc-chart" style="height: {{.ChartH}}px"><canvas id="esc-chart-split" role="img" aria-label="Teległosy i głosy jury finalistów"></canvas></div>
   <div class="esc-chart" style="height: {{.ChartH}}px"><canvas id="esc-chart-diff" role="img" aria-label="Różnica teległosów i głosów jury finalistów"></canvas></div>
@@ -355,10 +522,31 @@ var escYearTemplate = template.Must(template.New("escYear").Parse(`<!DOCTYPE htm
   <div class="esc-chart" style="height: 420px"><canvas id="esc-chart-scatter" role="img" aria-label="Głosy jury a teległosy finalistów"></canvas></div>
   {{end}}
 </section>
+<section>
+  <h3>Rozkład głosów</h3>
+  <p class="hint">Wybierz kraj, rundę i rodzaj głosów, aby zobaczyć, kto ile punktów przyznał. Wymaga JavaScriptu.</p>
+  <div class="esc-votes-controls">
+    <label>Kraj <select id="esc-votes-country"></select></label>
+    <label>Runda <select id="esc-votes-round"></select></label>
+    <label>Głosy <select id="esc-votes-group"><option value="total">Razem</option><option value="tele">Teległosy</option><option value="jury">Głosy jury</option></select></label>
+  </div>
+  <div class="esc-chart" style="height: 460px"><canvas id="esc-chart-votes" role="img" aria-label="Punkty przyznane przez poszczególne kraje"></canvas></div>
+  <p class="hint" id="esc-votes-empty" hidden>Brak głosów na ten kraj w tej rundzie.</p>
+</section>
 <script src="/js/vendor/chart.umd.js"></script>
 <script>
 (function () {
   var data = {{.ChartsJSON}};
+  // The baseline control reloads the page with another ?avg= window; it works
+  // without Chart.js, so it is wired before the vendor check.
+  var avg = document.getElementById("esc-chart-avg");
+  if (avg) {
+    avg.addEventListener("change", function () {
+      var url = new URL(window.location.href);
+      url.searchParams.set("avg", avg.value);
+      window.location.assign(url.toString());
+    });
+  }
   if (typeof Chart === "undefined") return;
   var GRID = "#2c2c44", TICKS = "#a6a6c3", LEGEND = "#c3c3dd";
   var GOLD = "#ffd76e", BAR = "rgba(90,90,140,.85)";
@@ -380,7 +568,7 @@ var escYearTemplate = template.Must(template.New("escYear").Parse(`<!DOCTYPE htm
       data: { labels: data.labels, datasets: [
         { label: "Punkty w finale", data: data.points,
           backgroundColor: BAR, borderRadius: 3 },
-        { type: "line", label: "Średnia z ostatnich 15 lat", data: data.averages,
+        { type: "line", label: "Średnia z ostatnich {{.AvgWindow}} lat", data: data.averages,
           showLine: false, pointStyle: "rectRot", pointRadius: 6,
           pointHoverRadius: 8, borderColor: "transparent",
           backgroundColor: GOLD }
@@ -506,6 +694,144 @@ var escYearTemplate = template.Must(template.New("escYear").Parse(`<!DOCTYPE htm
       });
     }
   }
+  // "Rozkład głosów": who gave the picked country its points. The country list
+  // and the edition year ride along in the chart data; every country's votes
+  // are fetched once and cached, and a round without votes shows the empty
+  // hint instead of a pie.
+  var pickSel = document.getElementById("esc-votes-country");
+  var roundSel = document.getElementById("esc-votes-round");
+  var groupSel = document.getElementById("esc-votes-group");
+  var votesCanvas = document.getElementById("esc-chart-votes");
+  var votesEmpty = document.getElementById("esc-votes-empty");
+  if (pickSel && roundSel && groupSel && votesCanvas && data.picks && data.picks.length) {
+    var PIE = ["#7fb3ff", "#ffd76e", "#8ee6b0", "#ff9aa2", "#c6a3ff", "#7fe3e0",
+               "#ffb87f", "#9fb3ff", "#e0a3d6", "#b8e07f", "#ffd7a8", "#a3c4e6",
+               "#d0d0e6"];
+    var ROUND_ORDER = ["final", "semi-final-1", "semi-final-2", "semi-final"];
+    var ROUND_LABELS = { "final": "Finał", "semi-final": "Półfinał",
+                         "semi-final-1": "Półfinał 1", "semi-final-2": "Półfinał 2" };
+    var MAX_SLICES = 12;
+    var votesBox = votesCanvas.parentNode;
+    var cache = {}, votesChart = null, payload = { rounds: {} };
+
+    var roundVotes = function () {
+      return (payload.rounds && payload.rounds[roundSel.value]) || [];
+    };
+    var showEmpty = function () {
+      if (votesChart) { votesChart.destroy(); votesChart = null; }
+      if (votesBox) votesBox.hidden = true;
+      if (votesEmpty) votesEmpty.hidden = false;
+    };
+    var syncGroups = function () {
+      var votes = roundVotes(), tele = false, jury = false;
+      for (var i = 0; i < votes.length; i++) {
+        if (votes[i].tele !== null) tele = true;
+        if (votes[i].jury !== null) jury = true;
+      }
+      var teleOpt = groupSel.querySelector("option[value=tele]");
+      var juryOpt = groupSel.querySelector("option[value=jury]");
+      if (teleOpt) teleOpt.disabled = !tele;
+      if (juryOpt) juryOpt.disabled = !jury;
+      if ((groupSel.value === "tele" && !tele) || (groupSel.value === "jury" && !jury)) {
+        groupSel.value = "total";
+      }
+    };
+    var draw = function () {
+      var votes = roundVotes(), group = groupSel.value, slices = [];
+      for (var i = 0; i < votes.length; i++) {
+        var v = votes[i];
+        var pts = group === "tele" ? v.tele : group === "jury" ? v.jury : v.points;
+        if (pts === null || pts === undefined || pts <= 0) continue;
+        slices.push({ name: v.name, points: pts });
+      }
+      slices.sort(function (a, b) { return b.points - a.points; });
+      if (slices.length > MAX_SLICES) {
+        var rest = 0, restCount = slices.length - MAX_SLICES;
+        for (var r = MAX_SLICES; r < slices.length; r++) rest += slices[r].points;
+        slices = slices.slice(0, MAX_SLICES);
+        slices.push({ name: "Pozostałe (" + restCount + ")", points: rest });
+      }
+      if (!slices.length) { showEmpty(); return; }
+      if (votesEmpty) votesEmpty.hidden = true;
+      if (votesBox) votesBox.hidden = false;
+      if (votesChart) { votesChart.destroy(); votesChart = null; }
+      votesChart = new Chart(votesCanvas, {
+        type: "pie",
+        data: {
+          labels: slices.map(function (s) { return s.name; }),
+          datasets: [{
+            data: slices.map(function (s) { return s.points; }),
+            backgroundColor: slices.map(function (s, i) { return PIE[i % PIE.length]; }),
+            borderColor: "#14141c",
+            borderWidth: 2
+          }]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: {
+            legend: { position: window.innerWidth >= 640 ? "right" : "bottom",
+                      labels: { color: LEGEND, boxWidth: 12, padding: 8 } },
+            tooltip: { callbacks: { label: function (ctx) {
+              return ctx.label + ": " + ctx.parsed + " pkt";
+            } } }
+          }
+        }
+      });
+    };
+    // The round select lists the rounds the country actually has votes in:
+    // final first, then the semi-finals, then anything else the data carries.
+    var render = function (json) {
+      payload = json && json.rounds ? json : { rounds: {} };
+      var rounds = payload.rounds, keys = [], others = [];
+      for (var i = 0; i < ROUND_ORDER.length; i++) {
+        if (rounds[ROUND_ORDER[i]]) keys.push(ROUND_ORDER[i]);
+      }
+      for (var k in rounds) {
+        if (rounds.hasOwnProperty(k) && ROUND_ORDER.indexOf(k) < 0) others.push(k);
+      }
+      others.sort();
+      keys = keys.concat(others);
+      roundSel.innerHTML = "";
+      for (var j = 0; j < keys.length; j++) {
+        var option = document.createElement("option");
+        option.value = keys[j];
+        option.textContent = ROUND_LABELS[keys[j]] || keys[j];
+        roundSel.appendChild(option);
+      }
+      roundSel.selectedIndex = 0; // 'final' whenever the country reached it
+      syncGroups();
+      draw();
+    };
+    var load = function (code) {
+      if (cache.hasOwnProperty(code)) { render(cache[code]); return; }
+      fetch("/api/esc/votes?year=" + encodeURIComponent(data.year) +
+            "&country=" + encodeURIComponent(code))
+        .then(function (res) {
+          if (!res.ok) throw new Error("http " + res.status);
+          return res.json();
+        })
+        .then(function (json) {
+          cache[code] = json;
+          if (pickSel.value === code) render(json);
+        })
+        .catch(function () {
+          if (pickSel.value === code) render({ rounds: {} });
+        });
+    };
+
+    for (var p = 0; p < data.picks.length; p++) {
+      var pick = document.createElement("option");
+      pick.value = data.picks[p].code;
+      pick.textContent = data.picks[p].label;
+      pickSel.appendChild(pick);
+    }
+    pickSel.selectedIndex = 0; // store order: the winner is picks[0]
+    pickSel.addEventListener("change", function () { load(pickSel.value); });
+    roundSel.addEventListener("change", function () { syncGroups(); draw(); });
+    groupSel.addEventListener("change", draw);
+    load(pickSel.value);
+  }
 })();
 </script>
 {{end}}
@@ -599,7 +925,8 @@ func (s *Server) handleESCIndex(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleESCYear renders one edition: final table, semi-final tables and the
-// plain line-up of editions without results.
+// plain line-up of editions without results. The chart baseline covers the
+// ?avg= editions before it (10 by default).
 func (s *Server) handleESCYear(w http.ResponseWriter, r *http.Request) {
 	if s.esc == nil {
 		renderESCPage(w, escNoticeTemplate, nil)
@@ -619,7 +946,11 @@ func (s *Server) handleESCYear(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	data := escYearData{Year: year}
+	data := escYearData{
+		Year:       year,
+		AvgWindow:  parseESCAvgWindow(r.URL.Query().Get("avg")),
+		AvgWindows: escAvgWindowChoices(),
+	}
 	if years, err := s.esc.ESCContestYears(r.Context()); err == nil {
 		hosts, _ := s.escHostNames(r)
 		// years come back newest first: the neighbours of the current
@@ -640,7 +971,7 @@ func (s *Server) handleESCYear(w http.ResponseWriter, r *http.Request) {
 	}
 	data.Final, data.Semis, data.Songs = groupESCEntries(entries)
 	if len(data.Final) > 0 {
-		avgs, _ := s.esc.ESCCountryAverages(r.Context(), year) // missing history = no markers, not a failure
+		avgs, _ := s.esc.ESCCountryAverages(r.Context(), year, data.AvgWindow) // missing history = no markers, not a failure
 		charts := escYearCharts(entries, avgs)
 		data.ChartsJSON, data.ChartH = charts.JSON, charts.Height
 		data.HasSplit, data.HasRunning = charts.Split, charts.Running
@@ -658,30 +989,48 @@ type escCharts struct {
 }
 
 // escYearCharts marshals the chart datasets for one edition: the finalists'
-// points and places, their countries' average final points over the 15 editions
-// before the viewed one (handleESCYear passes that year to ESCCountryAverages,
-// so the entries it plots are the ones the averages exclude) and — when the
+// points and places, their countries' average final points over the window
+// editions before the viewed one (handleESCYear passes that year and the
+// reader's window to ESCCountryAverages, so the entries it plots are the ones
+// the averages exclude) and — when the
 // edition publishes them — the televote/jury split and the final running-order
-// slot (null for entries the dataset has no slot for). Zero value when there
-// is nothing to draw (no final place with points).
+// slot (null for entries the dataset has no slot for). The "picks" array
+// carries the edition's countries for the vote-split select, in store order
+// (final places first, so the winner is picks[0] for a normal year). Zero value
+// when there is nothing to draw (no final place with points).
 func escYearCharts(entries []store.ESCEntry, avgs []store.ESCCountryAverage) escCharts {
 	byCountry := make(map[string]store.ESCCountryAverage, len(avgs))
 	for _, a := range avgs {
 		byCountry[a.CountryCode] = a
 	}
-	type chartData struct {
-		Labels   []string `json:"labels"`
-		Points   []int    `json:"points"`
-		Places   []int    `json:"places"`
-		Averages []*int   `json:"averages"`
-		Tele     []*int   `json:"tele,omitempty"`
-		Jury     []*int   `json:"jury,omitempty"`
-		Running  []*int   `json:"running,omitempty"`
+	type chartPick struct {
+		Code  string `json:"code"`
+		Label string `json:"label"`
 	}
-	cd := chartData{Labels: []string{}, Points: []int{}, Places: []int{}, Averages: []*int{}}
+	type chartData struct {
+		Year     int         `json:"year"`
+		Labels   []string    `json:"labels"`
+		Points   []int       `json:"points"`
+		Places   []int       `json:"places"`
+		Averages []*int      `json:"averages"`
+		Tele     []*int      `json:"tele,omitempty"`
+		Jury     []*int      `json:"jury,omitempty"`
+		Running  []*int      `json:"running,omitempty"`
+		Picks    []chartPick `json:"picks"`
+	}
+	cd := chartData{Labels: []string{}, Points: []int{}, Places: []int{}, Averages: []*int{},
+		Picks: []chartPick{}}
+	if len(entries) > 0 {
+		cd.Year = entries[0].Year // one edition per call; the vote pie reads it
+	}
 	var tele, jury, running []*int
 	split, hasRunning := false, false
 	for _, e := range entries {
+		// The vote-split select offers every entry with a result, including
+		// the semi-finalists that never reached the final table.
+		if e.PlaceFinal != nil || (e.SFNum != nil && e.PlaceSF != nil) {
+			cd.Picks = append(cd.Picks, chartPick{Code: e.CountryCode, Label: escPickLabel(e)})
+		}
 		// Only entries with both a final place and final points can be plotted;
 		// 1956 shares second place across its twelve entries and carries no
 		// points at all, so that edition draws no charts.

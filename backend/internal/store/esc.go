@@ -121,9 +121,45 @@ func derefString(v *string) string {
 	return *v
 }
 
+// ESCCountryVotes implements ESCStore. Unpublished televote/jury halves arrive
+// as NULL and become -1, so the handler can emit JSON null without another
+// nullable type.
+func (s *PostgresStore) ESCCountryVotes(ctx context.Context, year int, countryCode string) ([]ESCCountryVote, error) {
+	rows, err := s.q.ESCCountryYearVotes(ctx, db.ESCCountryYearVotesParams{
+		Year:      int32(year),
+		ToCountry: countryCode,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("query esc country votes: %w", err)
+	}
+	votes := make([]ESCCountryVote, 0, len(rows))
+	for _, r := range rows {
+		votes = append(votes, ESCCountryVote{
+			Round:      r.Round,
+			FromCode:   r.FromCountry,
+			FromNamePl: r.FromNamePl,
+			Points:     int(r.TotalPoints),
+			TelePoints: intOrMinusOne(r.TelePoints),
+			JuryPoints: intOrMinusOne(r.JuryPoints),
+		})
+	}
+	return votes, nil
+}
+
+// intOrMinusOne maps a nullable int column to -1 ("not published").
+func intOrMinusOne(v *int32) int {
+	if v == nil {
+		return -1
+	}
+	return int(*v)
+}
+
 // ESCCountryAverages implements ESCStore.
-func (s *PostgresStore) ESCCountryAverages(ctx context.Context, year int) ([]ESCCountryAverage, error) {
-	rows, err := s.q.ESCCountryRecentAverages(ctx, int32(year))
+func (s *PostgresStore) ESCCountryAverages(ctx context.Context, year, window int) ([]ESCCountryAverage, error) {
+	rows, err := s.q.ESCCountryRecentAverages(ctx, db.ESCCountryRecentAveragesParams{
+		ViewYear: int32(year),
+		Window:   int32(window),
+	})
 	if err != nil {
 		return nil, fmt.Errorf("query esc country averages: %w", err)
 	}

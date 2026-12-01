@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -25,13 +26,18 @@ type escFake struct {
 	years     []store.ESCContestYear
 	countries []store.ESCCountry
 	averages  []store.ESCCountryAverage
+	votes     map[string][]store.ESCCountryVote // "year:country" → votes in query order
 	err       error
 	// last call, for the limit/token assertions
 	lastYear   *int
 	lastTokens []string
 	lastLimit  int
-	// last year the averages were asked for
-	avgYear int
+	// last year and window the averages were asked for
+	avgYear   int
+	avgWindow int
+	// last year and country the votes were asked for
+	voteYear    int
+	voteCountry string
 }
 
 func intPtr(v int) *int { return &v }
@@ -45,6 +51,17 @@ func newESCFake() *escFake {
 			{CountryCode: "se", AvgPoints: 214, Finals: 49},
 			{CountryCode: "fi", AvgPoints: 150, Finals: 40},
 			{CountryCode: "pl", AvgPoints: 60, Finals: 17},
+		},
+		// Sweden's 2023 votes: a full final (with published tele/jury for two
+		// voters) plus one semi-final-1 vote, in the query's order (round,
+		// then points desc).
+		votes: map[string][]store.ESCCountryVote{
+			"2023:se": {
+				{Round: "final", FromCode: "pl", FromNamePl: "Polska", Points: 12, TelePoints: 8, JuryPoints: 4},
+				{Round: "final", FromCode: "fi", FromNamePl: "Finlandia", Points: 8, TelePoints: -1, JuryPoints: -1},
+				{Round: "final", FromCode: "gb", FromNamePl: "Wielka Brytania", Points: 6, TelePoints: 2, JuryPoints: 4},
+				{Round: "semi-final-1", FromCode: "nl", FromNamePl: "Holandia", Points: 10, TelePoints: -1, JuryPoints: -1},
+			},
 		},
 		countries: []store.ESCCountry{
 			{Code: "ch", NameEN: "Switzerland", NamePL: "Szwajcaria"},
@@ -200,14 +217,24 @@ func (f *escFake) ESCCountries(_ context.Context) ([]store.ESCCountry, error) {
 	return append([]store.ESCCountry(nil), f.countries...), nil
 }
 
-func (f *escFake) ESCCountryAverages(_ context.Context, year int) ([]store.ESCCountryAverage, error) {
+func (f *escFake) ESCCountryAverages(_ context.Context, year, window int) ([]store.ESCCountryAverage, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.err != nil {
 		return nil, f.err
 	}
-	f.avgYear = year
+	f.avgYear, f.avgWindow = year, window
 	return append([]store.ESCCountryAverage(nil), f.averages...), nil
+}
+
+func (f *escFake) ESCCountryVotes(_ context.Context, year int, countryCode string) ([]store.ESCCountryVote, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return nil, f.err
+	}
+	f.voteYear, f.voteCountry = year, countryCode
+	return append([]store.ESCCountryVote(nil), f.votes[strconv.Itoa(year)+":"+countryCode]...), nil
 }
 
 // --- search endpoint ---------------------------------------------------------
@@ -423,6 +450,150 @@ func TestESCSearchCORS(t *testing.T) {
 	}
 }
 
+// --- votes endpoint ----------------------------------------------------------
+
+// escVotesBody mirrors GET /api/esc/votes for decoding in the tests.
+type escVotesBody struct {
+	Year      int    `json:"year"`
+	Country   string `json:"country"`
+	CountryPL string `json:"country_pl"`
+	Rounds    map[string][]struct {
+		From   string `json:"from"`
+		Name   string `json:"name"`
+		Points int    `json:"points"`
+		Tele   *int   `json:"tele"`
+		Jury   *int   `json:"jury"`
+	} `json:"rounds"`
+}
+
+func TestESCVotesEndpoint(t *testing.T) {
+	fake := newESCFake()
+	ts, _ := newTestServer(Config{ESCStore: fake})
+	defer ts.Close()
+
+	status, body, hdr := get(t, ts, "/api/esc/votes?year=2023&country=se")
+	if status != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", status, body)
+	}
+	if ct := hdr.Get("Content-Type"); ct != "application/json" {
+		t.Errorf("content type = %q", ct)
+	}
+	var got escVotesBody
+	if err := json.Unmarshal([]byte(body), &got); err != nil {
+		t.Fatalf("body %q: %v", body, err)
+	}
+	if got.Year != 2023 || got.Country != "se" || got.CountryPL != "Szwecja" {
+		t.Errorf("identity = %+v", got)
+	}
+	final := got.Rounds["final"]
+	if len(final) != 3 {
+		t.Fatalf("final votes = %+v", final)
+	}
+	// Query order: points desc.
+	if final[0].From != "pl" || final[0].Name != "Polska" || final[0].Points != 12 {
+		t.Errorf("first final vote = %+v", final[0])
+	}
+	if final[0].Tele == nil || *final[0].Tele != 8 || final[0].Jury == nil || *final[0].Jury != 4 {
+		t.Errorf("Poland's split = %v/%v", final[0].Tele, final[0].Jury)
+	}
+	if final[1].From != "fi" || final[1].Points != 8 {
+		t.Errorf("second final vote = %+v", final[1])
+	}
+	// Finland's split is unpublished: -1 in the store, null in JSON.
+	if final[1].Tele != nil || final[1].Jury != nil {
+		t.Errorf("unpublished split = %v/%v, want null/null", final[1].Tele, final[1].Jury)
+	}
+	if final[2].From != "gb" || final[2].Points != 6 || final[2].Jury == nil || *final[2].Jury != 4 {
+		t.Errorf("third final vote = %+v", final[2])
+	}
+	semi := got.Rounds["semi-final-1"]
+	if len(semi) != 1 || semi[0].From != "nl" || semi[0].Points != 10 {
+		t.Errorf("semi-final-1 votes = %+v", semi)
+	}
+	if !strings.Contains(body, `"tele":null`) {
+		t.Errorf("unpublished split not encoded as null: %s", body)
+	}
+	fake.mu.Lock()
+	if fake.voteYear != 2023 || fake.voteCountry != "se" {
+		t.Errorf("store asked for %d/%q", fake.voteYear, fake.voteCountry)
+	}
+	fake.mu.Unlock()
+}
+
+func TestESCVotesValidation(t *testing.T) {
+	ts, _ := newTestServer(Config{ESCStore: newESCFake()})
+	defer ts.Close()
+
+	cases := []struct{ url, want string }{
+		{"/api/esc/votes", "missing year"},
+		{"/api/esc/votes?year=&country=se", "missing year"},
+		{"/api/esc/votes?year=23&country=se", "invalid year"},
+		{"/api/esc/votes?year=abcd&country=se", "invalid year"},
+		{"/api/esc/votes?year=1900&country=se", "invalid year"},
+		{"/api/esc/votes?year=2031&country=se", "invalid year"},
+		{"/api/esc/votes?year=2023", "missing country"},
+		{"/api/esc/votes?year=2023&country=", "missing country"},
+		{"/api/esc/votes?year=2023&country=SE", "invalid country"},
+		{"/api/esc/votes?year=2023&country=s", "invalid country"},
+		{"/api/esc/votes?year=2023&country=swe", "invalid country"},
+		{"/api/esc/votes?year=2023&country=s1", "invalid country"},
+	}
+	for _, c := range cases {
+		status, body, _ := get(t, ts, c.url)
+		if status != http.StatusBadRequest {
+			t.Errorf("%s: status = %d, body = %s", c.url, status, body)
+			continue
+		}
+		if !strings.Contains(body, `"error":"`+c.want+`"`) {
+			t.Errorf("%s: body = %s, want error %q", c.url, body, c.want)
+		}
+	}
+}
+
+func TestESCVotesEmptyRounds(t *testing.T) {
+	ts, _ := newTestServer(Config{ESCStore: newESCFake()})
+	defer ts.Close()
+
+	// Poland received no vote in the fixture: still a 200, with no rounds.
+	status, body, _ := get(t, ts, "/api/esc/votes?year=2023&country=pl")
+	if status != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", status, body)
+	}
+	for _, want := range []string{`"country":"pl"`, `"rounds":{}`, `"country_pl":"Polska"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("body %s missing %s", body, want)
+		}
+	}
+}
+
+func TestESCVotesNilStore(t *testing.T) {
+	ts, _ := newTestServer(Config{})
+	defer ts.Close()
+
+	status, body, _ := get(t, ts, "/api/esc/votes?year=2023&country=se")
+	if status != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, body = %s", status, body)
+	}
+	if !strings.Contains(body, `"error":"esc data unavailable"`) {
+		t.Errorf("body = %s", body)
+	}
+}
+
+func TestESCVotesStoreError(t *testing.T) {
+	fake := newESCFake()
+	fake.err = errors.New("boom")
+	ts, _ := newTestServer(Config{ESCStore: fake})
+	defer ts.Close()
+
+	status, body, _ := get(t, ts, "/api/esc/votes?year=2023&country=se")
+	if status != http.StatusInternalServerError {
+		t.Fatalf("status = %d, body = %s", status, body)
+	}
+	if !strings.Contains(body, `"error"`) {
+		t.Errorf("body = %s", body)
+	}
+}
+
 // --- query folding -----------------------------------------------------------
 
 func TestFoldSearchToken(t *testing.T) {
@@ -567,8 +738,9 @@ func TestESCYearPage(t *testing.T) {
 	}
 	// Qualifiers appear in BOTH tables and (on phones, via the esc-cards
 	// lists) both card lists: final table + final cards + Półfinał 1 table
-	// + its cards (135 = Loreen's semi-final points total).
-	if got := strings.Count(body, "Tattoo"); got != 4 {
+	// + its cards (135 = Loreen's semi-final points total), plus the
+	// vote-split select's pick label.
+	if got := strings.Count(body, "Tattoo"); got != 5 {
 		t.Errorf("Loreen should be in the final and semi tables and cards, got %d mentions of \"Tattoo\"", got)
 	}
 	// The semi table is ordered by its own places: Loreen (2nd in SF1)
@@ -591,7 +763,7 @@ func TestESCYearPage(t *testing.T) {
 		t.Error("year page must not link to a non-existent next edition")
 	}
 	// The chart block: datasets for the points chart (with the averages of
-	// the last 15 editions), and — because the fake's 2023 final has televote/jury
+	// the last 10 editions), and — because the fake's 2023 final has televote/jury
 	// points and running slots — the split, diff, running-order and
 	// jury×televote scatter charts too.
 	for _, want := range []string{
@@ -599,8 +771,10 @@ func TestESCYearPage(t *testing.T) {
 		`id="esc-chart-diff"`, `id="esc-chart-running"`, `id="esc-chart-scatter"`,
 		`"points":[583,526,93]`, `"averages":[214,150,60]`, `"running":[9,13,4]`,
 		"Teległosy − jury", "Punkty wg kolejności występów",
-		`label: "Średnia z ostatnich 15 lat"`,
-		"na tle średniej z ostatnich 15 lat",
+		`label: "Średnia z ostatnich 10 lat"`,
+		"na tle średniej z ich ostatnich 10 lat",
+		`<select id="esc-chart-avg">`,
+		`<option value="10" selected>`,
 		"chart.umd.js",
 	} {
 		if !strings.Contains(body, want) {
@@ -610,10 +784,10 @@ func TestESCYearPage(t *testing.T) {
 	if strings.Contains(body, "Średnia historyczna") || strings.Contains(body, "historycznej średniej") {
 		t.Error("charts still label the baseline as the historical average")
 	}
-	// The averages are the ones of the last 15 editions, not all-time: the
-	// page must ask for them with the edition's own year.
-	if fake.avgYear != 2023 {
-		t.Errorf("averages asked for year %d, want 2023", fake.avgYear)
+	// The averages are the ones of the last 10 editions, not all-time: the
+	// page must ask for them with the edition's own year and that window.
+	if fake.avgYear != 2023 || fake.avgWindow != 10 {
+		t.Errorf("averages asked for year %d window %d, want 2023/10", fake.avgYear, fake.avgWindow)
 	}
 	// 1969 has no televote/jury split: points and running-order charts only.
 	_, body69, _ := get(t, ts, "/esc/1969")
@@ -664,6 +838,102 @@ func TestESCPagesLinkHome(t *testing.T) {
 		if bodyAt < 0 || homeAt < bodyAt {
 			t.Errorf("%s: home link at %d is not inside the page body (%d)", url, homeAt, bodyAt)
 		}
+	}
+}
+
+// The points chart's baseline is adjustable: ?avg= picks how many editions the
+// country averages cover, and the control and the dataset label follow it.
+func TestESCYearPageAvgWindow(t *testing.T) {
+	fake := newESCFake()
+	ts, _ := newTestServer(Config{ESCStore: fake})
+	defer ts.Close()
+
+	status, body, _ := get(t, ts, "/esc/2023?avg=4")
+	if status != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", status, body)
+	}
+	for _, want := range []string{
+		`label: "Średnia z ostatnich 4 lat"`,
+		"na tle średniej z ich ostatnich 4 lat",
+		`<option value="4" selected>`,
+		`"averages":[214,150,60]`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("4-edition window missing %q", want)
+		}
+	}
+	if fake.avgYear != 2023 || fake.avgWindow != 4 {
+		t.Errorf("averages asked for year %d window %d, want 2023/4", fake.avgYear, fake.avgWindow)
+	}
+	// Out-of-range windows clamp instead of failing the page.
+	_, body, _ = get(t, ts, "/esc/2023?avg=99")
+	if !strings.Contains(body, `label: "Średnia z ostatnich 20 lat"`) || fake.avgWindow != 20 {
+		t.Errorf("avg=99 not clamped to 20 (window %d)", fake.avgWindow)
+	}
+	_, body, _ = get(t, ts, "/esc/2023?avg=0")
+	if !strings.Contains(body, `label: "Średnia z ostatnich 2 lat"`) || fake.avgWindow != 2 {
+		t.Errorf("avg=0 not clamped to 2 (window %d)", fake.avgWindow)
+	}
+}
+
+// The vote-split section offers the edition's countries, its rounds and the
+// vote group, and feeds a pie of the points one country received.
+func TestESCYearPageVotesSection(t *testing.T) {
+	ts, _ := newTestServer(Config{ESCStore: newESCFake()})
+	defer ts.Close()
+
+	status, body, _ := get(t, ts, "/esc/2023")
+	if status != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", status, body)
+	}
+	for _, want := range []string{
+		"<h3>Rozkład głosów</h3>",
+		"Wymaga JavaScriptu",
+		`id="esc-votes-country"`, `id="esc-votes-round"`, `id="esc-votes-group"`,
+		`id="esc-chart-votes"`, `id="esc-votes-empty"`,
+		`"/api/esc/votes?year="`,
+		`"year":2023`,
+		// Picks carry the winner first (store order), then the finalists and
+		// the semi-finalists that never reached the final table.
+		`"picks":[{"code":"se","label":"Szwecja — Loreen – Tattoo"},` +
+			`{"code":"fi","label":"Finlandia — Käärijä – Cha Cha Cha"},` +
+			`{"code":"pl","label":"Polska — Blanka – Solo"},` +
+			// html/template escapes the ampersand of the label as \u0026.
+			`{"code":"nl","label":"Holandia — Mia Nicolai \u0026 Dion Cooper – Burning Daylight"}]`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("votes section missing %q", want)
+		}
+	}
+	// The section sits between the charts and the script that drives them:
+	// the inline script runs at parse time, so it needs the markup first.
+	chartsAt := strings.Index(body, "<h3>Wykresy</h3>")
+	votesAt := strings.Index(body, "<h3>Rozkład głosów</h3>")
+	scriptAt := strings.Index(body, `src="/js/vendor/chart.umd.js"`)
+	if chartsAt < 0 || votesAt < 0 || scriptAt < 0 || chartsAt > votesAt || votesAt > scriptAt {
+		t.Errorf("section order: charts %d, votes %d, script %d", chartsAt, votesAt, scriptAt)
+	}
+	// An edition without results has no picks and so no vote section.
+	_, body56, _ := get(t, ts, "/esc/1956")
+	if strings.Contains(body56, "<h3>Rozkład głosów</h3>") {
+		t.Error("1956 has no votes but shows the vote section")
+	}
+}
+
+func TestParseESCAvgWindow(t *testing.T) {
+	for _, tc := range []struct {
+		raw  string
+		want int
+	}{
+		{"", 10}, {"abc", 10}, {" 7 ", 7}, {"2", 2}, {"10", 10}, {"20", 20},
+		{"1", 2}, {"0", 2}, {"-3", 2}, {"21", 20}, {"999", 20},
+	} {
+		if got := parseESCAvgWindow(tc.raw); got != tc.want {
+			t.Errorf("parseESCAvgWindow(%q) = %d, want %d", tc.raw, got, tc.want)
+		}
+	}
+	if choices := escAvgWindowChoices(); len(choices) != 19 || choices[0] != 2 || choices[len(choices)-1] != 20 {
+		t.Errorf("choices = %v, want 2..20", choices)
 	}
 }
 
@@ -726,8 +996,8 @@ func TestESCYearPageSharedFirstPlaces(t *testing.T) {
 			t.Errorf("pager missing %q", want)
 		}
 	}
-	// Table row plus the phone card: two mentions, both marked as winner.
-	if got := strings.Count(body, "Boom Bang-a-Bang"); got != 2 {
+	// Table row, phone card and the vote-split pick label.
+	if got := strings.Count(body, "Boom Bang-a-Bang"); got != 3 {
 		t.Fatalf("1969 page should contain the four winners in table and cards, got %d mentions of one", got)
 	}
 	if got := strings.Count(body, `<tr class="top3">`); got != 4 {

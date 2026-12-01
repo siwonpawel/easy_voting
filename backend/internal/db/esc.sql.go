@@ -37,11 +37,16 @@ SELECT country_code,
        COUNT(*)::int AS finals_count
 FROM esc_entries
 WHERE points_final IS NOT NULL
-  AND year > $1 - 15
-  AND year < $1
+  AND year > $1::int - $2::int
+  AND year < $1::int
 GROUP BY country_code
 ORDER BY country_code
 `
+
+type ESCCountryRecentAveragesParams struct {
+	ViewYear int32
+	Window   int32
+}
 
 type ESCCountryRecentAveragesRow struct {
 	CountryCode string
@@ -49,12 +54,13 @@ type ESCCountryRecentAveragesRow struct {
 	FinalsCount int32
 }
 
-// Average final points per country across the 15 editions before the
-// viewed one (editions are annual, so a year window equals an edition
-// window; 2020 has no final points and simply does not count). This is
-// the baseline the points chart draws for the current edition.
-func (q *Queries) ESCCountryRecentAverages(ctx context.Context, dollar_1 interface{}) ([]ESCCountryRecentAveragesRow, error) {
-	rows, err := q.db.Query(ctx, eSCCountryRecentAverages, dollar_1)
+// Average final points per country across the N editions before the viewed
+// one (editions are annual, so a year window equals an edition window; 2020
+// has no final points and simply does not count). This is the baseline the
+// points chart draws for the current edition, and the page lets the reader
+// choose how many editions N the baseline covers.
+func (q *Queries) ESCCountryRecentAverages(ctx context.Context, arg ESCCountryRecentAveragesParams) ([]ESCCountryRecentAveragesRow, error) {
+	rows, err := q.db.Query(ctx, eSCCountryRecentAverages, arg.ViewYear, arg.Window)
 	if err != nil {
 		return nil, err
 	}
@@ -63,6 +69,58 @@ func (q *Queries) ESCCountryRecentAverages(ctx context.Context, dollar_1 interfa
 	for rows.Next() {
 		var i ESCCountryRecentAveragesRow
 		if err := rows.Scan(&i.CountryCode, &i.AvgPoints, &i.FinalsCount); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const eSCCountryYearVotes = `-- name: ESCCountryYearVotes :many
+SELECT v.round, v.from_country, c.name_pl AS from_name_pl,
+       v.total_points, v.tele_points, v.jury_points
+FROM esc_votes v
+JOIN esc_countries c ON c.code = v.from_country
+WHERE v.year = $1 AND v.to_country = $2
+ORDER BY v.round, v.total_points DESC, v.from_country
+`
+
+type ESCCountryYearVotesParams struct {
+	Year      int32
+	ToCountry string
+}
+
+type ESCCountryYearVotesRow struct {
+	Round       string
+	FromCountry string
+	FromNamePl  string
+	TotalPoints int32
+	TelePoints  *int32
+	JuryPoints  *int32
+}
+
+// Every vote cast for one country in one edition, all rounds at once:
+// the pie chart on the year page groups them by round in Go.
+func (q *Queries) ESCCountryYearVotes(ctx context.Context, arg ESCCountryYearVotesParams) ([]ESCCountryYearVotesRow, error) {
+	rows, err := q.db.Query(ctx, eSCCountryYearVotes, arg.Year, arg.ToCountry)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ESCCountryYearVotesRow
+	for rows.Next() {
+		var i ESCCountryYearVotesRow
+		if err := rows.Scan(
+			&i.Round,
+			&i.FromCountry,
+			&i.FromNamePl,
+			&i.TotalPoints,
+			&i.TelePoints,
+			&i.JuryPoints,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

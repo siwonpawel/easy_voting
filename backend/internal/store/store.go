@@ -223,15 +223,33 @@ type ESCStore interface {
 	// an edition's host country in Polish.
 	ESCCountries(ctx context.Context) ([]ESCCountry, error)
 	// ESCCountryAverages returns, per country, the average points of its
-	// final entries over the last 15 editions before the given year, and
-	// how many such finals it has (2020 and semi-only entries never carry
-	// final points). The year page draws it over the current edition's
-	// points.
-	ESCCountryAverages(ctx context.Context, year int) ([]ESCCountryAverage, error)
+	// final entries over the window editions before the given year, and how
+	// many such finals it has (2020 and semi-only entries never carry final
+	// points). The year page draws it over the current edition's points and
+	// lets the reader pick how wide the window is.
+	ESCCountryAverages(ctx context.Context, year, window int) ([]ESCCountryAverage, error)
+	// ESCCountryVotes returns every vote the given country received in the
+	// given edition, all rounds at once, in query order (round, then points
+	// desc, then voter). The year page's vote pie groups them by round.
+	ESCCountryVotes(ctx context.Context, year int, countryCode string) ([]ESCCountryVote, error)
 }
 
-// ESCCountryAverage is one country's final-points average over a 15-edition
-// window.
+// ESCCountryVote is one country's vote for another country in one round.
+// TelePoints/JuryPoints are -1 when the dataset does not publish that half of
+// the vote for the round (the pie only offers the group when the round has
+// published values; -1 keeps the struct comparable and lets the handler emit
+// JSON null).
+type ESCCountryVote struct {
+	Round      string // esc_votes.round: 'final', 'semi-final', 'semi-final-1', 'semi-final-2'
+	FromCode   string
+	FromNamePl string
+	Points     int
+	TelePoints int // -1 = not published for that round
+	JuryPoints int // -1 = not published for that round
+}
+
+// ESCCountryAverage is one country's final-points average over a window of
+// editions.
 type ESCCountryAverage struct {
 	CountryCode string
 	AvgPoints   int

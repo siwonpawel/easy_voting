@@ -94,6 +94,7 @@ func (s *Server) Handler() http.Handler {
 	// Eurovision reference data: JSON search for the create-wizard picker
 	// and the server-rendered browse pages.
 	mux.HandleFunc("GET /api/esc/search", s.handleESCSearch)
+	mux.HandleFunc("GET /api/esc/votes", s.handleESCVotes)
 	mux.HandleFunc("GET /esc", s.handleESCIndex)
 	mux.HandleFunc("GET /esc/{year}", s.handleESCYear)
 	// Organizer side: public creation wizard and per-voting stats panels,
