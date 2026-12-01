@@ -559,6 +559,14 @@ func TestESCYearPage(t *testing.T) {
 	if lorenSF < 0 || nlSF < 0 || lorenSF > nlSF {
 		t.Errorf("semi-final table not ordered by semi place (Loreen at %d, Burning Daylight at %d)", lorenSF, nlSF)
 	}
+	// The edition pager: 2023 is the fake's newest edition, so it links to
+	// the previous (2022) but not to a non-existent next one.
+	if !strings.Contains(body, `href="/esc/2022"`) {
+		t.Error("year page missing a link to the previous edition")
+	}
+	if strings.Contains(body, "/esc/2024") {
+		t.Error("year page must not link to a non-existent next edition")
+	}
 	// The final table is ordered by place: Loreen (1) before Blanka (19).
 	if strings.Index(body, "Loreen") > strings.Index(body, "Blanka") {
 		t.Error("final table is not ordered by place")
@@ -572,6 +580,12 @@ func TestESCYearPageSharedFirstPlaces(t *testing.T) {
 	status, body, _ := get(t, ts, "/esc/1969")
 	if status != http.StatusOK {
 		t.Fatalf("status = %d, body = %s", status, body)
+	}
+	// A middle edition links to both neighbours.
+	for _, want := range []string{`href="/esc/2020"`, `href="/esc/1956"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("pager missing %q", want)
+		}
 	}
 	// Table row plus the phone card: two mentions, both marked as winner.
 	if got := strings.Count(body, "Boom Bang-a-Bang"); got != 2 {

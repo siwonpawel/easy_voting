@@ -236,11 +236,13 @@ type escYearSection struct {
 }
 
 type escYearData struct {
-	Year  int
-	Host  string
-	Final []escYearEntry
-	Semis []escYearSection
-	Songs []escYearEntry
+	Year     int
+	Host     string
+	PrevYear int // 0 = no earlier edition (1956)
+	NextYear int // 0 = no later edition
+	Final    []escYearEntry
+	Semis    []escYearSection
+	Songs    []escYearEntry
 }
 
 // escYearTemplate renders one edition: the final result table, the semi-final
@@ -270,11 +272,22 @@ var escYearTemplate = template.Must(template.New("escYear").Parse(`<!DOCTYPE htm
     .esc-tablewrap { display: none; }
     .esc-cards { display: grid; }
   }
+  /* Edition pager: previous / all editions / next, always three slots. */
+  .esc-nav { display: grid; grid-template-columns: 1fr auto 1fr; gap: .5rem; margin: .6rem 0 .2rem; }
+  .esc-nav a { background: #37375a; color: #e8e8ef; border: 1px solid #4c4c7a;
+               border-radius: .3rem; padding: .35rem .9rem; font: inherit;
+               text-align: center; text-decoration: none; }
+  .esc-nav a:hover { background: #4c4c7a; }
 </style>
 </head>
 <body>
 <h1>Eurowizja {{.Year}}</h1>
 <p class="count">{{if .Host}}Gospodarz: {{.Host}}{{else}}Gospodarz nieznany{{end}}</p>
+<nav class="esc-nav" aria-label="Edycje">
+  {{if .PrevYear}}<a href="/esc/{{.PrevYear}}">← {{.PrevYear}}</a>{{else}}<span hidden></span>{{end}}
+  <a href="/esc">Wszystkie edycje</a>
+  {{if .NextYear}}<a href="/esc/{{.NextYear}}">{{.NextYear}} →</a>{{else}}<span hidden></span>{{end}}
+</nav>
 
 {{if .Final}}
 <section>
@@ -427,11 +440,20 @@ func (s *Server) handleESCYear(w http.ResponseWriter, r *http.Request) {
 	data := escYearData{Year: year}
 	if years, err := s.esc.ESCContestYears(r.Context()); err == nil {
 		hosts, _ := s.escHostNames(r)
-		for _, y := range years {
-			if y.Year == year {
-				data.Host = escHostLabel(y, hosts)
-				break
+		// years come back newest first: the neighbours of the current
+		// edition are the rows right before and after it.
+		for i, y := range years {
+			if y.Year != year {
+				continue
 			}
+			data.Host = escHostLabel(y, hosts)
+			if i > 0 {
+				data.NextYear = years[i-1].Year
+			}
+			if i+1 < len(years) {
+				data.PrevYear = years[i+1].Year
+			}
+			break
 		}
 	}
 	data.Final, data.Semis, data.Songs = groupESCEntries(entries)
