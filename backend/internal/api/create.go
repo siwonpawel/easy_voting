@@ -143,15 +143,23 @@ var wizardStep2Template = template.Must(template.New("create2").Parse(`<!DOCTYPE
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Sprawdź utwory — Easy Voting</title>
 <style>` + panelStyle + `
-  .table-scroll { overflow-x: auto; }
-  table.review { min-width: 52rem; }
   input.cell { width: 100%; min-width: 8rem; box-sizing: border-box; }
-  .song-cell { display: flex; gap: .6rem; align-items: flex-start; }
+  table.review { margin: .5rem 0 1rem; }
+  /* Each song is one <tbody> of two rows: the YouTube evidence on top, the
+     editable (parsed) data below. */
+  tbody.song + tbody.song tr:first-child td { border-top: 3px solid #33334a; }
+  tr.song-media td { border-bottom: none; }
+  .song-cell { display: flex; gap: .7rem; align-items: flex-start; }
   .thumb { display: block; flex: 0 0 auto; width: 7rem; aspect-ratio: 16 / 9; object-fit: cover;
            border: 1px solid #2c2c44; border-radius: .3rem; background: #14141c; }
-  .song-meta { display: grid; gap: .25rem; min-width: 12rem; }
-  .song-meta .hint { display: block; }
+  .song-meta { display: grid; gap: .3rem; justify-items: start; }
+  .song-meta input.cell { max-width: 9rem; }
   .video-title { margin: 0; color: #c3c3dd; font-size: .85em; }
+  .field-grid { display: grid; gap: .5rem .8rem;
+                grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr)); }
+  .field-grid label { display: grid; gap: .15rem; font-size: .85em; color: #a6a6c3; font-weight: 600; }
+  .field-grid input.cell { font-weight: 400; color: #e8e8ef; }
+  .song-fields .hint { display: block; margin-top: .4rem; }
   .actions { display: flex; gap: .6rem; margin-top: 1rem; }
 </style>
 </head>
@@ -174,18 +182,14 @@ var wizardStep2Template = template.Must(template.New("create2").Parse(`<!DOCTYPE
   <h3>Utwory ({{.SongCount}})</h3>
   <p class="hint">Kraj podpowiadamy z opisu wideo — jeśli pole jest puste albo się nie zgadza,
     wpisz kilka liter i wybierz właściwy kraj z listy podpowiedzi.</p>
-  <div class="table-scroll">
   <table class="review">
-    <thead>
-      <tr><th>Utwór</th><th>Kraj</th><th>Rok</th><th>Artysta</th><th>Tytuł</th></tr>
-    </thead>
-    <tbody>
-      {{range $i, $row := .Rows}}
-      <tr>
+    {{range $i, $row := .Rows}}
+    <tbody class="song">
+      <tr class="song-media">
         <td>
           <div class="song-cell">
             <img class="thumb" src="https://i.ytimg.com/vi/{{$row.VideoID}}/hqdefault.jpg"
-                 alt="" width="128" height="72" loading="lazy" decoding="async">
+                 alt="" width="112" height="63" loading="lazy" decoding="async">
             <div class="song-meta">
               <input class="cell" readonly name="song_{{$i}}_id" value="{{$row.VideoID}}">
               <input type="hidden" name="song_{{$i}}_videotitle" value="{{$row.VideoTitle}}">
@@ -195,20 +199,33 @@ var wizardStep2Template = template.Must(template.New("create2").Parse(`<!DOCTYPE
               <p class="hint">Brak tytułu z YouTube — sprawdź film.</p>
               {{end}}
               <a href="https://youtu.be/{{$row.VideoID}}" target="_blank" rel="noopener noreferrer">YouTube ↗</a>
-              {{range $row.Warnings}}<span class="hint">{{.}}</span>{{end}}
             </div>
           </div>
         </td>
-        <td><input class="cell" name="song_{{$i}}_country" value="{{$row.Country}}"
-                   list="country-options" placeholder="wybierz kraj" autocomplete="off"></td>
-        <td><input class="cell" name="song_{{$i}}_year" value="{{$row.Year}}"></td>
-        <td><input class="cell" name="song_{{$i}}_artist" value="{{$row.Artist}}"></td>
-        <td><input class="cell" name="song_{{$i}}_title" value="{{$row.Title}}"></td>
       </tr>
-      {{end}}
+      <tr class="song-fields">
+        <td>
+          <div class="field-grid">
+            <label>Kraj
+              <input class="cell" name="song_{{$i}}_country" value="{{$row.Country}}"
+                     list="country-options" placeholder="wybierz kraj" autocomplete="off">
+            </label>
+            <label>Rok
+              <input class="cell" name="song_{{$i}}_year" value="{{$row.Year}}">
+            </label>
+            <label>Artysta
+              <input class="cell" name="song_{{$i}}_artist" value="{{$row.Artist}}">
+            </label>
+            <label>Tytuł
+              <input class="cell" name="song_{{$i}}_title" value="{{$row.Title}}">
+            </label>
+          </div>
+          {{range $row.Warnings}}<span class="hint">{{.}}</span>{{end}}
+        </td>
+      </tr>
     </tbody>
+    {{end}}
   </table>
-  </div>
   <datalist id="country-options">
     {{range $.Countries}}<option value="{{.}}"></option>{{end}}
   </datalist>

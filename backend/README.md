@@ -48,10 +48,11 @@ env vars are gone and `/dashboard` returns 404. The organizer side is:
   1. Tytuł, Filmy (bulk paste, one song per line with optional metadata —
      see the line format below), optional Deadline and a required **PIN**
      (4–8 digits, entered twice).
-  2. `POST /create/preview` — every line is parsed; the review step shows a
-     table of **editable** rows (YouTube id, kraj, rok, artysta, tytuł), the
-     per-line warnings, and clearly lists dropped lines (no link /
-     duplicates / **not a Eurovision song**). **Only links to Eurovision
+  2. `POST /create/preview` — every line is parsed; the review step shows each
+     song as **two rows**: the video's thumbnail with its raw YouTube title and
+     link, then the **editable** kraj/rok/artysta/tytuł fields (country as a
+     suggestion list), the per-line warnings, and clearly lists dropped lines
+     (no link / duplicates / **not a Eurovision song**). **Only links to Eurovision
      songs are allowed**: before rendering, the server looks every video up
      on YouTube's public oEmbed endpoint
      (`https://www.youtube.com/oembed`) — organizer-time only, once per
