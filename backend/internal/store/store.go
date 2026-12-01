@@ -203,6 +203,11 @@ type Store interface {
 	SongCatalogByKey(ctx context.Context, votingKey string) ([]VotingSong, error)
 	// DeleteVoting removes a managed voting (never its submissions).
 	DeleteVoting(ctx context.Context, code string) error
+	// DeleteSubmission removes one submission of the voting with the given
+	// code, together with its song_votes (they cascade), and nothing else of
+	// that voting. It reports false when no submission with that id belongs
+	// to the voting, so the panel can answer 404 for a foreign id.
+	DeleteSubmission(ctx context.Context, votingCode string, submissionID int64) (bool, error)
 	// SetVotingDeadline changes one voting's deadline and nothing else (a
 	// dedicated UPDATE of the deadline column): nil clears it, any other
 	// value opens or closes the voting relative to now. ErrNotFound when no

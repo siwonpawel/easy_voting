@@ -700,3 +700,235 @@ func TestStatsPanelOpenAfterDeadline(t *testing.T) {
 		t.Errorf("no deadline: status = %d, want the PIN page", code)
 	}
 }
+
+// postWithCookie performs a form POST carrying the given panel cookie, if any.
+func postWithCookie(t *testing.T, ts *httptest.Server, path string, cookie *http.Cookie, vals url.Values) (int, string, http.Header) {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodPost, ts.URL+path, strings.NewReader(vals.Encode()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if cookie != nil {
+		req.AddCookie(cookie)
+	}
+	return doRequest(t, ts, req)
+}
+
+// submissionIDsByVoter maps a voting's voters onto their submission ids.
+func submissionIDsByVoter(t *testing.T, st *memStore, votingKey string) map[string]int64 {
+	t.Helper()
+	subs, err := st.ListSubmissions(context.Background(), votingKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := map[string]int64{}
+	for _, sub := range subs {
+		ids[sub.Voter] = sub.ID
+	}
+	return ids
+}
+
+func voteDeleteForm(submissionID int64) url.Values {
+	return url.Values{"submission_id": {strconv.FormatInt(submissionID, 10)}}
+}
+
+// TestStatsPanelVoteDeleteFlow covers the organizer's per-submission delete:
+// the ask page behind the panel cookie, the id scoped to the voting, the
+// confirm that removes exactly that voter's rows and returns to the panel
+// with a note.
+func TestStatsPanelVoteDeleteFlow(t *testing.T) {
+	ts, st := newTestServer(Config{})
+	defer ts.Close()
+	key := "aaaaaaaaaaa,bbbbbbbbbbb"
+	v := createVotingWithPIN(t, st, "Półfinał 1", key, "1234")
+
+	// Two voters: one anonymous, one linked to an account.
+	postJSON(t, ts, "/api/votings/"+key+"/submissions",
+		`{"voter":"Ala","code":"`+v.Code+`","ranked":[{"id":"aaaaaaaaaaa","artist":"","title":""},{"id":"bbbbbbbbbbb","artist":"","title":""}],"unranked":[]}`)
+	submitWithAccount(t, ts, key, "ola.n", "1234", "Ola", "bbbbbbbbbbb")
+	ids := submissionIDsByVoter(t, st, key)
+	if len(ids) != 2 || ids["Ala"] == 0 || ids["Ola"] == 0 {
+		t.Fatalf("seeded submissions = %v", ids)
+	}
+
+	// A second voting whose submission must stay untouched.
+	otherKey := "ccccccccccc"
+	other := createVotingWithPIN(t, st, "Inne", otherKey, "1234")
+	postJSON(t, ts, "/api/votings/"+otherKey+"/submissions",
+		`{"voter":"Ala","code":"`+other.Code+`","ranked":[{"id":"ccccccccccc","artist":"","title":""}],"unranked":[]}`)
+	foreignID := submissionIDsByVoter(t, st, otherKey)["Ala"]
+	if foreignID == 0 {
+		t.Fatalf("no foreign submission seeded")
+	}
+
+	// The ask page is an organizer page: without the cookie it is the PIN
+	// page with 401 and nothing happens.
+	code, body, hdr := postWithCookie(t, ts, "/stats/"+v.Code+"/votes/delete", nil, voteDeleteForm(ids["Ala"]))
+	if code != http.StatusUnauthorized || hdr.Get("WWW-Authenticate") != "" {
+		t.Fatalf("unauthenticated ask: code=%d hdr=%q", code, hdr.Get("WWW-Authenticate"))
+	}
+	if !strings.Contains(body, `name="pin"`) {
+		t.Fatalf("unauthenticated ask did not render the PIN page: %s", body)
+	}
+	if subs := submissionIDsByVoter(t, st, key); len(subs) != 2 {
+		t.Fatalf("a submission disappeared without the PIN: %v", subs)
+	}
+
+	cookie := statsLogin(t, ts, v.Code, "1234")
+
+	// The confirmation page names the voter, their ballot and both buttons.
+	code, body, _ = postWithCookie(t, ts, "/stats/"+v.Code+"/votes/delete", cookie, voteDeleteForm(ids["Ala"]))
+	if code != http.StatusOK {
+		t.Fatalf("ask status = %d, want 200 (body: %s)", code, body)
+	}
+	for _, want := range []string{
+		`<header class="site-header">`,
+		"Czy na pewno usunąć ten głos?",
+		"Półfinał 1",
+		"Głosujący",
+		"Ala",
+		"22 pkt",
+		"2 (2 w rankingu, 0 poza rankingiem)",
+		`name="submission_id" value="` + strconv.FormatInt(ids["Ala"], 10) + `"`,
+		`formaction="/stats/` + v.Code + `/votes/delete/confirm"`,
+		"Usuń głos",
+		`href="/stats/` + v.Code + `">Wróć`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("ask page missing %q", want)
+		}
+	}
+	if subs := submissionIDsByVoter(t, st, key); len(subs) != 2 {
+		t.Fatalf("the ask page deleted something: %v", subs)
+	}
+
+	// An id of another voting, a malformed one and a missing one: 404, and
+	// nothing is removed.
+	for _, vals := range []url.Values{
+		voteDeleteForm(foreignID),
+		{"submission_id": {"abc"}},
+		{"submission_id": {"0"}},
+		{},
+	} {
+		if code, body, _ := postWithCookie(t, ts, "/stats/"+v.Code+"/votes/delete", cookie, vals); code != http.StatusNotFound {
+			t.Errorf("ask %v: status = %d, want 404 (body: %s)", vals, code, body)
+		}
+	}
+	if subs := submissionIDsByVoter(t, st, otherKey); len(subs) != 1 {
+		t.Fatalf("foreign voting lost its submission: %v", subs)
+	}
+
+	// The confirm is behind the same lock.
+	code, body, _ = postWithCookie(t, ts, "/stats/"+v.Code+"/votes/delete/confirm", nil, voteDeleteForm(ids["Ala"]))
+	if code != http.StatusUnauthorized || !strings.Contains(body, `name="pin"`) {
+		t.Fatalf("unauthenticated confirm: status = %d (body: %s)", code, body)
+	}
+	if subs := submissionIDsByVoter(t, st, key); len(subs) != 2 {
+		t.Fatalf("the confirm deleted without the PIN: %v", subs)
+	}
+	if code, _, _ := postWithCookie(t, ts, "/stats/"+v.Code+"/votes/delete/confirm", cookie, voteDeleteForm(foreignID)); code != http.StatusNotFound {
+		t.Errorf("confirm of a foreign id: status = %d, want 404", code)
+	}
+
+	// The confirm removes exactly that voter's submission and returns to the
+	// panel with a note.
+	code, _, hdr = postWithCookie(t, ts, "/stats/"+v.Code+"/votes/delete/confirm", cookie, voteDeleteForm(ids["Ala"]))
+	if code != http.StatusSeeOther {
+		t.Fatalf("confirm status = %d, want 303", code)
+	}
+	wantLocation := "/stats/" + v.Code + "?note=glos-usuniety"
+	if got := hdr.Get("Location"); got != wantLocation {
+		t.Errorf("Location = %q, want %q", got, wantLocation)
+	}
+	subs := submissionIDsByVoter(t, st, key)
+	if len(subs) != 1 || subs["Ola"] != ids["Ola"] {
+		t.Fatalf("submissions after the delete = %v, want only Ola's", subs)
+	}
+	if got := submissionIDsByVoter(t, st, otherKey); len(got) != 1 {
+		t.Errorf("the foreign voting lost its submission: %v", got)
+	}
+
+	// The panel the redirect points at shows the note and the remaining
+	// voter's delete button, and the ballot stats are down to one vote.
+	code, body, _ = getWithCookie(t, ts, wantLocation, cookie)
+	if code != http.StatusOK {
+		t.Fatalf("panel after the delete: status = %d", code)
+	}
+	for _, want := range []string{
+		"Głos usunięty.",
+		"Liczba głosów: 1",
+		"(user: ola.n)",
+		`action="/stats/` + v.Code + `/votes/delete"`,
+		`name="submission_id" value="` + strconv.FormatInt(ids["Ola"], 10) + `"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("panel missing %q", want)
+		}
+	}
+	if strings.Contains(body, "Głosujący: Ala") {
+		t.Errorf("the deleted voter is still listed")
+	}
+
+	// The same id twice is a 404 now (and a note the page does not know is
+	// simply ignored).
+	if code, _, _ := postWithCookie(t, ts, "/stats/"+v.Code+"/votes/delete/confirm", cookie, voteDeleteForm(ids["Ala"])); code != http.StatusNotFound {
+		t.Errorf("repeated confirm: status = %d, want 404", code)
+	}
+	if _, body, _ := getWithCookie(t, ts, "/stats/"+v.Code+"?note=cokolwiek", cookie); strings.Contains(body, "cokolwiek") {
+		t.Errorf("an unknown note key reached the page")
+	}
+}
+
+// TestStatsPanelVoteDeleteAfterDeadline covers the split of the two rules: a
+// closed voting's panel is public and shows the votes (without their delete
+// buttons), while removing a vote still needs the PIN cookie.
+func TestStatsPanelVoteDeleteAfterDeadline(t *testing.T) {
+	ts, st := newTestServer(Config{})
+	defer ts.Close()
+	past := time.Now().Add(-2 * time.Hour).Truncate(time.Minute)
+	future := time.Now().Add(2 * time.Hour).Truncate(time.Minute)
+	key := "aaaaaaaaaaa,bbbbbbbbbbb"
+	v := createVotingWithPINAndDeadline(t, st, "Zakończone", key, "1234", &future)
+	// The vote is cast while voting is open, then the deadline is moved into
+	// the past (the API refuses votes to a closed voting, 410).
+	postJSON(t, ts, "/api/votings/"+key+"/submissions",
+		`{"voter":"Ala","code":"`+v.Code+`","ranked":[{"id":"aaaaaaaaaaa","artist":"","title":""}],"unranked":[]}`)
+	id := submissionIDsByVoter(t, st, key)["Ala"]
+	if id == 0 {
+		t.Fatalf("no submission seeded")
+	}
+	if err := st.SetVotingDeadline(context.Background(), v.Code, &past); err != nil {
+		t.Fatalf("close the voting: %v", err)
+	}
+
+	// Public panel: the votes are listed, the organizer's button is not.
+	code, body, _ := getWithCookie(t, ts, "/stats/"+v.Code, nil)
+	if code != http.StatusOK || !strings.Contains(body, "Głosujący: Ala") {
+		t.Fatalf("public panel: status = %d (body: %s)", code, body)
+	}
+	if strings.Contains(body, "/votes/delete") {
+		t.Errorf("the public panel offers the vote-delete form")
+	}
+	// A forged cookie does not unlock it either.
+	forged := &http.Cookie{Name: statsCookieName, Value: v.Code + "." + strings.Repeat("0", 64)}
+	if code, _, _ := postWithCookie(t, ts, "/stats/"+v.Code+"/votes/delete", forged, voteDeleteForm(id)); code != http.StatusUnauthorized {
+		t.Errorf("ask with a forged cookie: status = %d, want 401", code)
+	}
+
+	// With the PIN cookie both the button and the flow appear.
+	cookie := statsLogin(t, ts, v.Code, "1234")
+	if _, body, _ := getWithCookie(t, ts, "/stats/"+v.Code, cookie); !strings.Contains(body, "/votes/delete") {
+		t.Errorf("the organizer's panel has no vote-delete form")
+	}
+	if code, body, _ := postWithCookie(t, ts, "/stats/"+v.Code+"/votes/delete", cookie, voteDeleteForm(id)); code != http.StatusOK ||
+		!strings.Contains(body, "Usuń głos") {
+		t.Errorf("closed-voting ask: status = %d (body: %s)", code, body)
+	}
+	if code, _, _ := postWithCookie(t, ts, "/stats/"+v.Code+"/votes/delete/confirm", cookie, voteDeleteForm(id)); code != http.StatusSeeOther {
+		t.Errorf("closed-voting confirm: status = %d, want 303", code)
+	}
+	if subs := submissionIDsByVoter(t, st, key); len(subs) != 0 {
+		t.Errorf("submissions left after the delete: %v", subs)
+	}
+}

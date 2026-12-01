@@ -106,7 +106,8 @@ env vars are gone and `/dashboard` returns 404. The organizer side is:
   server recomputes and constant-time compares it on every request, and
   changing the PIN invalidates outstanding cookies. Attributes:
   `HttpOnly`, `SameSite=Lax`, `Path=/stats/{code}` (so it also covers
-  `/delete` and `/delete/confirm`), `Max-Age=2592000` (30 days), and **not**
+  `/delete`, `/delete/confirm`, `/votes/delete` and `/votes/delete/confirm`),
+  `Max-Age=2592000` (30 days), and **not**
   `Secure` — the app is meant to run on plain `http://localhost` too. Set
   `Secure` at your reverse proxy if you serve the panel over HTTPS.
   **After the voting's `deadline` has passed the panel opens without the
@@ -121,6 +122,18 @@ env vars are gone and `/dashboard` returns 404. The organizer side is:
   page (`POST /stats/{code}/delete` → "Czy na pewno…" → `/delete/confirm`;
   deleting removes the voting and its short link, but never the votes —
   they stay, anonymously).
+  Every submission row of that "Głosy" list also carries a small **"Usuń"**
+  button (only while the panel cookie is valid — the public panel of a closed
+  voting shows the votes, not their delete buttons). It is a plain POST form,
+  so it needs no JS: `POST /stats/{code}/votes/delete` with `submission_id`
+  answers a Polish confirmation page (the voter, when they voted, their song
+  and point totals, "Usuń głos" / "Wróć") and only
+  `POST /stats/{code}/votes/delete/confirm` removes the vote — 303 back to the
+  panel with the note "Głos usunięty.". Both routes require the panel cookie
+  even after the deadline (like the voting delete), and a `submission_id` of
+  another voting (or of nothing at all) answers 404. The delete removes that
+  one submission and the `song_votes` rows it owns (the foreign key is
+  `ON DELETE CASCADE`) — no other voter's votes, no voting row.
   The panel also carries the **"Termin głosowania"** section (only while the
   panel cookie is valid — a closed voting's panel is public, its deadline is
   not): the current deadline or "brak", the same 24-hour date + time controls,
@@ -244,9 +257,11 @@ through the canonical label built from the normalized record:
   `?from={code}` to prefill a copy) — the public creation wizard; see
   "Organizer side" above.
 - `GET /stats/{code}` (+ the `POST /stats/{code}` PIN form,
-  `POST /stats/{code}/deadline` and `POST /stats/{code}/delete[/confirm]`) — a
-  voting's statistics panel behind its in-page PIN form / panel cookie; open
-  without the PIN once the deadline passed. See above.
+  `POST /stats/{code}/deadline`, `POST /stats/{code}/delete[/confirm]` and
+  `POST /stats/{code}/votes/delete[/confirm]`) — a voting's statistics panel
+  behind its in-page PIN form / panel cookie; open without the PIN once the
+  deadline passed. Every one of those POSTs still requires the cookie. See
+  above.
 - `GET /v/{code}` — public short link → 303 to
   `/?v=<videoIds>&api=<base>&c=<code>`; unknown code → 404. `<base>` is
   `PUBLIC_BASE_URL` when set, else the request's scheme+host.
