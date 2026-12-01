@@ -109,10 +109,20 @@ a {
   gap: 24px;
 }
 
+/* The brand doubles as the home link: it keeps the plain header look (no link
+   colour, no underline) and takes the app's usual focus ring. */
 .brand {
   display: flex;
   align-items: center;
   gap: 16px;
+  color: inherit;
+  text-decoration: none;
+  border-radius: 18px;
+}
+
+.brand:hover h1,
+.brand:focus-visible h1 {
+  color: var(--cyan);
 }
 
 .brand-mark {
