@@ -201,6 +201,9 @@ var escIndexTemplate = template.Must(template.New("escIndex").Parse(`<!DOCTYPE h
 </style>
 </head>
 <body>
+<header class="esc-site-header">
+  <a class="esc-home" href="/">← Easy Voting</a>
+</header>
 <h1>Eurowizja</h1>
 <p class="count">Wszystkie edycje Konkursu Piosenki Eurowizji w bazie. Wybierz rok, żeby zobaczyć wyniki.</p>
 <section>
@@ -286,6 +289,9 @@ var escYearTemplate = template.Must(template.New("escYear").Parse(`<!DOCTYPE htm
 </style>
 </head>
 <body>
+<header class="esc-site-header">
+  <a class="esc-home" href="/">← Easy Voting</a>
+</header>
 <h1>Eurowizja {{.Year}}</h1>
 <p class="count">{{if .Host}}Gospodarz: {{.Host}}{{else}}Gospodarz nieznany{{end}}</p>
 <nav class="esc-nav" aria-label="Edycje">

@@ -87,6 +87,11 @@ const panelStyle = `
   details.fold { margin: .6rem 0 1rem; }
   details.fold summary { cursor: pointer; color: #c3c3dd; padding: .3rem 0; }
   details.fold[open] summary { border-bottom: 1px dashed #2c2c44; margin-bottom: .6rem; }
+  /* Site header of the browse pages: the link back to the SPA at / (the API
+     server serves it itself, so a plain root-relative href is enough). */
+  .esc-site-header { margin: -.4rem 0 .8rem; }
+  .esc-site-header .esc-home { color: #a6a6c3; text-decoration: none; font-size: .9rem; }
+  .esc-site-header .esc-home:hover { color: #e8e8ef; text-decoration: underline; }
 `
 
 // panelTemplate renders one voting's statistics panel. All dynamic values

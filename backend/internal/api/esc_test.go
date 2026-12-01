@@ -633,6 +633,40 @@ func TestESCYearPage(t *testing.T) {
 	}
 }
 
+// Every browse page carries the shared header linking back to the SPA at /,
+// and it sits above the page heading.
+func TestESCPagesLinkHome(t *testing.T) {
+	ts, _ := newTestServer(Config{ESCStore: newESCFake()})
+	defer ts.Close()
+
+	for _, url := range []string{"/esc", "/esc/2023"} {
+		status, body, _ := get(t, ts, url)
+		if status != http.StatusOK {
+			t.Fatalf("%s: status = %d, body = %s", url, status, body)
+		}
+		homeAt := strings.Index(body, `href="/"`)
+		if homeAt < 0 {
+			t.Fatalf("%s: no link back to the main page", url)
+		}
+		if !strings.Contains(body, "← Easy Voting") {
+			t.Errorf("%s: home link has no label", url)
+		}
+		if !strings.Contains(body, `<header class="esc-site-header">`) {
+			t.Errorf("%s: no site header", url)
+		}
+		// The header link must come before the page's <h1> heading, in a
+		// position of its own (not inside the document <head>).
+		h1At := strings.Index(body, "<h1>")
+		if h1At < 0 || homeAt > h1At {
+			t.Errorf("%s: home link at %d is not before the <h1> at %d", url, homeAt, h1At)
+		}
+		bodyAt := strings.Index(body, "<body>")
+		if bodyAt < 0 || homeAt < bodyAt {
+			t.Errorf("%s: home link at %d is not inside the page body (%d)", url, homeAt, bodyAt)
+		}
+	}
+}
+
 func TestESCYearChartsRunningDegrades(t *testing.T) {
 	entries := []store.ESCEntry{
 		{Year: 2020, CountryCode: "nl", NamePL: "Holandia", Performer: "Jeangu Macrooy",
