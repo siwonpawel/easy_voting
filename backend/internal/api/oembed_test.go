@@ -397,3 +397,92 @@ func TestPersistAcceptsVerifiedEurovisionSong(t *testing.T) {
 		t.Errorf("created voting songs = %q, want eg5RtEX1zJ0", votings[0].VideoIDs)
 	}
 }
+
+// A bare link whose video title has no country annotation: the review step
+// shows the thumbnail and the raw YouTube title so the organizer recognises
+// the video without opening YouTube, and asks for the country to be picked.
+func TestPreviewShowsVideoTitleAndThumbnail(t *testing.T) {
+	// The real title of https://www.youtube.com/watch?v=8uk64V9h0Ko.
+	title := "Teya & Salena - Who The Hell Is Edgar? (LIVE) | Austria | Grand Final | Eurovision 2023"
+	mock := newOEmbedFixedMock(t, "Eurovision Song Contest", title)
+	ts, _ := newTestServer(Config{OEmbedBaseURL: mock.URL})
+	defer ts.Close()
+
+	code, body := postWizard(t, ts, "/create/preview",
+		wizardValues("Test", "https://www.youtube.com/watch?v=8uk64V9h0Ko", "1234"))
+	if code != http.StatusOK {
+		t.Fatalf("preview status = %d, body = %s", code, body)
+	}
+	for _, want := range []string{
+		`src="https://i.ytimg.com/vi/8uk64V9h0Ko/hqdefault.jpg"`,
+		`name="song_0_videotitle" value="Teya &amp; Salena - Who The Hell Is Edgar? (LIVE) | Austria | Grand Final | Eurovision 2023"`,
+		`name="song_0_artist" value="Teya &amp; Salena"`,
+		`name="song_0_title" value="Who The Hell Is Edgar?"`,
+		`name="song_0_year" value="2023"`,
+		"Nie rozpoznano kraju",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("preview missing %q", want)
+		}
+	}
+	if strings.Contains(body, "utwór nie został zweryfikowany") {
+		t.Error("a successful lookup must not be reported as unverified")
+	}
+}
+
+// The country field offers the contest country list as suggestions, and a
+// country recognised from the line is neither warned about nor lost.
+func TestPreviewOffersCountrySuggestions(t *testing.T) {
+	ts, _ := newTestServer(Config{})
+	defer ts.Close()
+
+	line := "Polska 2025 - Justyna Steczkowska - GAJA eg5RtEX1zJ0\nhttps://youtu.be/c0kP074Mw0k"
+	code, body := postWizard(t, ts, "/create/preview", wizardValues("Test", line, "1234"))
+	if code != http.StatusOK {
+		t.Fatalf("preview status = %d, body = %s", code, body)
+	}
+	for _, want := range []string{
+		`list="country-options"`,
+		`<datalist id="country-options">`,
+		`<option value="Polska"></option>`,
+		`name="song_0_country" value="Polska"`,
+		`name="song_1_country" value=""`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("preview missing %q", want)
+		}
+	}
+	// Only the row without a country asks for a pick.
+	if got := strings.Count(body, "Nie rozpoznano kraju"); got != 1 {
+		t.Errorf("missing-country hints = %d, want 1", got)
+	}
+}
+
+// A country and year that came from the video title take part in the
+// one-song-per-(country, year) check, so the paste is flagged at review.
+func TestPreviewWarnsDuplicateFromVideoTitle(t *testing.T) {
+	mock := newOEmbedFixedMock(t, "Eurovision Song Contest",
+		"Justyna Steczkowska - GAJA (Polska) 2025 | Eurovision")
+	ts, _ := newTestServer(Config{OEmbedBaseURL: mock.URL})
+	defer ts.Close()
+
+	line := "https://youtu.be/aaaaaaaaaaa\nhttps://youtu.be/bbbbbbbbbbb"
+	code, body := postWizard(t, ts, "/create/preview", wizardValues("Test", line, "1234"))
+	if code != http.StatusOK {
+		t.Fatalf("preview status = %d, body = %s", code, body)
+	}
+	if !strings.Contains(body, "drugi utwór z krajem Polska (2025)") {
+		t.Errorf("preview missing the duplicate country/year warning: %s", body)
+	}
+	for _, want := range []string{
+		`name="song_0_country" value="Polska"`,
+		`name="song_1_country" value="Polska"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("preview missing %q", want)
+		}
+	}
+	if strings.Contains(body, "Nie rozpoznano kraju") {
+		t.Error("a country derived from the video title must not be reported as missing")
+	}
+}

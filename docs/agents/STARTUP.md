@@ -34,6 +34,21 @@ Migrations are embedded and applied automatically on startup (the log line
 - `http://localhost:8080/stats/{code}` — statistics behind the voting PIN
 - `http://localhost:8080/me` — voter dashboard (Basic auth `username:pin`)
 
+### Live reload instead of `go run`
+
+`air` does the same thing but restarts on every change to `backend/` (`*.go` and
+`*.sql` — migrations are embedded, so a schema edit is re-applied on restart).
+It reads the env vars from `backend/.env`:
+
+```sh
+cd backend
+cp .env.example .env      # once; set DATABASE_URL (and ADDR/STATIC_DIR) there
+air
+```
+
+The build output lands in `backend/tmp/` (gitignored); `Ctrl-C` stops it. Config:
+`backend/.air.toml`, explained in `AGENTS.md`.
+
 Verify the server is up:
 
 ```sh

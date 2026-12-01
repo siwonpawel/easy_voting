@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -389,5 +390,38 @@ func TestStatsAndCreateWorkAlongsideStaticDir(t *testing.T) {
 	code, body, _ := get(t, ts, "/")
 	if code != http.StatusOK || !strings.Contains(body, "SPA") {
 		t.Errorf("static / status = %d body = %q", code, body)
+	}
+}
+
+// A rejected save re-renders the review step: the country suggestions and the
+// YouTube titles shown beside the thumbnails survive the round trip.
+func TestWizardPersistErrorKeepsVideoTitles(t *testing.T) {
+	ts, _ := newTestServer(Config{})
+	defer ts.Close()
+
+	vals := wizardValues("Dup", "unused", "1234")
+	vals.Set("songcount", "2")
+	for i := 0; i < 2; i++ {
+		prefix := "song_" + strconv.Itoa(i) + "_"
+		vals.Set(prefix+"id", "aaaaaaaaaaa") // duplicated on purpose
+		vals.Set(prefix+"country", "")
+		vals.Set(prefix+"artist", "Artist")
+		vals.Set(prefix+"title", "Title")
+	}
+	vals.Set("song_0_videotitle", "Artist - Title (LIVE) | Austria | Grand Final")
+	code, body := postWizard(t, ts, "/create/persist", vals)
+	if code != http.StatusBadRequest {
+		t.Fatalf("persist status = %d, want 400", code)
+	}
+	for _, want := range []string{
+		"Duplikat utworu",
+		`name="song_0_videotitle" value="Artist - Title (LIVE) | Austria | Grand Final"`,
+		`<datalist id="country-options">`,
+		`<option value="Austria"></option>`,
+		`src="https://i.ytimg.com/vi/aaaaaaaaaaa/hqdefault.jpg"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("re-rendered review missing %q", want)
+		}
 	}
 }

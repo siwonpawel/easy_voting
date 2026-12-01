@@ -1,0 +1,3 @@
+# Keep local dev leftovers out of the image build context.
+tmp/
+.env

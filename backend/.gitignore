@@ -1,0 +1,3 @@
+# Local dev leftovers (see .air.toml).
+tmp/
+.env
