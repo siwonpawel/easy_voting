@@ -548,6 +548,21 @@ func (s *PostgresStore) DeleteVoting(ctx context.Context, code string) error {
 	return nil
 }
 
+// DeleteSubmission implements Store: one DELETE of one submission row, which
+// is scoped to the voting's canonical key in SQL. Its song_votes rows are the
+// single stored copy of the votes, so the ON DELETE CASCADE of their foreign
+// key takes them with it; no other submission of the voting is touched.
+func (s *PostgresStore) DeleteSubmission(ctx context.Context, votingCode string, submissionID int64) (bool, error) {
+	deleted, err := s.q.DeleteSubmission(ctx, db.DeleteSubmissionParams{
+		ID:   submissionID,
+		Code: votingCode,
+	})
+	if err != nil {
+		return false, fmt.Errorf("delete submission: %w", err)
+	}
+	return deleted > 0, nil
+}
+
 // SetVotingDeadline implements Store: the query behind it is a single
 // UPDATE of the deadline column, so nothing else about the voting can change
 // through this path. The panel checks the code exists beforehand; a row that

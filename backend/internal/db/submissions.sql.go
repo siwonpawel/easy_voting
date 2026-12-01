@@ -111,6 +111,31 @@ func (q *Queries) DeleteAnonymousVoterSubmissions(ctx context.Context, arg Delet
 	return result.RowsAffected(), nil
 }
 
+const deleteSubmission = `-- name: DeleteSubmission :execrows
+DELETE FROM submissions s
+USING votings v
+WHERE s.id = $1 AND v.code = $2 AND s.voting_key = v.voting_key
+`
+
+type DeleteSubmissionParams struct {
+	ID   int64
+	Code string
+}
+
+// The organizer's "remove this voter's votes" action on the stats panel: one
+// submission of the voting with the given code, and nothing else (its
+// song_votes follow through ON DELETE CASCADE). It matches through the
+// voting's canonical key rather than submissions.voting_code, which stays
+// NULL for a submission sent without the code — a vote the panel shows is
+// thus always removable from it.
+func (q *Queries) DeleteSubmission(ctx context.Context, arg DeleteSubmissionParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteSubmission, arg.ID, arg.Code)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 type InsertSongVotesParams struct {
 	SubmissionID int64
 	VideoID      string

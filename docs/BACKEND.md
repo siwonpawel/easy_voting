@@ -142,6 +142,16 @@ user/password popup) and remembers it in a cookie for 30 days. Once the
 voting's deadline has passed the panel opens without the PIN — results are
 public by then — while deleting the voting keeps asking for it.
 
+Next to deleting the voting, the organizer can **remove one voter's vote**: every
+row of the panel's "Głosy" list carries an "Usuń" button (a plain POST form, no
+JS) behind the same PIN cookie, which opens a Polish confirmation page naming
+the voter and their song/point totals. Confirming drops that one submission and
+its `song_votes` rows and returns to the panel with "Głos usunięty." — the
+voting and every other voter's vote stay as they were. The public panel of a
+closed voting shows the votes without those buttons, and both
+`/stats/{code}/votes/delete[/confirm]` still answer 401 (PIN page) without the
+cookie.
+
 The exact endpoint reference is documented in
 [backend/README.md](../backend/README.md).
 

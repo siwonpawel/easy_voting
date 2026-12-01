@@ -64,6 +64,14 @@ const panelStyle = `
   ol li { margin: .15rem 0; }
   .sub { border-top: 1px dashed #2c2c44; margin-top: .9rem; padding-top: .6rem; }
   .sub-head { color: #a6a6c3; margin: 0 0 .3rem; }
+  /* One submission's head line with its "Usuń" button on the right. */
+  .sub-top { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem;
+             justify-content: space-between; margin-bottom: .3rem; }
+  .sub-top .sub-head { margin: 0; }
+  button.small { padding: .15rem .6rem; font-size: .85em; }
+  /* The confirmation page's "Usuń głos" + "Wróć" pair, side by side. */
+  .actions-row { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem;
+                 margin: .9rem 0 0; }
   .empty { color: #a6a6c3; font-style: italic; margin-top: 2rem; }
   .pts { font-weight: 600; color: #ffd76e; }
   button { background: #37375a; color: #e8e8ef; border: 1px solid #4c4c7a; border-radius: .3rem;
@@ -225,7 +233,15 @@ var panelTemplate = template.Must(template.New("panel").Funcs(metaFuncMap).Parse
   <h3>Głosy</h3>
   {{range .Submissions}}
   <div class="sub">
-    <p class="sub-head">Data: {{.CreatedAt}} — Głosujący: {{if .Voter}}{{.Voter}}{{else}}—{{end}}{{if .User}} (user: {{.User}}){{end}}</p>
+    <div class="sub-top">
+      <p class="sub-head">Data: {{.CreatedAt}} — Głosujący: {{if .Voter}}{{.Voter}}{{else}}—{{end}}{{if .User}} (user: {{.User}}){{end}}</p>
+      {{if $.CanManage}}
+      <form method="post" action="/stats/{{$.Code}}/votes/delete">
+        <input type="hidden" name="submission_id" value="{{.ID}}">
+        <button class="danger small" type="submit">Usuń</button>
+      </form>
+      {{end}}
+    </div>
     <ol>
       {{range .Ranked}}<li><span class="pts">{{.Points}} pkt</span> — {{.Label}}</li>{{end}}
     </ol>
@@ -321,6 +337,44 @@ var confirmTemplate = template.Must(template.New("confirm").Funcs(metaFuncMap).P
 </html>
 `))
 
+// voteDeleteTemplate asks before removing one voter's votes (no client-side
+// JS): the same no-JS confirmation the voting delete uses, for one submission.
+// "Usuń głos" posts on to the confirm route (formaction), "Wróć" only links
+// back to the panel and writes nothing.
+var voteDeleteTemplate = template.Must(template.New("vote-delete").Funcs(metaFuncMap).Parse(`<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Usunąć ten głos? — Easy Voting</title>
+{{privateMetaTags "Usunąć ten głos?"}}
+<style>` + panelStyle + `</style>
+</head>
+<body>
+` + siteHeader + `
+<h1>Czy na pewno usunąć ten głos?</h1>
+<p class="count">Głosowanie: <b>{{.Title}}</b> · Kod: <code>{{.Code}}</code></p>
+<table>
+  <tbody>
+    <tr><th>Głosujący</th><td>{{if .Voter}}{{.Voter}}{{else}}—{{end}}{{if .User}} (user: {{.User}}){{end}}</td></tr>
+    <tr><th>Data</th><td>{{.CreatedAt}}</td></tr>
+    <tr><th>Utwory</th><td>{{.Songs}} ({{.Ranked}} w rankingu, {{.Unranked}} poza rankingiem)</td></tr>
+    <tr><th>Suma punktów</th><td>{{.Points}} pkt</td></tr>
+  </tbody>
+</table>
+<p>Usunięcie kasuje ten jeden głos wraz z jego punktami za utwory — statystyki
+  i miejsca w rankingu przeliczą się od razu. Pozostałe głosy zostają nietknięte.</p>
+<form method="post" action="/stats/{{.Code}}/votes/delete">
+  <input type="hidden" name="submission_id" value="{{.SubmissionID}}">
+  <p class="actions-row">
+    <button class="danger" type="submit" formaction="/stats/{{.Code}}/votes/delete/confirm">Usuń głos</button>
+    <a class="button" href="/stats/{{.Code}}">Wróć</a>
+  </p>
+</form>
+</body>
+</html>
+`))
+
 // deletedTemplate is shown after a voting was deleted.
 var deletedTemplate = template.Must(template.New("deleted").Funcs(metaFuncMap).Parse(`<!DOCTYPE html>
 <html lang="pl">
@@ -386,6 +440,7 @@ type panelRankedRow struct {
 }
 
 type panelSubmission struct {
+	ID        int64
 	CreatedAt string
 	Voter     string
 	User      string
@@ -419,6 +474,33 @@ type panelData struct {
 	// success note in Polish, or the reason the submitted term was rejected.
 	Note          string
 	DeadlineError string
+}
+
+// voteDeleteTarget is the confirmation page's view of one submission that is
+// about to be removed: who voted, when, and how much of the ballot it holds.
+type voteDeleteTarget struct {
+	Title        string
+	Code         string
+	SubmissionID int64
+	Voter        string
+	User         string
+	CreatedAt    string
+	Songs        int
+	Ranked       int
+	Unranked     int
+	Points       int
+}
+
+// panelNoteKeys maps the ?note= key a panel redirect carries onto the Polish
+// note the panel shows. It is an allow-list, so a crafted query string can
+// never put its own text on the page.
+var panelNoteKeys = map[string]string{
+	"glos-usuniety": "Głos usunięty.",
+}
+
+// panelNote returns the note a redirect asked for ("" for none or unknown).
+func panelNote(r *http.Request) string {
+	return panelNoteKeys[r.URL.Query().Get("note")]
 }
 
 // --- auth --------------------------------------------------------------------
@@ -547,7 +629,7 @@ func (s *Server) handleStatsPanel(w http.ResponseWriter, r *http.Request) {
 		s.writeStatsPIN(w, v, "", http.StatusOK)
 		return
 	}
-	s.renderPanel(w, r, v, http.StatusOK, "", "")
+	s.renderPanel(w, r, v, http.StatusOK, panelNote(r), "")
 }
 
 // renderPanel writes the panel of v, with an optional success note or deadline
@@ -626,6 +708,104 @@ func (s *Server) handleStatsDeleteConfirmAsk(w http.ResponseWriter, r *http.Requ
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	confirmTemplate.Execute(w, v)
+}
+
+// handleStatsVoteDeleteAsk renders the "remove this vote?" page for one of the
+// voting's submissions. Like the voting delete it needs the panel cookie (the
+// panel is public once the deadline passed, removing a vote never is), and an
+// id that does not belong to this voting answers 404.
+func (s *Server) handleStatsVoteDeleteAsk(w http.ResponseWriter, r *http.Request) {
+	v, ok := s.statsAuth(w, r)
+	if !ok {
+		return
+	}
+	target, ok := s.voteDeleteTarget(w, r, v)
+	if !ok {
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	voteDeleteTemplate.Execute(w, target)
+}
+
+// handleStatsVoteDelete removes the confirmed submission and returns to the
+// panel with a note. The submission id comes from the same form the ask page
+// posted, and the store scopes the delete to this voting, so a foreign id is
+// a 404 rather than someone else's votes.
+func (s *Server) handleStatsVoteDelete(w http.ResponseWriter, r *http.Request) {
+	v, ok := s.statsAuth(w, r)
+	if !ok {
+		return
+	}
+	id, ok := submissionIDForm(w, r)
+	if !ok {
+		return
+	}
+	deleted, err := s.store.DeleteSubmission(r.Context(), v.Code, id)
+	if err != nil {
+		http.Error(w, "failed to delete submission", http.StatusInternalServerError)
+		return
+	}
+	if !deleted {
+		http.NotFound(w, r)
+		return
+	}
+	http.Redirect(w, r, "/stats/"+v.Code+"?note=glos-usuniety", http.StatusSeeOther)
+}
+
+// voteDeleteTarget resolves the submission a vote-delete form carries, or
+// writes the 404/500 answer itself.
+func (s *Server) voteDeleteTarget(w http.ResponseWriter, r *http.Request, v store.Voting) (voteDeleteTarget, bool) {
+	id, ok := submissionIDForm(w, r)
+	if !ok {
+		return voteDeleteTarget{}, false
+	}
+	subs, err := s.store.ListSubmissions(r.Context(), v.VotingKey)
+	if err != nil {
+		http.Error(w, "failed to list submissions", http.StatusInternalServerError)
+		return voteDeleteTarget{}, false
+	}
+	for _, sub := range subs {
+		if sub.ID == id {
+			return newVoteDeleteTarget(v, sub), true
+		}
+	}
+	// An id of another voting (or of no submission at all): the panel never
+	// confirms a removal it cannot perform.
+	http.NotFound(w, r)
+	return voteDeleteTarget{}, false
+}
+
+// submissionIDForm parses the submission_id field of a vote-delete form; a
+// missing or malformed value is a 404 (nothing to act on).
+func submissionIDForm(w http.ResponseWriter, r *http.Request) (int64, bool) {
+	id, err := strconv.ParseInt(r.PostFormValue("submission_id"), 10, 64)
+	if err != nil || id <= 0 {
+		http.NotFound(w, r)
+		return 0, false
+	}
+	return id, true
+}
+
+// newVoteDeleteTarget summarizes one submission for the confirmation page.
+func newVoteDeleteTarget(v store.Voting, sub store.Submission) voteDeleteTarget {
+	target := voteDeleteTarget{
+		Title:        v.Title,
+		Code:         v.Code,
+		SubmissionID: sub.ID,
+		Voter:        sub.Voter,
+		User:         sub.UserID,
+		CreatedAt:    sub.CreatedAt.Format(time.RFC3339),
+		Songs:        len(sub.Votes),
+	}
+	for _, vote := range sub.Votes {
+		if vote.Position == nil {
+			target.Unranked++
+			continue
+		}
+		target.Ranked++
+		target.Points += vote.Points
+	}
+	return target
 }
 
 // handleStatsDelete performs the deletion after the confirm page.
@@ -752,6 +932,7 @@ func (s *Server) buildPanel(r *http.Request, v store.Voting) (panelData, error) 
 	data.Submissions = []panelSubmission{}
 	for _, sub := range subs {
 		entry := panelSubmission{
+			ID:        sub.ID,
 			CreatedAt: sub.CreatedAt.Format(time.RFC3339),
 			Voter:     sub.Voter,
 			User:      sub.UserID,

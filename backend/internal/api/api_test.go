@@ -429,6 +429,36 @@ func (m *memStore) DeleteVoting(_ context.Context, code string) error {
 	return nil
 }
 
+// DeleteSubmission mirrors the postgres implementation: one submission of the
+// voting with that code (matched through its voting key), with its votes; an
+// id of another voting or of no submission reports false and changes nothing.
+func (m *memStore) DeleteSubmission(_ context.Context, votingCode string, submissionID int64) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.failErr != nil {
+		return false, m.failErr
+	}
+	v, ok := m.votings[votingCode]
+	if !ok {
+		return false, nil
+	}
+	kept := make([]store.Submission, 0, len(m.items))
+	found := false
+	for _, it := range m.items {
+		if it.ID == submissionID && it.VotingKey == v.VotingKey {
+			found = true
+			continue
+		}
+		kept = append(kept, it)
+	}
+	if !found {
+		return false, nil
+	}
+	m.items = kept
+	delete(m.songVotes, submissionID)
+	return true, nil
+}
+
 // SetVotingDeadline mirrors the postgres implementation: only the deadline of
 // the voting changes (nil clears it).
 func (m *memStore) SetVotingDeadline(_ context.Context, code string, deadline *time.Time) error {
