@@ -50,6 +50,31 @@ js/logic/results.js     plain-text results formatting
 test/*.test.js          pure-logic tests (node --test)
 ```
 
+## Eurovision reference data (import)
+
+The backend ships a normalized Eurovision Song Contest dataset
+(1956–2026: entries, results, televote/jury splits, country-to-country
+votes) and exposes it at `/esc`, `/esc/{year}` and `/api/esc/search` — the
+`/create` wizard also uses it for its "Eurowizja" song picker. The data
+files live in [`backend/escdata/`](backend/escdata/), so a fresh clone needs
+nothing else on disk.
+
+Migrations (schema only) run automatically at server startup. To populate
+the data once after the first deploy:
+
+```sh
+cd backend
+go run ./cmd/escimport -db "$DATABASE_URL" \
+  -data ./escdata -escapi ./escdata/senior.json
+```
+
+The importer is idempotent and self-verifying (it re-checks that every
+entry's final points equal the sum of its final-round votes and exits
+non-zero on any mismatch), so re-running it is always safe. Expected
+result: 53 countries, 71 editions, 1828 entries, 56337 votes, 0 point
+mismatches. Details, provenance and licences:
+[backend/README.md](backend/README.md).
+
 ## Privacy
 
 The app only contacts YouTube: the public oEmbed endpoint for artist/title metadata,
