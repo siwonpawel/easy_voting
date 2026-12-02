@@ -579,15 +579,24 @@ function resetVoting() {
 /* ---------------------------------------------------------------- Account */
 
 /**
- * Wire the main page's "Twoje konto" panel: log in with the username + PIN
- * used when voting, and the voting dialog then sends those same credentials
- * (so the vote lands on that account, never on a new one).
+ * Wire the main page's "Twoje konto" panel and its header link: log in with the
+ * username + PIN used when voting, and the voting dialog then sends those same
+ * credentials (so the vote lands on that account, never on a new one).
  *
- * The panel lives on the main page only; on a voting page the send dialog is
- * what shows the logged-in state.
+ * The panel and the header's "Twoje głosowania" link live on the main page
+ * only; on a voting page the send dialog is what shows the logged-in state.
  */
 function setupAccount(apiBase) {
   ui.accountBase = apiBase;
+  // The dashboard's own page, on the backend's origin (the same-origin form
+  // when no ?api= was given). It is offered whether or not this tab is logged
+  // in: /me carries its own in-page login form. No target="_blank", so Back
+  // and the page's own header link behave exactly as on the other backend
+  // pages.
+  if (els.accountMeLink) {
+    els.accountMeLink.href = `${apiBase ?? ''}/me`;
+    els.accountMeLink.hidden = false;
+  }
   renderAccount();
 
   if (!els.accountForm) return;
@@ -611,9 +620,6 @@ function renderAccount() {
   els.accountStatus.textContent = '';
   els.accountStatus.classList.remove('ok');
   els.accountGreeting.textContent = accountGreeting(account);
-  if (els.accountMeLink) {
-    els.accountMeLink.href = `${ui.accountBase ?? ''}/me`;
-  }
 }
 
 async function submitLogin() {

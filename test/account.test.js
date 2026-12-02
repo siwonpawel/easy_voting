@@ -206,22 +206,30 @@ test('app.js logs in on the main page and locks the dialog to that account', asy
   assert.match(app, /els\.account\.hidden = hasVoting \|\| ui\.accountBase === null/);
 });
 
-test('the logged-in panel links to the personal dashboard', async () => {
+test('the main page offers the dashboard in the header, logged in or not', async () => {
   const html = await readFile(new URL('../index.html', import.meta.url), 'utf8');
-  // The link ships inside the session block, which is hidden until the voter
-  // logs in — renderAccount reveals it together with the greeting.
-  const session = html.match(/<div id="account-session" class="account-session" hidden>([\s\S]*?)<\/div>/);
-  assert.ok(session, 'the panel has no hidden #account-session block');
-  const link = session[1].match(/<a id="account-me-link"[^>]*>[\s\S]*?<\/a\s*>/);
-  assert.ok(link, 'the session block has no #account-me-link');
-  assert.match(link[0], /target="_blank"/);
-  assert.match(link[0], /rel="noopener noreferrer"/);
+  const link = html.match(/<a class="btn btn-ghost" id="account-me-link"[^>]*>[^<]*<\/a\s*>/);
+  assert.ok(link, 'the header has no #account-me-link');
+  const tag = link[0];
+  // Hidden by default like the other backend links, revealed once the page
+  // knows a backend — no login needed, /me asks for the credentials itself.
+  assert.match(tag, /\shidden/);
   assert.match(link[0], />Twoje głosowania</);
+  assert.match(html, /<div class="header-actions">[\s\S]*id="account-me-link"/);
+  // Same tab as the other backend pages, so Back and /me's own header link
+  // take the voter home again.
+  assert.ok(!tag.includes('target='), 'the dashboard link opens another tab');
 
   const app = await readFile(new URL('../js/app.js', import.meta.url), 'utf8');
   assert.match(app, /accountMeLink: \$\('#account-me-link'\)/);
-  // The href follows the ?api= base, so the cookie of that backend is sent.
-  assert.match(app, /els\.accountMeLink\.href = `\$\{ui\.accountBase \?\? ''\}\/me`/);
+  // The href follows the ?api= base (same-origin when there is none), so the
+  // dashboard cookie of that backend is sent.
+  assert.match(app, /els\.accountMeLink\.href = `\$\{apiBase \?\? ''\}\/me`/);
+  assert.match(app, /els\.accountMeLink\.hidden = false/);
+  // The logged-in block keeps the greeting and "Wyloguj", not a second link.
+  const session = html.match(/<div id="account-session" class="account-session" hidden>([\s\S]*?)<\/div>/);
+  assert.ok(session, 'the panel has no hidden #account-session block');
+  assert.ok(!session[1].includes('account-me-link'), 'the session block duplicates the header link');
   assert.match(app, /els\.accountSession\.hidden = !account/);
 });
 
