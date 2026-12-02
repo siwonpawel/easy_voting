@@ -129,7 +129,12 @@ without `--build-arg VERSION=…`) reports `dev`. Pin a deployment by replacing
    username + PIN in an ordinary page form (an in-page lock like the
    organizer's, no browser user/password popup) and remembers the login in a
    stateless 30-day cookie; each voting on the page links to its public short
-   link `/v/{code}`, so the voter can jump straight back into it.
+   link `/v/{code}`, so the voter can jump straight back into it. The main
+   page's header carries the **"Twoje głosowania"** button next to the other
+   backend pages' links ("Wyniki Eurowizji", "Statystyki Eurowizji"), so the
+   dashboard is one click away without logging in first — and it opens in the
+   same tab, so Back or the "← Easy Voting" header link on `/me` returns to
+   the app exactly as from `/esc` or `/stats/{code}`.
 
 5. **Account** — the app's main page has a **"Twoje konto"** panel: the voter
    logs in with the username + PIN they set when voting
@@ -138,11 +143,10 @@ without `--build-arg VERSION=…`) reports `dev`. Pin a deployment by replacing
    account. A vote sent with a known username but the wrong PIN is refused
    (`401`, nothing stored) — accounts are never silently duplicated. The
    session is kept in `sessionStorage` for the tab, so it ends with the tab,
-   and **"Wyloguj"** returns to anonymous voting. A logged-in panel shows the
-   **"Twoje głosowania"** link to `{api}/me` (it stays hidden while logged
-   out), which opens the dashboard already logged in because the browser sends
-   the dashboard cookie it set before; the send dialog's hint links there too,
-   without spelling out the login.
+   and **"Wyloguj"** returns to anonymous voting. The header's **"Twoje
+   głosowania"** link opens the dashboard already logged in once `/me` has set
+   its cookie, and asks for the same username + PIN on its own page otherwise;
+   the send dialog's hint links there too, without spelling out the login.
 
 The organizer's own view is the statistics panel at
 **`{api}/stats/{code}`** — the **"Wyniki organizatora"** button in the app
