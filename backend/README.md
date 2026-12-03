@@ -363,7 +363,10 @@ podman logs -f easy-voting-app
 That stack builds the image from source, which is what you want while changing
 the Go code. Released images are published to ghcr.io by
 `.github/workflows/docker.yml` and consumed by `compose.yaml` in the repository
-root (see the main [README](../README.md#container-images-ghcrio)); it builds
+root (see the main [README](../README.md#container-images-ghcrio)); that
+workflow publishes (`latest` plus the `VERSION` semver) only from `master`,
+while a push to any other branch or tag merely builds both images as
+verification and pushes nothing to the registry. It builds
 `Containerfile.ci`, which copies only the packages the binaries need instead of
 the whole context (the 25 MB `escdata/` is not part of the image).
 
