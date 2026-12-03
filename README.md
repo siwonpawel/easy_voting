@@ -28,9 +28,10 @@ links. The send feature ("Wyślij wyniki", account, history) only appears when
 
 ## Container images (ghcr.io)
 
-Every push (and a manual dispatch) builds and publishes two multi-arch images
-(`linux/amd64` + `linux/arm64`) through
-[`.github/workflows/docker.yml`](.github/workflows/docker.yml):
+A push to `master` (and a manual dispatch on `master`) builds and publishes two
+multi-arch images (`linux/amd64` + `linux/arm64`) through
+[`.github/workflows/docker.yml`](.github/workflows/docker.yml); a push to any
+other branch or tag builds the same images but publishes nothing:
 
 | Image | Contents | Dockerfile |
 | --- | --- | --- |
@@ -38,9 +39,9 @@ Every push (and a manual dispatch) builds and publishes two multi-arch images
 | `ghcr.io/<owner>/<repo>-frontend` | static SPA in unprivileged nginx | `Containerfile` |
 
 The names follow the repository, so they are
-`ghcr.io/siwonpawel/easy_voting-backend` and `…-frontend` today. Every build is
-tagged `latest` plus the release version, so `:0.1.0` names the same image as
-`:latest` does right now.
+`ghcr.io/siwonpawel/easy_voting-backend` and `…-frontend` today. Every published
+build is tagged `latest` plus the release version, so `:0.1.0` names the same
+image as `:latest` does right now.
 
 ### Versions
 
