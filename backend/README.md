@@ -40,6 +40,7 @@ Tooling setup (air, sqlc, migrate) is documented in `../AGENTS.md`.
 | `ALLOWED_ORIGINS`| no       | unset   | Comma-separated full origins or `*`; unset = no CORS headers   |
 | `STATIC_DIR`     | no       | unset   | Serve this directory at `/` (API routes always win)            |
 | `PUBLIC_BASE_URL` | no     | unset   | Base URL for generated links (`/v/…`, `/stats/…`), e.g. `https://vote.example.com`; unset = request scheme+host |
+| `ADMIN_USERS`    | no       | unset   | Comma-separated usernames (case-insensitive) allowed into the `/admin` ESC catalog editor; unset = the page answers 404 |
 
 ## Organizer side (wizard + per-voting panels)
 
@@ -357,11 +358,22 @@ the date at any time (see the panel's "Rozpoczęcie głosowania" editor), so
   `hmac = hex(HMAC-SHA256(key: pin_hash, message: "user-panel:" + username))`.
   The bcrypt hash is the MAC key, the server recomputes and constant-time
   compares it on every request, and changing the PIN (a new hash) invalidates
-  outstanding cookies. Attributes: `HttpOnly`, `SameSite=Lax`, `Path=/me`,
+  outstanding cookies. Attributes: `HttpOnly`, `SameSite=Lax`, `Path=/`,
   `Max-Age=2592000` (30 days), and **not** `Secure` — the app is meant to run
   on plain `http://localhost` too. The two cookies share the MAC scheme but
   not their message prefix, so a stats cookie never opens a dashboard and
-  vice versa.
+  vice versa. The path used to be `/me`, the only page that read the cookie;
+  it is `/` since the admin panel at `/admin` reads the same cookie, and a
+  browser never sends a `/me`-scoped cookie there. Name, value and MAC are
+  unchanged, so `/me` keeps accepting cookies it issued before the change —
+  those old cookies simply never reach `/admin`, and such a user logs in once
+  more.
+  Both the login form and `POST /me` accept an optional **`next`** field: a
+  safe relative path on this site (`/admin`), honoured after a successful
+  login and ignored (with a `303` to `/me`) for anything else — another
+  origin, a scheme-relative `//host` path, a backslash trick or an over-long
+  path. That is how the admin panel sends an anonymous visitor to the login
+  form without losing the destination.
   The page lists every submission the account ever sent, newest first, across
   all votings, with the ranked songs and their points; each section's title
   links to that voting's public short link `/v/{code}` (a submission whose
@@ -374,6 +386,36 @@ the date at any time (see the panel's "Rozpoczęcie głosowania" editor), so
   passed). That is how the creator finds, and manages, a voting that is still
   invisible to everybody else. Example: `curl -c jar -d 'username=ola.n&pin=1234'
   http://localhost:8080/me && curl -b jar http://localhost:8080/me`.
+- `GET /admin` (+ `POST /admin/esc/entry`) — the **admin panel**: the one UI
+  that edits the ESC catalog, so a missing or fan-uploaded YouTube link no
+  longer needs manual SQL. Who is an admin is configuration, not data:
+  `ADMIN_USERS` (comma-separated, trimmed, matched case-insensitively against
+  the account username) is checked **on every request**. The page answers:
+  *404* when `ADMIN_USERS` lists nobody (the panel does not exist in that
+    deployment), and *404* — never a hint that it exists — for a logged-in
+    account that is not listed; *303* to `/me?next=/admin` for an anonymous
+    visitor, which one login then lands on the panel. It reuses the `/me`
+    cookie (`easy_voting_user`), so no second password and no schema change.
+  The page carries the shared header, `privateMetaTags` (noindex) and the panel
+  styling, and needs no JavaScript: a **"Wpisy bez linku YouTube"** table lists
+  every entry whose `youtube_url` is NULL/empty/blank (year, country,
+  performer, song) — the to-do list that motivated the panel — and a
+  server-rendered search box (`?q=`, the same trigram search as
+  `/api/esc/search`, up to 30 hits) renders one POST form per entry with
+  `performer`, `song` and `youtube_url` pre-filled.
+  `POST /admin/esc/entry` updates exactly one entry, identified by
+  `year` + `country_code` + its **current** `performer`/`song` (the catalog has
+  no stable public id, and the identity key is what an edit may rename), with
+  the new names and link. An empty link field clears it (NULL). The link shape
+  is validated loosely — `https://youtube.com/watch?v=<id>` or
+  `https://www.youtube.com/watch?v=<id>`, or empty — and a rejected edit
+  re-renders the panel with a Polish message and the typed values in a
+  correction form. A rename that would collide with another entry's
+  `(year, country_code, performer, song)` answers **409** with a Polish
+  message, an identity that no longer matches a row answers **404**, and a
+  successful save answers **200** with the note **"Zapisano."** and refreshed
+  lists (the fixed entry leaves the missing-link table). The panel's link also
+  appears on the `/me` dashboard, only for an account `ADMIN_USERS` lists.
 - `GET /api/esc/search?q=…&limit=…` — Eurovision reference data search behind
   the create-wizard picker: every whitespace token must match (accent-folded)
   a country name, performer or song, and a 4-digit token inside 1956–2030
@@ -512,7 +554,22 @@ No database needed — handlers are tested against an in-memory store:
 cd backend && go test ./...
 ```
 
+The catalog writes (`UpdateESCEntry`, `ListESCEntriesWithoutYouTube`) are
+exercised against a real PostgreSQL when `EASY_VOTING_TEST_DATABASE_URL` names a
+scratch database; without it those tests skip:
+
+```sh
+EASY_VOTING_TEST_DATABASE_URL='postgres://ev:ev@127.0.0.1:55432/ev?sslmode=disable' \
+  go test -count=1 ./internal/store/
+```
+
 ## ESC reference data
+
+The reference tables are read-only for the server **except** through the admin
+panel (`GET /admin`, see the routes above), which edits one entry's
+`performer`/`song`/`youtube_url` — the correction path for a missing link or a
+fan upload, replacing the hand-written `UPDATE` statements in
+`escdata/fix-youtube-links.sql` for anything found after an import.
 
 The `/esc` browse pages, `/api/esc/search` and the create-wizard ESC picker read
 four reference tables (`esc_countries`, `esc_contests`, `esc_entries`,

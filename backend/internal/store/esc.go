@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"unicode/utf8"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	db "easy-voting/backend/internal/db"
@@ -351,4 +353,72 @@ func (s *PostgresStore) ESCJuryFavourites(ctx context.Context) ([]ESCVoteAverage
 		})
 	}
 	return avgs, nil
+}
+
+// ListESCEntriesWithoutYouTube implements ESCStore.
+func (s *PostgresStore) ListESCEntriesWithoutYouTube(ctx context.Context) ([]ESCEntry, error) {
+	rows, err := s.q.ListESCEntriesWithoutYouTube(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("query esc entries without youtube: %w", err)
+	}
+	entries := make([]ESCEntry, 0, len(rows))
+	for _, r := range rows {
+		// Same column set as the search query, hence the row conversion.
+		entry := escEntryFromRow(db.SearchESCEntriesRow(r))
+		// Every row of this query lacks a link by definition, and a column
+		// holding nothing but spaces must not reach the page as a value.
+		entry.YouTubeURL, entry.HasYouTube = "", false
+		entries = append(entries, entry)
+	}
+	return entries, nil
+}
+
+// UpdateESCEntry implements ESCStore. An empty YouTubeURL clears the link
+// (NULL, which is what an entry without one looks like in the dataset), and
+// the two *_norm search columns follow the new names so a renamed entry stays
+// findable through /api/esc/search.
+func (s *PostgresStore) UpdateESCEntry(ctx context.Context, upd ESCEntryUpdate) (ESCEntry, error) {
+	var youtube *string
+	if url := strings.TrimSpace(upd.YouTubeURL); url != "" {
+		youtube = &url
+	}
+	row, err := s.q.UpdateESCEntry(ctx, db.UpdateESCEntryParams{
+		Performer:     upd.Performer,
+		Song:          upd.Song,
+		YoutubeUrl:    youtube,
+		PerformerNorm: FoldSearchToken(upd.Performer),
+		SongNorm:      FoldSearchToken(upd.Song),
+		Year:          int32(upd.Year),
+		CountryCode:   upd.CountryCode,
+		OldPerformer:  upd.OldPerformer,
+		OldSong:       upd.OldSong,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ESCEntry{}, fmt.Errorf("esc entry %d/%s: %w", upd.Year, upd.CountryCode, ErrNotFound)
+	}
+	if err != nil {
+		if escDuplicateKey(err) {
+			return ESCEntry{}, fmt.Errorf("esc entry %q/%q: %w", upd.Performer, upd.Song, ErrESCDuplicate)
+		}
+		return ESCEntry{}, fmt.Errorf("update esc entry: %w", err)
+	}
+	return ESCEntry{
+		Year:        int(row.Year),
+		CountryCode: row.CountryCode,
+		Performer:   row.Performer,
+		Song:        row.Song,
+		YouTubeURL:  derefString(row.YoutubeUrl),
+		HasYouTube:  row.HasYoutube,
+	}, nil
+}
+
+// escDuplicateKey reports whether an update failed on the catalog's unique
+// identity key, i.e. the renamed entry would be a second copy of an entry that
+// already exists (23505 = unique_violation).
+func escDuplicateKey(err error) bool {
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) {
+		return false
+	}
+	return pgErr.Code == "23505"
 }

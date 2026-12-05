@@ -229,6 +229,22 @@ the data the server exposes:
   ("Dodaj utwory z Eurowizji"): type a country and year, click a hit, and
   the song line — including its YouTube link and metadata — is appended to
   the "Filmy" list automatically.
+- **`GET /admin`** — the admin panel, the one place the catalog is edited
+  outside the importer. List `ADMIN_USERS=ola,bartek` (comma-separated,
+  trimmed, case-insensitive) in the backend container's environment to enable
+  it; the page lists every entry without a YouTube link and searches the
+  catalog with the same trigram search as `/api/esc/search`, rendering one
+  server-rendered form per hit for `performer`, `song` and `youtube_url`
+  (empty clears the link). Admin-ness is re-checked on every request against
+  `ADMIN_USERS` — no schema change, no flag column: with the variable unset,
+  or for a logged-in account it does not list, the page answers 404; an
+  anonymous visitor is redirected to the `/me` login form with
+  `?next=/admin` and lands on the panel after logging in (the dashboard
+  cookie is now scoped to `Path=/` for that reason, and `/me` shows the panel
+  link only to an admin). A successful save re-renders the page with
+  "Zapisano."; a rename colliding with another entry's
+  `(year, country_code, performer, song)` answers 409 with a Polish message,
+  and an entry that no longer matches the form's identity answers 404.
 
 ## Aggregated results (totals)
 

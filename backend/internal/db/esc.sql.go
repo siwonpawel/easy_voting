@@ -641,6 +641,95 @@ func (q *Queries) ListESCCountries(ctx context.Context) ([]ListESCCountriesRow, 
 	return items, nil
 }
 
+const listESCEntriesWithoutYouTube = `-- name: ListESCEntriesWithoutYouTube :many
+SELECT
+  e.year,
+  e.country_code,
+  c.name_en,
+  c.name_pl,
+  e.performer,
+  e.song,
+  e.place_contest,
+  e.place_final,
+  e.points_final,
+  e.points_tele_final,
+  e.points_jury_final,
+  e.sf_num,
+  e.place_sf,
+  e.points_sf,
+  e.running_final,
+  e.youtube_url,
+  (COALESCE(btrim(e.youtube_url), '') <> '')::bool AS has_youtube
+FROM esc_entries e
+JOIN esc_countries c ON c.code = e.country_code
+WHERE COALESCE(btrim(e.youtube_url), '') = ''
+ORDER BY e.year DESC, c.name_pl, e.performer
+`
+
+type ListESCEntriesWithoutYouTubeRow struct {
+	Year            int32
+	CountryCode     string
+	NameEn          string
+	NamePl          string
+	Performer       string
+	Song            string
+	PlaceContest    *int32
+	PlaceFinal      *int32
+	PointsFinal     *int32
+	PointsTeleFinal *int32
+	PointsJuryFinal *int32
+	SfNum           *int32
+	PlaceSf         *int32
+	PointsSf        *int32
+	RunningFinal    *int32
+	YoutubeUrl      *string
+	HasYoutube      bool
+}
+
+// The admin panel's "Wpisy bez linku YouTube" list: every entry whose link is
+// missing (NULL, or an empty/blank string an import left behind), newest
+// edition first. It selects the same column types as SearchESCEntries so the
+// store maps its rows with the same conversion. has_youtube is derived from the
+// trimmed column, so a row whose link is only whitespace reports false here just
+// as it is listed below.
+func (q *Queries) ListESCEntriesWithoutYouTube(ctx context.Context) ([]ListESCEntriesWithoutYouTubeRow, error) {
+	rows, err := q.db.Query(ctx, listESCEntriesWithoutYouTube)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListESCEntriesWithoutYouTubeRow
+	for rows.Next() {
+		var i ListESCEntriesWithoutYouTubeRow
+		if err := rows.Scan(
+			&i.Year,
+			&i.CountryCode,
+			&i.NameEn,
+			&i.NamePl,
+			&i.Performer,
+			&i.Song,
+			&i.PlaceContest,
+			&i.PlaceFinal,
+			&i.PointsFinal,
+			&i.PointsTeleFinal,
+			&i.PointsJuryFinal,
+			&i.SfNum,
+			&i.PlaceSf,
+			&i.PointsSf,
+			&i.RunningFinal,
+			&i.YoutubeUrl,
+			&i.HasYoutube,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const searchESCEntries = `-- name: SearchESCEntries :many
 SELECT
   e.year,
@@ -861,6 +950,80 @@ func (q *Queries) SearchESCEntriesFuzzy(ctx context.Context, arg SearchESCEntrie
 		return nil, err
 	}
 	return items, nil
+}
+
+const updateESCEntry = `-- name: UpdateESCEntry :one
+UPDATE esc_entries
+SET performer      = $1,
+    song           = $2,
+    youtube_url    = $3,
+    performer_norm = $4,
+    song_norm      = $5
+WHERE year         = $6
+  AND country_code = $7
+  AND performer    = $8
+  AND song         = $9
+RETURNING
+  year,
+  country_code,
+  performer,
+  song,
+  youtube_url,
+  (youtube_url IS NOT NULL AND youtube_url <> '')::bool AS has_youtube
+`
+
+type UpdateESCEntryParams struct {
+	Performer     string
+	Song          string
+	YoutubeUrl    *string
+	PerformerNorm string
+	SongNorm      string
+	Year          int32
+	CountryCode   string
+	OldPerformer  string
+	OldSong       string
+}
+
+type UpdateESCEntryRow struct {
+	Year        int32
+	CountryCode string
+	Performer   string
+	Song        string
+	YoutubeUrl  *string
+	HasYoutube  bool
+}
+
+// The admin panel's one write. An entry has no stable id in the dataset, so it
+// is identified by its natural key (year, country_code, performer, song) — and
+// that key is exactly what an edit may change, which is why the old
+// performer/song travel as their own parameters. A row that matched nothing
+// returns no row (pgx.ErrNoRows), which the store reports as ErrNotFound; an
+// edit that would collide with another entry violates
+// esc_entries_identity_key (23505), which the store reports as ErrESCDuplicate.
+// The two *_norm columns are the search keys, so they are recomputed from the
+// new names: a renamed entry stays findable.
+func (q *Queries) UpdateESCEntry(ctx context.Context, arg UpdateESCEntryParams) (UpdateESCEntryRow, error) {
+	row := q.db.QueryRow(ctx, updateESCEntry,
+		arg.Performer,
+		arg.Song,
+		arg.YoutubeUrl,
+		arg.PerformerNorm,
+		arg.SongNorm,
+		arg.Year,
+		arg.CountryCode,
+		arg.OldPerformer,
+		arg.OldSong,
+	)
+	var i UpdateESCEntryRow
+	err := row.Scan(
+		&i.Year,
+		&i.CountryCode,
+		&i.Performer,
+		&i.Song,
+		&i.YoutubeUrl,
+		&i.HasYoutube,
+	)
+	return i, err
 }
 
 const upsertESCContest = `-- name: UpsertESCContest :exec
