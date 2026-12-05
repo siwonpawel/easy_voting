@@ -357,7 +357,7 @@ func (s *PostgresStore) CreateVoting(ctx context.Context, title, videoIDs string
 	for _, id := range ids {
 		songs = append(songs, NewSong{VideoID: id})
 	}
-	return s.CreateVotingWithSongs(ctx, title, songs, "", deadline)
+	return s.CreateVotingWithSongs(ctx, title, songs, "", deadline, nil, "")
 }
 
 // CreateVotingWithSongs implements Store. The short code is generated here
@@ -365,7 +365,17 @@ func (s *PostgresStore) CreateVoting(ctx context.Context, title, videoIDs string
 // collisions astronomically unlikely, but the loop keeps the invariant).
 // The voting's canonical voting_key and its song catalog, including the
 // normalized records, are written in the same transaction.
-func (s *PostgresStore) CreateVotingWithSongs(ctx context.Context, title string, songs []NewSong, pinHash string, deadline *time.Time) (Voting, error) {
+func (s *PostgresStore) CreateVotingWithSongs(ctx context.Context, title string, songs []NewSong, pinHash string, deadline *time.Time, startsAt *time.Time, createdBy string) (Voting, error) {
+	// A voting without a start date starts now; the column is NOT NULL, so
+	// the value is always written out instead of relying on a default.
+	start := time.Now()
+	if startsAt != nil {
+		start = *startsAt
+	}
+	var creator *string
+	if createdBy != "" {
+		creator = &createdBy
+	}
 	ids := make([]string, 0, len(songs))
 	for _, song := range songs {
 		ids = append(ids, song.VideoID)
@@ -394,6 +404,8 @@ func (s *PostgresStore) CreateVotingWithSongs(ctx context.Context, title string,
 			VotingKey: votingKey,
 			Deadline:  toTimestamptz(deadline),
 			PinHash:   pinHash,
+			StartsAt:  toTimestamptz(&start),
+			CreatedBy: creator,
 		})
 		if err != nil {
 			var pgErr *pgconn.PgError
@@ -464,6 +476,20 @@ func (s *PostgresStore) GetVoting(ctx context.Context, code string) (Voting, err
 	return votingFromRow(row), nil
 }
 
+// VotingByKey implements Store: the managed voting a canonical voting key
+// names, or ErrNotFound for a key that was never created through the wizard
+// (legacy ?v= links keep working, they simply have no voting to hide).
+func (s *PostgresStore) VotingByKey(ctx context.Context, votingKey string) (Voting, error) {
+	row, err := s.q.GetVotingByKey(ctx, votingKey)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Voting{}, fmt.Errorf("voting key %q: %w", votingKey, ErrNotFound)
+	}
+	if err != nil {
+		return Voting{}, fmt.Errorf("query voting by key: %w", err)
+	}
+	return votingFromRow(row), nil
+}
+
 // ListAllVotings implements Store.
 func (s *PostgresStore) ListAllVotings(ctx context.Context) ([]Voting, error) {
 	rows, err := s.q.ListAllVotings(ctx)
@@ -499,6 +525,25 @@ func (s *PostgresStore) RecentVotings(ctx context.Context) ([]ListedVoting, erro
 	votings := make([]ListedVoting, 0, len(rows))
 	for _, r := range rows {
 		votings = append(votings, listedVoting(r.Code, r.Title, r.Deadline))
+	}
+	return votings, nil
+}
+
+// ListUserCreatedVotings implements Store: every voting the account created,
+// whatever its status, newest first.
+func (s *PostgresStore) ListUserCreatedVotings(ctx context.Context, username string) ([]CreatedVoting, error) {
+	rows, err := s.q.ListUserCreatedVotings(ctx, &username)
+	if err != nil {
+		return nil, fmt.Errorf("query created votings: %w", err)
+	}
+	votings := make([]CreatedVoting, 0, len(rows))
+	for _, r := range rows {
+		v := CreatedVoting{Code: r.Code, Title: r.Title, StartsAt: r.StartsAt.Time}
+		if r.Deadline.Valid {
+			d := r.Deadline.Time
+			v.Deadline = &d
+		}
+		votings = append(votings, v)
 	}
 	return votings, nil
 }
@@ -607,6 +652,59 @@ func (s *PostgresStore) SetVotingDeadline(ctx context.Context, code string, dead
 		return fmt.Errorf("update voting deadline: %w", err)
 	}
 	return nil
+}
+
+// SetVotingStart implements Store: a single UPDATE of the starts_at column,
+// like SetVotingDeadline. "Start now" passes the current time, because the
+// column is NOT NULL — there is no "no start date" state to clear it to.
+func (s *PostgresStore) SetVotingStart(ctx context.Context, code string, startsAt time.Time) error {
+	if err := s.q.SetVotingStart(ctx, db.SetVotingStartParams{
+		StartsAt: toTimestamptz(&startsAt),
+		Code:     code,
+	}); err != nil {
+		return fmt.Errorf("update voting start: %w", err)
+	}
+	return nil
+}
+
+// EnsureUser implements Store: the account is created on first use (bcrypt of
+// the PIN) and its PIN verified afterwards, exactly like the send dialog's
+// account handling in CreateSubmission. A username that already exists with
+// another PIN answers ErrInvalidPin and writes nothing.
+func (s *PostgresStore) EnsureUser(ctx context.Context, acct Account) error {
+	auth, err := s.q.GetUserAuth(ctx, acct.Username)
+	switch {
+	case err == nil:
+		if bcrypt.CompareHashAndPassword([]byte(auth.PinHash), []byte(acct.Pin)) != nil {
+			return ErrInvalidPin
+		}
+		return nil
+	case errors.Is(err, pgx.ErrNoRows):
+		hash, herr := bcrypt.GenerateFromPassword([]byte(acct.Pin), 10)
+		if herr != nil {
+			return fmt.Errorf("hash pin: %w", herr)
+		}
+		if err := s.q.CreateUserOnConflictDoNothing(ctx, db.CreateUserOnConflictDoNothingParams{
+			Username:    acct.Username,
+			PinHash:     string(hash),
+			DisplayName: "",
+		}); err != nil {
+			return fmt.Errorf("insert user: %w", err)
+		}
+		// A concurrent request may have created the account first; then
+		// ON CONFLICT DO NOTHING left that row untouched and its PIN is the
+		// one to verify against.
+		existing, err := s.q.GetUserAuth(ctx, acct.Username)
+		if err != nil {
+			return fmt.Errorf("load user: %w", err)
+		}
+		if bcrypt.CompareHashAndPassword([]byte(existing.PinHash), []byte(acct.Pin)) != nil {
+			return ErrInvalidPin
+		}
+		return nil
+	default:
+		return fmt.Errorf("lookup user: %w", err)
+	}
 }
 
 // VotingStats implements Store: the per-song aggregate is computed entirely
@@ -723,11 +821,15 @@ func votingFromRow(v db.Voting) Voting {
 		VideoIDs:  v.VideoIds,
 		VotingKey: v.VotingKey,
 		PinHash:   v.PinHash,
+		StartsAt:  v.StartsAt.Time,
 		CreatedAt: v.CreatedAt.Time,
 	}
 	if v.Deadline.Valid {
 		d := v.Deadline.Time
 		out.Deadline = &d
+	}
+	if v.CreatedBy != nil {
+		out.CreatedBy = *v.CreatedBy
 	}
 	return out
 }

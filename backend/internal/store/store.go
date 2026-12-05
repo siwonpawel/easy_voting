@@ -116,6 +116,17 @@ type ListedVoting struct {
 	Deadline *time.Time
 }
 
+// CreatedVoting is one voting of a user's "Utworzone głosowania" list: the
+// short link, the title, and the two dates that decide its status (a voting
+// that has not started yet, one that is running and one that closed). The
+// deadline is nil when the voting never closes.
+type CreatedVoting struct {
+	Code     string
+	Title    string
+	StartsAt time.Time
+	Deadline *time.Time
+}
+
 // VotingSummary names a voting that has at least one submission.
 type VotingSummary struct {
 	VotingKey   string
@@ -123,7 +134,8 @@ type VotingSummary struct {
 }
 
 // Voting is a managed voting created through the wizard: a short link plus
-// its ordered video list, the stats-panel PIN hash and an optional deadline.
+// its ordered video list, the stats-panel PIN hash, an optional deadline and
+// the moment it opens for votes.
 type Voting struct {
 	Code      string
 	Title     string
@@ -131,7 +143,19 @@ type Voting struct {
 	VotingKey string // sorted, comma-joined (canonical)
 	PinHash   string // bcrypt of the stats-panel PIN; "" = no panel
 	Deadline  *time.Time
+	// StartsAt is when the voting opens for votes. Until then only its
+	// creator and its stats panel can reach it.
+	StartsAt time.Time
+	// CreatedBy is the username of the account that created the voting; ""
+	// for the ownerless votings made before start dates existed.
+	CreatedBy string
 	CreatedAt time.Time
+}
+
+// Started reports whether the voting already accepts votes: its start date is
+// in the past (a voting created with "start now" starts immediately).
+func (v Voting) Started(now time.Time) bool {
+	return !v.StartsAt.After(now)
 }
 
 // VotingSong is one row of a voting's song catalog.
@@ -182,20 +206,32 @@ type Store interface {
 	CreateVoting(ctx context.Context, title, videoIDs string, deadline *time.Time) (Voting, error)
 	// CreateVotingWithSongs stores a new managed voting with its song
 	// catalog, including the normalized records (country/year/artist/
-	// title) parsed from the "Filmy" lines, and the stats-panel PIN hash.
-	CreateVotingWithSongs(ctx context.Context, title string, songs []NewSong, pinHash string, deadline *time.Time) (Voting, error)
+	// title) parsed from the "Filmy" lines, the stats-panel PIN hash, and
+	// the start date (nil = it starts now). createdBy names the account
+	// that created the voting ("" = none); the account must already exist
+	// (see EnsureUser).
+	CreateVotingWithSongs(ctx context.Context, title string, songs []NewSong, pinHash string, deadline *time.Time, startsAt *time.Time, createdBy string) (Voting, error)
 	// GetVoting returns the voting with the given short code, or
 	// ErrNotFound.
 	GetVoting(ctx context.Context, code string) (Voting, error)
+	// VotingByKey returns the managed voting with the given canonical
+	// voting key, or ErrNotFound when no managed voting has it (legacy ?v=
+	// links name a key that was never created through the wizard).
+	VotingByKey(ctx context.Context, votingKey string) (Voting, error)
 	// ListAllVotings returns every managed voting, oldest first.
 	ListAllVotings(ctx context.Context) ([]Voting, error)
 	// OpenVotings returns the votings still accepting votes (no deadline, or
-	// a deadline in the future), newest first. It is the public list the SPA
-	// home page shows, so it carries no PIN and no vote data.
+	// a deadline in the future) that have already started, newest first. It
+	// is the public list the SPA home page shows, so it carries no PIN and
+	// no vote data; a voting scheduled for later is left out.
 	OpenVotings(ctx context.Context) ([]ListedVoting, error)
 	// RecentVotings is the closed half of that list: votings whose deadline
 	// has passed, the most recently closed first.
 	RecentVotings(ctx context.Context) ([]ListedVoting, error)
+	// ListUserCreatedVotings returns every managed voting the user created,
+	// whatever its status, newest first. It is what the personal dashboard
+	// lists next to the user's own votes.
+	ListUserCreatedVotings(ctx context.Context, username string) ([]CreatedVoting, error)
 	// ListSongs returns a voting's song catalog (artist/title may be
 	// empty until known; country/year from the structured line).
 	ListSongs(ctx context.Context, code string) ([]VotingSong, error)
@@ -216,12 +252,22 @@ type Store interface {
 	// value opens or closes the voting relative to now. ErrNotFound when no
 	// voting carries the code.
 	SetVotingDeadline(ctx context.Context, code string, deadline *time.Time) error
+	// SetVotingStart changes one voting's start date and nothing else (a
+	// dedicated UPDATE of the starts_at column). starts_at is never NULL:
+	// "start now" is expressed by passing the current time. ErrNotFound when
+	// no voting carries the code.
+	SetVotingStart(ctx context.Context, code string, startsAt time.Time) error
 	// VotingStats returns per-song statistics for a managed voting, ordered
 	// by total points desc, then video id asc. Songs of the catalog that
 	// never received a vote appear with zeros.
 	VotingStats(ctx context.Context, code string) ([]SongStats, error)
 	// GetUserAuth returns the auth data of a user, or ErrNotFound.
 	GetUserAuth(ctx context.Context, username string) (UserAuth, error)
+	// EnsureUser creates the account on first use (hashing acct.Pin) and
+	// verifies its PIN afterwards: ErrInvalidPin when the username exists
+	// with a different PIN. It is the wizard's creator field, which must
+	// leave a real account behind before the voting can name it.
+	EnsureUser(ctx context.Context, acct Account) error
 	// ListUserSubmissions returns all submissions linked to a user,
 	// newest first, with the managed voting's short code and title when
 	// linked.

@@ -45,14 +45,24 @@ env vars are gone and `/dashboard` returns 404. The organizer side is:
 - **`GET /create`** — a public, guided creation wizard (no client-side
   JavaScript):
   1. Tytuł, Filmy (bulk paste, one song per line with optional metadata —
-     see the line format below), optional termin głosowania and a required
-     **PIN** (4–8 digits, entered twice). The deadline is a `date` input plus a
-     **24-hour** time select (`deadline_date` + `deadline_time`,
+     see the line format below), optional rozpoczęcie głosowania, optional
+     termin głosowania and a required **PIN** (4–8 digits, entered twice).
+     Both dates are a `date` input plus a **24-hour** time select
+     (`start_date` + `start_time`, `deadline_date` + `deadline_time`,
      `00:00`–`23:45` in 15-minute steps) instead of one
      `<input type="datetime-local">`, which renders 12-hour AM/PM times under
-     an en-US browser locale; the server assembles the pair into the voting's
-     `deadline` and rejects a date without a time (or vice versa) with
-     "Nieprawidłowy termin…".
+     an en-US browser locale; the server assembles each pair into the voting's
+     `starts_at` / `deadline` and rejects a date without a time (or vice
+     versa) in Polish ("Nieprawidłowe rozpoczęcie…", "Nieprawidłowy
+     termin…"). An empty rozpoczęcie means the voting opens immediately.
+     Step 1 also carries an optional **„Twórca (opcjonalnie)”** block
+     (`creator` + `creator_pin`) naming the account the voting belongs to — see
+     the visibility rules below. Its validation is the send dialog's: both
+     fields or neither, the backend's username/PIN shapes, and, for a username
+     that already exists, **its own PIN** (bcrypt, Polish error
+     "Nieprawidłowy PIN dla tej nazwy użytkownika."); a new username gets its
+     account when the voting is saved. Empty fields = a voting without a
+     creator.
   2. `POST /create/preview` — every line is parsed; the review step shows a
      table of **editable** rows (YouTube id, kraj, rok, artysta, tytuł), the
      per-line warnings, and clearly lists dropped lines (no link /
@@ -147,6 +157,18 @@ env vars are gone and `/dashboard` returns 404. The organizer side is:
   The update is a single `UPDATE votings SET deadline = $1` — no other column
   can change through it — and a **closed voting accepts a new deadline too**,
   which is how an organizer reopens one by extending it.
+  Right above it sits the same sort of **"Rozpoczęcie głosowania"** editor for
+  the start date: the current `starts_at`, the same date + 24-hour time
+  controls, and `POST /stats/{code}/start` with `action=save` ("Zapisz
+  rozpoczęcie", note "Rozpoczęcie zapisane.") or `action=clear` ("Rozpocznij
+  teraz", note "Głosowanie rozpoczęte teraz." — `starts_at` becomes `now()`,
+  the column is never NULL). Invalid values answer 400 with "Nieprawidłowe
+  rozpoczęcie…" and write nothing, and the update is again a single column
+  (`UPDATE votings SET starts_at = $1`). The panel header always shows both
+  dates, and a voting whose start date is still ahead carries a warning line
+  ("Głosowanie jeszcze się nie rozpoczęło (…)"). The panel itself stays
+  reachable with the PIN **before** the start — that is how the organizer
+  manages a voting that has not opened yet.
 
 - **`/create` is public by design.** On anything other than a trusted home
   network, put it behind a reverse proxy / network restriction — anyone who
@@ -192,6 +214,31 @@ through the canonical label built from the normalized record:
 `<artist> – <title>` when only those are known, otherwise the video id
 (kept visible and linked to YouTube).
 
+### Visibility of a voting that has not started yet
+
+A voting carries two dates: `starts_at` (when it opens for votes; the wizard's
+optional "Rozpoczęcie", "now" when left empty) and its optional `deadline`.
+Everything before `starts_at` is a **preparation state**, and the rules are one
+sentence long: *until a voting opens, it does not exist for anybody but its
+organizer*. Concretely, while `starts_at > now()`:
+
+| Surface | Answer before the start |
+|---------|-------------------------|
+| `GET /api/votings/open` / `/recent` (home page) | the voting is simply absent from both: it has neither opened nor closed |
+| `GET /v/{code}` (short link) | `404` |
+| `GET /api/votings/{key}/totals`, `…/submissions`, `…/voters/{name}` | `404 {"error":"not found"}` — the same body an unknown key gets |
+| `POST /api/votings/{key}/submissions` (the send dialog) | `403 {"error":"Głosowanie jeszcze się nie rozpoczęło."}`, nothing stored |
+| `GET /stats/{code}` + its POSTs (organizer panel) | **unchanged**: reachable with the voting's PIN (or its panel cookie) as always, with a warning line that it has not started |
+| `GET /me` (the creator's dashboard) | the voting is listed under "Utworzone głosowania" with the status word **Nierozpoczęte** |
+
+The creator is an ordinary account (`votings.created_by`, the wizard's optional
+"Twórca"): nothing extra is needed to reach a not-started voting, because the
+panel is keyed by the code it returns in step 3 and `/me` finds it. When the
+start date passes, all of the above flips at once — no background job, every
+check is `starts_at <= now()` against the row. The organizer can move or clear
+the date at any time (see the panel's "Rozpoczęcie głosowania" editor), so
+"start now" is always one form away.
+
 ## API summary
 
 - `POST /api/votings/{votingKey}/submissions` — store a submission;
@@ -200,7 +247,12 @@ through the canonical label built from the normalized record:
   points (12,10,8,7,6,5,4,3,2,1; 0 from position 11 in votings with more than
   10 songs). `201 {"id":1,"received":3}`; validation errors are
   `400 {"error":"..."}`. Optional `"code"` field: when it names a voting whose
-  deadline has passed → `410 {"error":"voting deadline passed"}`. Optional
+  deadline has passed → `410 {"error":"voting deadline passed"}`, and when it
+  names a voting that has **not started yet** → `403 {"error":"Głosowanie
+  jeszcze się nie rozpoczęło."}` (the publishing SPA shows that Polish sentence
+  in the dialog's status line, next to the closed-voting one; a link without
+  `?c=` cannot slip a vote in either — the voting key is resolved the same way).
+  Optional
   `"username"`+`"pin"` fields (both or neither, 3–64 char username, 4–8 digit
   PIN): the first vote creates the account, later votes verify the PIN
   (`401 {"error":"invalid pin"}` on mismatch) and link the submission to it —
@@ -234,17 +286,25 @@ through the canonical label built from the normalized record:
   submission, where the store re-verifies it. CORS stays `POST/GET` +
   `Content-Type`, so the call works cross-origin from an `?api=` link.
 - `GET /api/votings/open` — the public home-page list of votings still
-  accepting votes (no `deadline`, or one in the future), newest first:
+  accepting votes (no `deadline`, or one in the future **and** a `starts_at`
+  that has already passed, so a voting scheduled for later stays out of it
+  entirely), newest first:
   `200 {"votings":[{"code":"…","title":"…","deadline":"2026-12-31T21:00:00Z"}]}`
   (`deadline` is `null` when the voting has none). No auth, no PIN, no votes.
 - `GET /api/votings/recent` — the closed half of that list: votings whose
-  `deadline` has passed, most recently closed first (the deadline orders them,
-  codes breaking ties), same `{"votings":[…]}` shape. Closed votings need no
-  PIN for their stats panel, which is why the home page links to
-  `/stats/{code}` as "Wyniki".
+  `deadline` has passed **and** whose `starts_at` has (a voting scheduled for
+  later is absent even when its deadline was set ahead of its own start), most
+  recently closed first (the deadline orders them, codes breaking ties), same
+  `{"votings":[…]}` shape. Closed votings need no PIN for their stats panel,
+  which is why the home page links to `/stats/{code}` as "Wyniki".
 - `GET /api/votings/{votingKey}/submissions` — all submissions, oldest first.
 - `GET /api/votings/{votingKey}/totals` — aggregated points per song, points
   desc then id asc; artist/title from the latest submission containing it.
+  Both of these, and `…/voters/{voterName}` above, answer `404 {"error":"not
+  found"}` while the voting behind `votingKey` has not started yet: the totals
+  chart and the vote history simply do not exist yet, and the answer is the one
+  an unknown key gets, so the voting's existence is not leaked. Keys that name
+  no managed voting (old `?v=` links) are never hidden.
 - `GET /healthz` — liveness plus the build's version:
   `200 {"status":"ok","version":"0.1.0"}`. The SPA only looks at the status; the
   version comes from the repository's `VERSION` file via
@@ -266,8 +326,10 @@ through the canonical label built from the normalized record:
   deadline passed. Every one of those POSTs still requires the cookie. See
   above.
 - `GET /v/{code}` — public short link → 303 to
-  `/?v=<videoIds>&api=<base>&c=<code>`; unknown code → 404. `<base>` is
-  `PUBLIC_BASE_URL` when set, else the request's scheme+host.
+  `/?v=<videoIds>&api=<base>&c=<code>`; unknown code → 404, and so does a
+  voting whose `starts_at` is still ahead (its link is handed out once it
+  opens; the organizer reaches it through `/stats/{code}` meanwhile). `<base>`
+  is `PUBLIC_BASE_URL` when set, else the request's scheme+host.
 - `GET /me` (+ the `POST /me` login form) — the personal dashboard, always
   on, unlocked by an **in-page login form** exactly like the stats panel (no
   HTTP Basic auth, so no browser user/password popup). Without a valid
@@ -294,7 +356,13 @@ through the canonical label built from the normalized record:
   all votings, with the ranked songs and their points; each section's title
   links to that voting's public short link `/v/{code}` (a submission whose
   voting is no longer managed keeps its heading as the voting key, without a
-  link). Example: `curl -c jar -d 'username=ola.n&pin=1234'
+  link). Below the votes it carries the **"Utworzone głosowania"** section: every
+  voting whose `created_by` is that account (whatever its status, newest first),
+  each with the title linking to `/v/{code}`, its start date, its deadline (or
+  "brak") and a Polish status word derived server-side from the two dates —
+  **Nierozpoczęte** (start date still ahead), **Trwa**, **Zakończone** (deadline
+  passed). That is how the creator finds, and manages, a voting that is still
+  invisible to everybody else. Example: `curl -c jar -d 'username=ola.n&pin=1234'
   http://localhost:8080/me && curl -b jar http://localhost:8080/me`.
 - `GET /api/esc/search?q=…&limit=…` — Eurovision reference data search behind
   the create-wizard picker: every whitespace token must match (accent-folded)
@@ -557,18 +625,23 @@ There is **no legacy backfill code** — `db/migrations/000001_init.up.sql` is
 the full final schema from day one; the matching `.down.sql` drops everything
 in reverse dependency order. Later migrations are additive: `000002`–`000003`
 add the Eurovision data, `000004` normalizes votes (drops the old `payload`
-column after backfilling `song_votes`) and `000005` is a data cleanup that
+column after backfilling `song_votes`), `000005` is a data cleanup that
 keeps only the newest submission per voter and voting, written before the
-"newest wins" rule.
+"newest wins" rule, and `000006` adds the two columns of a scheduled voting —
+`starts_at` and `created_by` — backfilling every existing row with
+`starts_at = COALESCE(deadline - interval '1 day', now())` (a voting whose
+24-hour window was already open started a day before it closes; one without a
+deadline starts now) and then making `starts_at` NOT NULL, so the rows that
+existed before the change keep exactly the visibility they had.
 
 | Table          | Purpose |
 |----------------|---------|
 | `songs`        | **Canonical song record, shared across votings**: one row per known `(country, year)` (partial unique index). Artist/title reflect the last non-empty organizer decision — creating another voting with the same country+year links to this row and updates it. Never deleted with a voting. |
 | `submissions`  | One row per submitted ranking: `voting_key`, `voter`, `voting_code` (NULL for legacy/codeless submissions, `ON DELETE SET NULL`), `user_id` (NULL = anonymous, `ON DELETE SET NULL`). The ranking itself lives only in `song_votes` — there is no JSON copy of it (migration 000004 dropped the old `payload` column after backfilling `song_votes`). |
-| `votings`      | Managed votings created through the wizard: short `code`, `title`, ordered `video_ids`, canonical `voting_key` (unique), the stats-panel `pin_hash` (bcrypt; `''` = panel disabled for that voting), optional `deadline`. |
+| `votings`      | Managed votings created through the wizard: short `code`, `title`, ordered `video_ids`, canonical `voting_key` (unique), the stats-panel `pin_hash` (bcrypt; `''` = panel disabled for that voting), optional `deadline`, `starts_at` (NOT NULL — when the voting opens; everything before it is invisible to the public) and `created_by` (NULL = no creator, `ON DELETE SET NULL`, references `users.username`). |
 | `voting_songs` | A voting's song catalog: one row per `(voting_code, video_id)` with creation `position` (1..N). `song_id` links to the canonical `songs` record when the song has a country+year identity (its own artist/title stay empty — display goes through `songs`); otherwise artist/title are the fallback, filled opportunistically from the first submission that carries them. `ON DELETE CASCADE` from the voting, `ON DELETE SET NULL` from the song. |
 | `song_votes`   | Normalized votes: one row per `(submission_id, video_id)` — `position` (NULL = unranked) and `points` (`ON DELETE CASCADE`). |
-| `users`        | Personal accounts: `username` (3–64 chars, `[A-Za-z0-9._-]`, case-sensitive, PK), `pin_hash` (bcrypt, cost 10 — the 4–8 digit PIN is never stored in plaintext), `display_name`, `created_at`. Created automatically on a voter's first submission with `"username"`+`"pin"`; afterwards `POST /api/login` (and every vote) verifies the PIN against it. Deleted by the organizer's vote removal when it leaves the account without a single submission in any voting (`submissions.user_id` is `ON DELETE SET NULL`). |
+| `users`        | Personal accounts: `username` (3–64 chars, `[A-Za-z0-9._-]`, case-sensitive, PK), `pin_hash` (bcrypt, cost 10 — the 4–8 digit PIN is never stored in plaintext), `display_name`, `created_at`. Created automatically on a voter's first submission with `"username"`+`"pin"` (and by the wizard's creator field for a new username); afterwards `POST /api/login` (and every vote) verifies the PIN against it. Deleted by the organizer's vote removal when it leaves the account without a single submission in any voting **and without a voting it created** (`submissions.user_id` and `votings.created_by` are both `ON DELETE SET NULL`, so nothing else loses its referent). |
 
 Song link semantics: on voting creation every review row with both country
 and year is upserted into `songs` (non-empty artist/title from the review

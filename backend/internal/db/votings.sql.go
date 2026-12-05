@@ -12,9 +12,9 @@ import (
 )
 
 const createVoting = `-- name: CreateVoting :one
-INSERT INTO votings (code, title, video_ids, voting_key, deadline, pin_hash)
-VALUES ($1, $2, $3, $4, $5, $6)
-RETURNING code, title, video_ids, voting_key, deadline, pin_hash, created_at
+INSERT INTO votings (code, title, video_ids, voting_key, deadline, pin_hash, starts_at, created_by)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+RETURNING code, title, video_ids, voting_key, deadline, pin_hash, created_at, starts_at, created_by
 `
 
 type CreateVotingParams struct {
@@ -24,6 +24,8 @@ type CreateVotingParams struct {
 	VotingKey string
 	Deadline  pgtype.Timestamptz
 	PinHash   string
+	StartsAt  pgtype.Timestamptz
+	CreatedBy *string
 }
 
 func (q *Queries) CreateVoting(ctx context.Context, arg CreateVotingParams) (Voting, error) {
@@ -34,6 +36,8 @@ func (q *Queries) CreateVoting(ctx context.Context, arg CreateVotingParams) (Vot
 		arg.VotingKey,
 		arg.Deadline,
 		arg.PinHash,
+		arg.StartsAt,
+		arg.CreatedBy,
 	)
 	var i Voting
 	err := row.Scan(
@@ -44,6 +48,8 @@ func (q *Queries) CreateVoting(ctx context.Context, arg CreateVotingParams) (Vot
 		&i.Deadline,
 		&i.PinHash,
 		&i.CreatedAt,
+		&i.StartsAt,
+		&i.CreatedBy,
 	)
 	return i, err
 }
@@ -58,7 +64,7 @@ func (q *Queries) DeleteVoting(ctx context.Context, code string) error {
 }
 
 const getVotingByCode = `-- name: GetVotingByCode :one
-SELECT code, title, video_ids, voting_key, deadline, pin_hash, created_at
+SELECT code, title, video_ids, voting_key, deadline, pin_hash, created_at, starts_at, created_by
 FROM votings
 WHERE code = $1
 `
@@ -74,12 +80,14 @@ func (q *Queries) GetVotingByCode(ctx context.Context, code string) (Voting, err
 		&i.Deadline,
 		&i.PinHash,
 		&i.CreatedAt,
+		&i.StartsAt,
+		&i.CreatedBy,
 	)
 	return i, err
 }
 
 const getVotingByKey = `-- name: GetVotingByKey :one
-SELECT code, title, video_ids, voting_key, deadline, pin_hash, created_at
+SELECT code, title, video_ids, voting_key, deadline, pin_hash, created_at, starts_at, created_by
 FROM votings
 WHERE voting_key = $1
 ORDER BY created_at, code
@@ -97,6 +105,8 @@ func (q *Queries) GetVotingByKey(ctx context.Context, votingKey string) (Voting,
 		&i.Deadline,
 		&i.PinHash,
 		&i.CreatedAt,
+		&i.StartsAt,
+		&i.CreatedBy,
 	)
 	return i, err
 }
@@ -118,7 +128,7 @@ func (q *Queries) GetVotingCodeForKeyPair(ctx context.Context, arg GetVotingCode
 }
 
 const listAllVotings = `-- name: ListAllVotings :many
-SELECT code, title, video_ids, voting_key, deadline, pin_hash, created_at
+SELECT code, title, video_ids, voting_key, deadline, pin_hash, created_at, starts_at, created_by
 FROM votings
 ORDER BY created_at, code
 `
@@ -140,6 +150,8 @@ func (q *Queries) ListAllVotings(ctx context.Context) ([]Voting, error) {
 			&i.Deadline,
 			&i.PinHash,
 			&i.CreatedAt,
+			&i.StartsAt,
+			&i.CreatedBy,
 		); err != nil {
 			return nil, err
 		}
@@ -154,7 +166,8 @@ func (q *Queries) ListAllVotings(ctx context.Context) ([]Voting, error) {
 const listOpenVotings = `-- name: ListOpenVotings :many
 SELECT code, title, deadline, created_at
 FROM votings
-WHERE deadline IS NULL OR deadline > now()
+WHERE (deadline IS NULL OR deadline > now())
+	AND starts_at <= now()
 ORDER BY created_at DESC, code DESC
 `
 
@@ -166,7 +179,9 @@ type ListOpenVotingsRow struct {
 }
 
 // The public home-page list: votings still accepting votes (no deadline, or a
-// deadline in the future), newest first. Codes break same-instant ties.
+// deadline in the future) that have already started, newest first. A voting
+// scheduled for later stays out of it entirely, so nobody stumbles on a
+// voting they cannot vote in yet. Codes break same-instant ties.
 func (q *Queries) ListOpenVotings(ctx context.Context) ([]ListOpenVotingsRow, error) {
 	rows, err := q.db.Query(ctx, listOpenVotings)
 	if err != nil {
@@ -196,6 +211,7 @@ const listRecentVotings = `-- name: ListRecentVotings :many
 SELECT code, title, deadline, created_at
 FROM votings
 WHERE deadline IS NOT NULL AND deadline <= now()
+	AND starts_at <= now()
 ORDER BY deadline DESC, code DESC
 `
 
@@ -208,7 +224,10 @@ type ListRecentVotingsRow struct {
 
 // The public home-page list of votings that already closed: their deadline
 // has passed. Most recently closed first (the deadline is the moment that
-// matters for a finished voting), codes breaking ties.
+// matters for a finished voting), codes breaking ties. The start-date guard
+// repeats the open list's rule: until a voting opens it is invisible in every
+// public list, even one whose deadline was set (and already passed) ahead of
+// its own start.
 func (q *Queries) ListRecentVotings(ctx context.Context) ([]ListRecentVotingsRow, error) {
 	rows, err := q.db.Query(ctx, listRecentVotings)
 	if err != nil {
@@ -221,6 +240,50 @@ func (q *Queries) ListRecentVotings(ctx context.Context) ([]ListRecentVotingsRow
 		if err := rows.Scan(
 			&i.Code,
 			&i.Title,
+			&i.Deadline,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listUserCreatedVotings = `-- name: ListUserCreatedVotings :many
+SELECT code, title, starts_at, deadline, created_at
+FROM votings
+WHERE created_by = $1
+ORDER BY created_at DESC, code DESC
+`
+
+type ListUserCreatedVotingsRow struct {
+	Code      string
+	Title     string
+	StartsAt  pgtype.Timestamptz
+	Deadline  pgtype.Timestamptz
+	CreatedAt pgtype.Timestamptz
+}
+
+// The personal dashboard's "Utworzone głosowania" list: every voting the
+// account created, whatever its status (not started, running or closed), the
+// newest first. Codes break same-instant ties.
+func (q *Queries) ListUserCreatedVotings(ctx context.Context, createdBy *string) ([]ListUserCreatedVotingsRow, error) {
+	rows, err := q.db.Query(ctx, listUserCreatedVotings, createdBy)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListUserCreatedVotingsRow
+	for rows.Next() {
+		var i ListUserCreatedVotingsRow
+		if err := rows.Scan(
+			&i.Code,
+			&i.Title,
+			&i.StartsAt,
 			&i.Deadline,
 			&i.CreatedAt,
 		); err != nil {
@@ -248,5 +311,22 @@ type SetVotingDeadlineParams struct {
 // (the voting then never closes).
 func (q *Queries) SetVotingDeadline(ctx context.Context, arg SetVotingDeadlineParams) error {
 	_, err := q.db.Exec(ctx, setVotingDeadline, arg.Deadline, arg.Code)
+	return err
+}
+
+const setVotingStart = `-- name: SetVotingStart :exec
+UPDATE votings SET starts_at = $1 WHERE code = $2
+`
+
+type SetVotingStartParams struct {
+	StartsAt pgtype.Timestamptz
+	Code     string
+}
+
+// The panel's start-date editor. Like SetVotingDeadline it updates the one
+// column, and starts_at is NOT NULL: "clear" means "start now", which the
+// caller passes as the current time instead of NULL.
+func (q *Queries) SetVotingStart(ctx context.Context, arg SetVotingStartParams) error {
+	_, err := q.db.Exec(ctx, setVotingStart, arg.StartsAt, arg.Code)
 	return err
 }

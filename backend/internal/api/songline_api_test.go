@@ -58,7 +58,7 @@ func TestTotalsAndHistoryIncludeCountryYear(t *testing.T) {
 			Artist: parsed.Artist, Title: parsed.Title,
 		})
 	}
-	created, err := st.CreateVotingWithSongs(context.Background(), "Półfinał", songs, "", nil)
+	created, err := st.CreateVotingWithSongs(context.Background(), "Półfinał", songs, "", nil, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +139,7 @@ func TestMeRendersNormalizedLabels(t *testing.T) {
 			Artist: parsed.Artist, Title: parsed.Title,
 		})
 	}
-	created, err := st.CreateVotingWithSongs(context.Background(), "Półfinał", songs, "", nil)
+	created, err := st.CreateVotingWithSongs(context.Background(), "Półfinał", songs, "", nil, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}

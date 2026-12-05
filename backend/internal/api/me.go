@@ -104,6 +104,12 @@ var meTemplate = template.Must(template.New("me").Funcs(metaFuncMap).Parse(`<!DO
   .pts { font-weight: 600; color: #ffd76e; }
   ol { padding-left: 1.4rem; margin: .3rem 0; }
   ol li { margin: .15rem 0; }
+  h2.section-title { font-size: 1.2rem; color: #e8e8ef; margin: 2rem 0 .5rem; }
+  ul.created { list-style: none; padding: 0; margin: 0; display: grid; gap: .5rem; }
+  ul.created li { border-bottom: 1px solid #2c2c44; padding-bottom: .4rem; }
+  ul.created li:last-child { border-bottom: 0; padding-bottom: 0; }
+  .status { font-weight: 600; color: #ffd76e; }
+  .dates { color: #a6a6c3; font-size: .85em; display: block; margin-top: .15rem; }
 </style>
 </head>
 <body>
@@ -122,6 +128,21 @@ var meTemplate = template.Must(template.New("me").Funcs(metaFuncMap).Parse(`<!DO
 {{end}}
 {{else}}
 <p class="empty">Nie masz jeszcze żadnych głosów.</p>
+{{end}}
+<h2 class="section-title">Utworzone głosowania</h2>
+{{if .Created}}
+<section>
+  <ul class="created">
+    {{range .Created}}
+    <li>
+      <a href="{{.VotingURL}}">{{.Title}}</a> — <span class="status">{{.Status}}</span>
+      <span class="dates">Rozpoczęcie: {{.StartsAt}} · Deadline: {{.Deadline}}</span>
+    </li>
+    {{end}}
+  </ul>
+</section>
+{{else}}
+<p class="empty">Nie utworzyłeś jeszcze żadnego głosowania.</p>
 {{end}}
 </body>
 </html>
@@ -144,10 +165,22 @@ type meSubmission struct {
 	UnrankedCount int
 }
 
+// meCreatedVoting is one row of the dashboard's "Utworzone głosowania" list:
+// the voting's short link, its two dates and the Polish status word the server
+// derives from them (Nierozpoczęte / Trwa / Zakończone).
+type meCreatedVoting struct {
+	Title     string
+	VotingURL string
+	StartsAt  string
+	Deadline  string
+	Status    string
+}
+
 type meData struct {
 	Username    string
 	DisplayName string
 	Submissions []meSubmission
+	Created     []meCreatedVoting
 }
 
 // handleLogin verifies a username + PIN pair for the SPA's "Zaloguj się" panel
@@ -203,7 +236,32 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to list submissions", http.StatusInternalServerError)
 		return
 	}
-	data := meData{Username: auth.Username, DisplayName: auth.DisplayName, Submissions: []meSubmission{}}
+	created, err := s.store.ListUserCreatedVotings(r.Context(), auth.Username)
+	if err != nil {
+		http.Error(w, "failed to list created votings", http.StatusInternalServerError)
+		return
+	}
+	now := time.Now()
+	data := meData{
+		Username:    auth.Username,
+		DisplayName: auth.DisplayName,
+		Submissions: []meSubmission{},
+		Created:     make([]meCreatedVoting, 0, len(created)),
+	}
+	for _, v := range created {
+		deadline := "brak"
+		if v.Deadline != nil {
+			deadline = formatDeadline(v.Deadline)
+		}
+		data.Created = append(data.Created, meCreatedVoting{
+			Title:     v.Title,
+			VotingURL: votingShortLink(v.Code),
+			StartsAt:  formatDeadline(&v.StartsAt),
+			Deadline:  deadline,
+			Status:    createdVotingStatus(v, now),
+		})
+	}
+
 	for _, sub := range subs {
 		entry := meSubmission{
 			VotingTitle: sub.VotingTitle,
@@ -302,6 +360,20 @@ func userCookieValue(auth store.UserAuth) string {
 // userToken is the dashboard cookie's MAC of one account.
 func userToken(pinHash, username string) string {
 	return authCookieMAC(pinHash, userTokenPrefix, username)
+}
+
+// createdVotingStatus names a created voting's state in Polish, derived from
+// its two dates the way the rest of the app reads them: a passed deadline wins
+// over everything (the voting is closed), then a start date in the future means
+// the voting has not opened yet, and anything else is running.
+func createdVotingStatus(v store.CreatedVoting, now time.Time) string {
+	switch {
+	case v.Deadline != nil && !v.Deadline.After(now):
+		return "Zakończone"
+	case v.StartsAt.After(now):
+		return "Nierozpoczęte"
+	}
+	return "Trwa"
 }
 
 // votingShortLink is the public short link of a managed voting, or "" when the
