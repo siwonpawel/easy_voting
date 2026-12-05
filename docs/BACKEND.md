@@ -93,7 +93,7 @@ without `--build-arg VERSION=…`) reports `dev`. Pin a deployment by replacing
    (**`200`**, "Głosowanie jeszcze się nie rozpoczęło", the planned start in the
    visitor's timezone and a live timer ticking every second — and nothing else:
    no title, no songs, `robots: noindex`; without JavaScript the server-rendered
-   sentence names the start in the server's zone). The voting is missing from
+   sentence names the start in the app's zone, `APP_TIMEZONE`). The voting is missing from
    the public open list, its totals/history endpoints answer 404 and the send
    endpoint refuses
    votes with **`403 {"error":"Głosowanie jeszcze się nie rozpoczęło."}`** (the
@@ -226,6 +226,41 @@ those buttons, and both `/stats/{code}/votes/delete[/confirm]` still answer 401
 
 The exact endpoint reference is documented in
 [backend/README.md](../backend/README.md).
+
+## Timezones: `APP_TIMEZONE`
+
+Every date an organizer types is a **wall clock**, not an instant: the wizard
+and the panel send a date plus a 24-hour time (`start_date` + `start_time`,
+`deadline_date` + `deadline_time`), which the server assembles into
+`2006-01-02T15:04`. The columns are `TIMESTAMPTZ`, so storage and the
+`starts_at <= now()` / `deadline < now()` comparisons were always correct — the
+only free variable is the zone that wall clock is read in.
+
+That zone is **`APP_TIMEZONE`**, an IANA name such as `Europe/Warsaw`, set in
+the backend container's environment:
+
+| Value | Behaviour |
+|-------|-----------|
+| `Europe/Warsaw` | "21:00" is 21:00 Polish time: stored as 20:00Z on a winter date, 19:00Z on a summer one, and rendered back as 21:00 everywhere the server writes a page |
+| unset / empty | the process zone, i.e. **UTC** in the container: "21:00" is stored as 21:00Z. This is what the server did before the variable existed, so leaving it out changes nothing |
+| a name that is not an IANA zone | the boot stops with `APP_TIMEZONE: "…" is not an IANA timezone name (expected e.g. Europe/Warsaw)` — fail-fast, rather than silently writing every date in UTC |
+
+The zone database is compiled into the binary (`import _ "time/tzdata"`), so the
+name resolves in the bare-alpine image without `/usr/share/zoneinfo`, and the
+effective zone is logged at startup (`app timezone: Europe/Warsaw`). RFC3339
+values (`2026-12-12T21:00:00Z`) stay absolute — only the zoneless wire value is
+wall clock.
+
+**Display policy.** Server-rendered surfaces — the panel header and both of its
+editors (deadline and start date), `/me`, the countdown page's no-JavaScript
+sentence — show `APP_TIMEZONE`. Anything the browser writes uses the
+**visitor's** own zone: the SPA's dates and the countdown page's JavaScript
+(`Intl.DateTimeFormat`), so a voter abroad still reads their own clock.
+
+A wall clock that DST makes impossible or ambiguous follows Go's rules and is
+pinned by `backend/internal/api/timezone_test.go`: 02:30 on the spring-forward
+night becomes 03:30 CEST, and an ambiguous 02:30 on the fall-back night is the
+later (CET) occurrence.
 
 ## Eurovision reference data (ESC catalog)
 

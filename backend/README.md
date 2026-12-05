@@ -37,6 +37,34 @@ backend/
 | `STATIC_DIR`     | no       | unset   | Serve this directory at `/` (API routes always win)            |
 | `PUBLIC_BASE_URL` | no     | unset   | Base URL for generated links (`/v/…`, `/stats/…`), e.g. `https://vote.example.com`; unset = request scheme+host |
 | `ADMIN_USERS`    | no       | unset   | Comma-separated usernames (case-insensitive) allowed into the `/admin` ESC catalog editor; unset = the page answers 404 |
+| `APP_TIMEZONE`   | no       | unset   | IANA zone (e.g. `Europe/Warsaw`) the organizer-entered dates are read in and the server-rendered pages show them in; unset = the process zone (UTC in the container); an unknown name stops the boot |
+
+### Timezones (`APP_TIMEZONE`)
+
+The wizard and the panel send a **naive wall clock** — `start_date` +
+`start_time` / `deadline_date` + `deadline_time` assembled into
+`2006-01-02T15:04` — and the columns are `TIMESTAMPTZ`, so exactly one thing
+decides what "21:00" means: the zone the server reads that value in. That zone
+is `APP_TIMEZONE` (default: the process zone, i.e. **UTC** in the container, so
+set it in production):
+
+- `APP_TIMEZONE: "Europe/Warsaw"` (compose, quadlet, or `-e`) makes 21:00 mean
+  21:00 Polish time, whatever the process zone is: the value is stored as the
+  matching instant (20:00Z in winter, 19:00Z in summer) and every
+  server-rendered page shows it back as 21:00. The zone database is embedded in
+  the binary (`time/tzdata`), so the name resolves in the bare-alpine image.
+- A name that is not an IANA zone stops the boot with
+  `APP_TIMEZONE: "…" is not an IANA timezone name` instead of silently writing
+  every date in UTC, and the effective zone is logged at startup
+  (`app timezone: Europe/Warsaw`).
+- An **RFC3339** value (`2026-12-12T21:00:00Z`) is absolute and is read as that
+  instant; only the zoneless wire value is wall clock.
+- A wall clock inside a DST transition is Go's: 02:30 on the spring-forward
+  night becomes 03:30 CEST, and an ambiguous 02:30 on the fall-back night is
+  the later (CET) occurrence. `internal/api/timezone_test.go` pins both.
+- **Display policy**: server-rendered surfaces (panel headers and both editors,
+  `/me`, the countdown page's no-JavaScript sentence) use `APP_TIMEZONE`; the
+  SPA and the countdown page's JavaScript use the **visitor's** browser zone.
 
 ## Organizer side (wizard + per-voting panels)
 
@@ -240,7 +268,7 @@ down to it — days/hours/minutes/seconds, one tick a second — and reveals
 nothing else (no title, no songs, no votes). The start instant travels as an
 RFC3339 `<time datetime>` in UTC; the page's own JavaScript renders it in the
 **visitor's** timezone and ticks the timer, while a server-rendered sentence (in
-the server's zone, usually UTC) keeps the page readable without JavaScript.
+the app's zone, `APP_TIMEZONE`) keeps the page readable without JavaScript.
 After the start passes the same route answers its usual `303` into the SPA. The
 countdown page does not open anything else: the lists and the data endpoints
 above stay exactly as they are.

@@ -810,7 +810,7 @@ func songLineFor(song store.VotingSong) string {
 
 // handleCreateBack returns from the review step to step 1, values kept.
 func (s *Server) handleCreateBack(w http.ResponseWriter, r *http.Request) {
-	form, errMsg := wizardFormFromRequest(r)
+	form, errMsg := s.wizardFormFromRequest(r)
 	if errMsg != "" {
 		renderWizardStep1(w, http.StatusBadRequest, wizardForm{}, errMsg)
 		return
@@ -823,7 +823,7 @@ func (s *Server) handleCreateBack(w http.ResponseWriter, r *http.Request) {
 
 // handleCreatePreview parses the pasted lines and renders the review step.
 func (s *Server) handleCreatePreview(w http.ResponseWriter, r *http.Request) {
-	form, errMsg := wizardFormFromRequest(r)
+	form, errMsg := s.wizardFormFromRequest(r)
 	if errMsg != "" {
 		renderWizardStep1(w, http.StatusBadRequest, form, errMsg)
 		return
@@ -967,7 +967,7 @@ func (s *Server) prefillSongDetails(ctx context.Context, rows []wizardRow) {
 
 // handleCreatePersist validates the reviewed rows and stores the voting.
 func (s *Server) handleCreatePersist(w http.ResponseWriter, r *http.Request) {
-	form, errMsg := wizardFormFromRequest(r)
+	form, errMsg := s.wizardFormFromRequest(r)
 	if errMsg != "" {
 		renderWizardStep1(w, http.StatusBadRequest, form, errMsg)
 		return
@@ -1021,14 +1021,14 @@ func (s *Server) handleCreatePersist(w http.ResponseWriter, r *http.Request) {
 			Title:   truncateField(r.PostFormValue(prefix+"title"), 300),
 		})
 	}
-	deadline, err := parseDeadline(form.Deadline)
+	deadline, err := s.parseDeadline(form.Deadline)
 	if err != nil {
 		renderWizardStep1(w, http.StatusBadRequest, form, "Nieprawidłowy format terminu.")
 		return
 	}
 	// The start date is the same optional date + time pair; empty means the
 	// voting opens right away.
-	start, err := parseDeadline(form.Start)
+	start, err := s.parseDeadline(form.Start)
 	if err != nil {
 		renderWizardStep1(w, http.StatusBadRequest, form, "Nieprawidłowy format rozpoczęcia.")
 		return
@@ -1113,7 +1113,7 @@ func renderWizardStep1Data(w http.ResponseWriter, status int, data wizardData) {
 // (title, PIN pair, deadline and start date). An empty message means the form
 // is valid. The creator pair needs the store, so the handlers validate it
 // separately with checkCreator.
-func wizardFormFromRequest(r *http.Request) (wizardForm, string) {
+func (s *Server) wizardFormFromRequest(r *http.Request) (wizardForm, string) {
 	form := wizardForm{
 		Title:        strings.TrimSpace(r.PostFormValue("title")),
 		Videos:       r.PostFormValue("videos"),
@@ -1132,22 +1132,22 @@ func wizardFormFromRequest(r *http.Request) (wizardForm, string) {
 	// combined values in one hidden field each. Whichever arrived, both
 	// halves are filled so a re-rendered step 1 shows what was picked.
 	if form.DeadlineDate != "" || form.DeadlineTime != "" {
-		combined, err := combineDeadline(form.DeadlineDate, form.DeadlineTime)
+		combined, err := combineDeadline(form.DeadlineDate, form.DeadlineTime, s.loc)
 		if err != nil {
 			return form, "Nieprawidłowy termin — wybierz datę i godzinę (24h)."
 		}
 		form.Deadline = combined
 	} else {
-		form.DeadlineDate, form.DeadlineTime = splitDeadline(form.Deadline)
+		form.DeadlineDate, form.DeadlineTime = splitDeadline(form.Deadline, s.loc)
 	}
 	if form.StartDate != "" || form.StartTime != "" {
-		combined, err := combineDeadline(form.StartDate, form.StartTime)
+		combined, err := combineDeadline(form.StartDate, form.StartTime, s.loc)
 		if err != nil {
 			return form, "Nieprawidłowe rozpoczęcie — wybierz datę i godzinę (24h)."
 		}
 		form.Start = combined
 	} else {
-		form.StartDate, form.StartTime = splitDeadline(form.Start)
+		form.StartDate, form.StartTime = splitDeadline(form.Start, s.loc)
 	}
 	if form.Title == "" {
 		return form, "Podaj tytuł głosowania."
@@ -1161,10 +1161,10 @@ func wizardFormFromRequest(r *http.Request) (wizardForm, string) {
 	if form.Pin != form.Pin2 {
 		return form, "PIN-y nie są identyczne."
 	}
-	if _, err := parseDeadline(form.Deadline); err != nil {
+	if _, err := s.parseDeadline(form.Deadline); err != nil {
 		return form, "Nieprawidłowy format terminu."
 	}
-	if _, err := parseDeadline(form.Start); err != nil {
+	if _, err := s.parseDeadline(form.Start); err != nil {
 		return form, "Nieprawidłowy format rozpoczęcia."
 	}
 	return form, ""
@@ -1220,16 +1220,19 @@ func (s *Server) checkCreatorForm(w http.ResponseWriter, r *http.Request, form w
 	return true
 }
 
-// parseDeadline parses the optional deadline field: RFC3339, or the combined
-// shape "2006-01-02T15:04" in the server's local timezone.
-func parseDeadline(raw string) (*time.Time, error) {
+// parseDeadline parses the optional deadline field: RFC3339 (an absolute
+// instant, whatever the visitor's zone), or the combined shape
+// "2006-01-02T15:04", which is wall clock in the server's own zone (s.loc, see
+// Config.Location). Reading the combined shape in s.loc is what keeps "21:00"
+// meaning 21:00 where the organizer lives instead of 21:00 UTC.
+func (s *Server) parseDeadline(raw string) (*time.Time, error) {
 	if raw == "" {
 		return nil, nil
 	}
 	if t, err := time.Parse(time.RFC3339, raw); err == nil {
 		return &t, nil
 	}
-	t, err := time.ParseInLocation(deadlineValueLayout, raw, time.Local)
+	t, err := time.ParseInLocation(deadlineValueLayout, raw, s.loc)
 	if err != nil {
 		return nil, errors.New("invalid deadline format")
 	}

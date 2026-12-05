@@ -701,13 +701,13 @@ func (s *Server) handleStatsDeadline(w http.ResponseWriter, r *http.Request) {
 	if r.PostFormValue("action") == "clear" {
 		note = "Termin usunięty."
 	} else {
-		combined, err := combineDeadline(r.PostFormValue("deadline_date"), r.PostFormValue("deadline_time"))
+		combined, err := combineDeadline(r.PostFormValue("deadline_date"), r.PostFormValue("deadline_time"), s.loc)
 		if err != nil || combined == "" {
 			s.renderPanel(w, r, v, http.StatusBadRequest, "",
 				"Nieprawidłowy termin — wybierz datę i godzinę (24h) albo użyj „Usuń termin”.", "")
 			return
 		}
-		if deadline, err = parseDeadline(combined); err != nil {
+		if deadline, err = s.parseDeadline(combined); err != nil {
 			s.renderPanel(w, r, v, http.StatusBadRequest, "", invalidTerm, "")
 			return
 		}
@@ -747,13 +747,13 @@ func (s *Server) handleStatsStart(w http.ResponseWriter, r *http.Request) {
 		startsAt = time.Now()
 		note = "Głosowanie rozpoczęte teraz."
 	} else {
-		combined, err := combineDeadline(r.PostFormValue("start_date"), r.PostFormValue("start_time"))
+		combined, err := combineDeadline(r.PostFormValue("start_date"), r.PostFormValue("start_time"), s.loc)
 		if err != nil || combined == "" {
 			s.renderPanel(w, r, v, http.StatusBadRequest, "",
 				"", "Nieprawidłowe rozpoczęcie — wybierz datę i godzinę (24h) albo użyj „Rozpocznij teraz”.")
 			return
 		}
-		parsed, err := parseDeadline(combined)
+		parsed, err := s.parseDeadline(combined)
 		if err != nil || parsed == nil {
 			s.renderPanel(w, r, v, http.StatusBadRequest, "",
 				"", "Nieprawidłowe rozpoczęcie — wybierz datę i godzinę (24h).")
@@ -924,26 +924,32 @@ func (s *Server) buildPanel(r *http.Request, v store.Voting) (panelData, error) 
 		Title:      v.Title,
 		Code:       v.Code,
 		VotingLink: s.publicBaseURL(r) + "/v/" + v.Code,
-		Deadline:   formatDeadline(v.Deadline),
+		Deadline:   s.formatDeadline(v.Deadline),
 		DistHeader: store.DistPoints,
 		CanManage:  s.statsCookieValid(r, v),
 	}
 
 	// Both editors start from the voting's current dates.
-	data.StartsAt = formatDeadline(&v.StartsAt)
+	data.StartsAt = s.formatDeadline(&v.StartsAt)
 	data.NotStarted = !v.Started(time.Now())
+	// Both editors start from the voting's dates in the server's zone, the
+	// same clock the panel header shows: a value written by pgx comes back
+	// in UTC, and prefilling it raw would show the organizer a different
+	// time than the one they saved.
+	startsAt := v.StartsAt.In(s.loc)
 	data.StartForm = deadlineFieldsFor(
-		v.StartsAt.In(time.Local).Format(deadlineDateLayout),
-		v.StartsAt.In(time.Local).Format(deadlineClockLayout))
+		startsAt.Format(deadlineDateLayout),
+		startsAt.Format(deadlineClockLayout))
 
 	// The deadline editor starts from the voting's current deadline (or
 	// empty fields when it has none).
 	data.HasDeadline = v.Deadline != nil
 	data.DeadlineForm = deadlineFieldsFor("", "")
 	if v.Deadline != nil {
+		deadline := v.Deadline.In(s.loc)
 		data.DeadlineForm = deadlineFieldsFor(
-			v.Deadline.Format(deadlineDateLayout),
-			v.Deadline.Format(deadlineClockLayout))
+			deadline.Format(deadlineDateLayout),
+			deadline.Format(deadlineClockLayout))
 	}
 
 	stats, err := s.store.VotingStats(r.Context(), v.Code)
@@ -1091,12 +1097,15 @@ func (s *Server) publicBaseURL(r *http.Request) string {
 	return scheme + "://" + r.Host
 }
 
-// formatDeadline renders a voting deadline for the pages.
-func formatDeadline(deadline *time.Time) string {
+// formatDeadline renders a voting deadline for the pages. The stored instant is
+// always converted to the server's own zone (s.loc): the database hands back
+// whatever offset it was written with — UTC under pgx — and the organizer must
+// read the time they typed, not that offset.
+func (s *Server) formatDeadline(deadline *time.Time) string {
 	if deadline == nil {
 		return "—"
 	}
-	return deadline.Format("2006-01-02 15:04")
+	return deadline.In(s.loc).Format("2006-01-02 15:04")
 }
 
 // nullYear converts a nullable stats year to an int (0 = unknown).
