@@ -6,6 +6,7 @@ import (
 	"errors"
 	"html/template"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -33,17 +34,29 @@ type loginResponse struct {
 // popup), then one stateless cookie holding "<username>.<hmac>", the MAC of
 // userToken (see authcookie.go for the scheme both lock pages share).
 const (
-	// userCookieName is the dashboard cookie's name; the Path attribute
-	// scopes it to /me.
+	// userCookieName is the dashboard cookie's name.
 	userCookieName = "easy_voting_user"
 	// userTokenPrefix domain-separates the MAC from the stats panel's, so a
 	// stats cookie can never open a dashboard and vice versa.
 	userTokenPrefix = "user-panel:"
-	// userCookiePath is the one path the cookie is sent to.
-	userCookiePath = "/me"
+	// userCookiePath is the Path attribute of the cookie. It used to be "/me",
+	// the one page that read it; the admin panel reads the same cookie at
+	// /admin, and a browser only sends a cookie to paths its Path attribute
+	// covers, so the scope had to broaden to the whole site. The name, the
+	// value and the MAC scheme are unchanged, so /me keeps accepting every
+	// cookie it ever issued — an old Path=/me cookie is simply never sent to
+	// /admin, which asks such a user to log in once more.
+	userCookiePath = "/"
+	// mePath is the dashboard's own address: the login form's action, the
+	// default target after a successful login and the page an anonymous
+	// admin-panel visitor is sent to.
+	mePath = "/me"
 	// invalidLoginMsg is the one answer for an unknown username and a wrong
 	// PIN, so the form cannot enumerate accounts.
 	invalidLoginMsg = "Nieprawidłowa nazwa użytkownika lub PIN."
+	// maxNextPathLen bounds the "next" field a login may carry, so a crafted
+	// link cannot turn the login into a redirect to an arbitrarily long path.
+	maxNextPathLen = 200
 )
 
 // meLoginTemplate is the dashboard's in-page login form. All dynamic values
@@ -64,6 +77,7 @@ var meLoginTemplate = template.Must(template.New("me-login").Funcs(metaFuncMap).
   użytkownika i PIN-em, których użyłeś przy głosowaniu na konto.</p>
 {{if .Error}}<p class="error">{{.Error}}</p>{{end}}
 <form method="post" action="/me">
+  {{if .Next}}<input type="hidden" name="next" value="{{.Next}}">{{end}}
   <label>Nazwa użytkownika
     <input type="text" name="username" value="{{.Username}}" autocomplete="username"
       spellcheck="false" required autofocus>
@@ -110,11 +124,18 @@ var meTemplate = template.Must(template.New("me").Funcs(metaFuncMap).Parse(`<!DO
   ul.created li:last-child { border-bottom: 0; padding-bottom: 0; }
   .status { font-weight: 600; color: #ffd76e; }
   .dates { color: #a6a6c3; font-size: .85em; display: block; margin-top: .15rem; }
+  /* The admin panel link, shown to an account listed in ADMIN_USERS only. */
+  .admin-link { margin: 0 0 1rem; }
+  .admin-link a { display: inline-block; background: #37375a; color: #e8e8ef;
+                  border: 1px solid #4c4c7a; border-radius: .3rem; padding: .35rem .9rem;
+                  text-decoration: none; }
+  .admin-link a:hover { background: #4c4c7a; }
 </style>
 </head>
 <body>
 ` + siteHeader + `
 <h1>Twoje głosowania{{if .DisplayName}} — {{.DisplayName}}{{else}} — {{.Username}}{{end}}</h1>
+{{if .IsAdmin}}<p class="admin-link"><a href="/admin">Panel administratora</a></p>{{end}}
 {{if .Submissions}}
 {{range .Submissions}}
 <section>
@@ -181,6 +202,10 @@ type meData struct {
 	DisplayName string
 	Submissions []meSubmission
 	Created     []meCreatedVoting
+	// IsAdmin shows the admin panel link: the account is listed in
+	// ADMIN_USERS, so /admin would let it in. The panel re-checks that on
+	// every request; this flag only saves the admin a bookmark.
+	IsAdmin bool
 }
 
 // handleLogin verifies a username + PIN pair for the SPA's "Zaloguj się" panel
@@ -227,7 +252,7 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !found {
-		writeMeLogin(w, "", "", http.StatusOK)
+		writeMeLogin(w, "", "", safeNextPath(r.URL.Query().Get("next")), http.StatusOK)
 		return
 	}
 
@@ -247,6 +272,7 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 		DisplayName: auth.DisplayName,
 		Submissions: []meSubmission{},
 		Created:     make([]meCreatedVoting, 0, len(created)),
+		IsAdmin:     s.isAdmin(auth.Username),
 	}
 	for _, v := range created {
 		deadline := "brak"
@@ -292,19 +318,25 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 
 // handleMeLogin is the dashboard's own POST form: it bcrypt-compares the
 // username + PIN pair exactly like the SPA's /api/login does, sets the
-// dashboard cookie on success and 303-redirects back to /me. A wrong pair
-// re-renders the form with a Polish error and sets nothing.
+// dashboard cookie on success and 303-redirects to the page the form asked for
+// — the safe relative "next" field when it carried one (the admin panel sends
+// a visitor here with next=/admin), else /me. A wrong pair re-renders the form
+// with a Polish error, keeps "next" and sets nothing.
 func (s *Server) handleMeLogin(w http.ResponseWriter, r *http.Request) {
 	username := strings.TrimSpace(r.PostFormValue("username"))
 	pin := strings.TrimSpace(r.PostFormValue("pin"))
+	next := safeNextPath(r.PostFormValue("next"))
+	if next == "" {
+		next = safeNextPath(r.URL.Query().Get("next"))
+	}
 	if !usernamePattern.MatchString(username) || !pinPattern.MatchString(pin) {
 		writeMeLogin(w, "Podaj nazwę użytkownika (3–64 znaki: litery, cyfry, . _ -) i PIN (4–8 cyfr).",
-			username, http.StatusUnauthorized)
+			username, next, http.StatusUnauthorized)
 		return
 	}
 	auth, err := s.store.GetUserAuth(r.Context(), username)
 	if errors.Is(err, store.ErrNotFound) {
-		writeMeLogin(w, invalidLoginMsg, username, http.StatusUnauthorized)
+		writeMeLogin(w, invalidLoginMsg, username, next, http.StatusUnauthorized)
 		return
 	}
 	if err != nil {
@@ -312,22 +344,55 @@ func (s *Server) handleMeLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if bcrypt.CompareHashAndPassword([]byte(auth.PinHash), []byte(pin)) != nil {
-		writeMeLogin(w, invalidLoginMsg, username, http.StatusUnauthorized)
+		writeMeLogin(w, invalidLoginMsg, username, next, http.StatusUnauthorized)
 		return
 	}
 	setAuthCookie(w, userCookieName, userCookieValue(auth), userCookiePath)
-	http.Redirect(w, r, userCookiePath, http.StatusSeeOther)
+	http.Redirect(w, r, meRedirectTarget(next), http.StatusSeeOther)
+}
+
+// meRedirectTarget is where a successful dashboard login lands: the caller's
+// safe "next" path, or /me when it sent none.
+func meRedirectTarget(next string) string {
+	if next != "" {
+		return next
+	}
+	return mePath
+}
+
+// safeNextPath validates the "next" field of the login form: a relative path
+// on this site ("/admin") or "" for none. Everything else is discarded, so a
+// crafted link cannot bounce a freshly logged-in user to another origin —
+// "https://evil.example", "//evil.example", "/\\evil.example" and any path
+// carrying a control character are all refused.
+func safeNextPath(next string) string {
+	next = strings.TrimSpace(next)
+	if next == "" || len(next) > maxNextPathLen {
+		return ""
+	}
+	if !strings.HasPrefix(next, "/") || strings.HasPrefix(next, "//") {
+		return ""
+	}
+	if strings.ContainsAny(next, "\\\r\n") {
+		return ""
+	}
+	if u, err := url.Parse(next); err != nil || u.Scheme != "" || u.Host != "" {
+		return ""
+	}
+	return next
 }
 
 // writeMeLogin renders the dashboard's login form with the given status and
-// Polish error message ("" for none), keeping the typed username in the field.
-func writeMeLogin(w http.ResponseWriter, errMsg, username string, status int) {
+// Polish error message ("" for none), keeping the typed username in the field
+// and the page to land on after a successful login.
+func writeMeLogin(w http.ResponseWriter, errMsg, username, next string, status int) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
 	meLoginTemplate.Execute(w, struct {
 		Username string
 		Error    string
-	}{Username: username, Error: errMsg})
+		Next     string
+	}{Username: username, Error: errMsg, Next: next})
 }
 
 // meAccount returns the account of a /me request when its cookie carries the

@@ -19,6 +19,11 @@ var ErrNotFound = errors.New("not found")
 // the wrong PIN; the submission is not stored.
 var ErrInvalidPin = errors.New("invalid pin")
 
+// ErrESCDuplicate is returned by UpdateESCEntry when the edit would make two
+// entries share the catalog's identity key (year, country_code, performer,
+// song): the rename collides with another entry instead of creating one.
+var ErrESCDuplicate = errors.New("esc entry already exists")
+
 // Account identifies a logged-in voter on a submission. The store verifies
 // the PIN (creating the user on first use) inside the submission
 // transaction.
@@ -298,6 +303,21 @@ type ESCEntry struct {
 	HasYouTube      bool
 }
 
+// ESCEntryUpdate is one admin edit of a catalog entry: the new values plus the
+// entry's identity as the database has it now. OldPerformer and OldSong are
+// part of that identity (esc_entries has no stable public id), so they travel
+// with the edit even when the rename changes them.
+type ESCEntryUpdate struct {
+	Year         int
+	CountryCode  string
+	OldPerformer string
+	OldSong      string
+	Performer    string
+	Song         string
+	// YouTubeURL is the link to store; "" clears it (the column goes NULL).
+	YouTubeURL string
+}
+
 // ESCContestYear is one edition row of the /esc year index.
 type ESCContestYear struct {
 	Year        int
@@ -367,6 +387,19 @@ type ESCStore interface {
 	// pre-2016 editions) do not count as jury votes, so the ranking covers
 	// fewer editions. Unfiltered, thresholded by the dashboard.
 	ESCJuryFavourites(ctx context.Context) ([]ESCVoteAverage, error)
+	// ListESCEntriesWithoutYouTube returns every entry whose youtube_url is
+	// missing (NULL, empty or blank), newest edition first: the admin panel's
+	// to-do list of links the dataset never carried. Only the identity and
+	// naming fields are filled in (year, country code and names, performer,
+	// song); the result fields keep their zero values.
+	ListESCEntriesWithoutYouTube(ctx context.Context) ([]ESCEntry, error)
+	// UpdateESCEntry rewrites one entry's performer, song and youtube_url, and
+	// recomputes its search keys from the new names. The entry is identified by
+	// its natural key (year, country_code plus the performer and song it has
+	// now), because that key is what an edit may change. ErrNotFound when no
+	// entry matches, ErrESCDuplicate when the new values collide with another
+	// entry's identity key. An empty YouTubeURL clears the link (stored NULL).
+	UpdateESCEntry(ctx context.Context, upd ESCEntryUpdate) (ESCEntry, error)
 }
 
 // ESCWinner is one row of the all-time win table of the ESC dashboard.

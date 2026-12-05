@@ -165,6 +165,64 @@ WHERE (sqlc.narg('year')::int IS NULL OR e.year = sqlc.narg('year')::int)
 ORDER BY e.year DESC, e.place_final ASC NULLS LAST, e.place_contest ASC NULLS LAST, e.performer
 LIMIT sqlc.arg('limit');
 
+-- name: ListESCEntriesWithoutYouTube :many
+-- The admin panel's "Wpisy bez linku YouTube" list: every entry whose link is
+-- missing (NULL, or an empty/blank string an import left behind), newest
+-- edition first. It selects the same column types as SearchESCEntries so the
+-- store maps its rows with the same conversion. has_youtube is derived from the
+-- trimmed column, so a row whose link is only whitespace reports false here just
+-- as it is listed below.
+SELECT
+  e.year,
+  e.country_code,
+  c.name_en,
+  c.name_pl,
+  e.performer,
+  e.song,
+  e.place_contest,
+  e.place_final,
+  e.points_final,
+  e.points_tele_final,
+  e.points_jury_final,
+  e.sf_num,
+  e.place_sf,
+  e.points_sf,
+  e.running_final,
+  e.youtube_url,
+  (COALESCE(btrim(e.youtube_url), '') <> '')::bool AS has_youtube
+FROM esc_entries e
+JOIN esc_countries c ON c.code = e.country_code
+WHERE COALESCE(btrim(e.youtube_url), '') = ''
+ORDER BY e.year DESC, c.name_pl, e.performer;
+
+-- name: UpdateESCEntry :one
+-- The admin panel's one write. An entry has no stable id in the dataset, so it
+-- is identified by its natural key (year, country_code, performer, song) — and
+-- that key is exactly what an edit may change, which is why the old
+-- performer/song travel as their own parameters. A row that matched nothing
+-- returns no row (pgx.ErrNoRows), which the store reports as ErrNotFound; an
+-- edit that would collide with another entry violates
+-- esc_entries_identity_key (23505), which the store reports as ErrESCDuplicate.
+-- The two *_norm columns are the search keys, so they are recomputed from the
+-- new names: a renamed entry stays findable.
+UPDATE esc_entries
+SET performer      = sqlc.arg('performer'),
+    song           = sqlc.arg('song'),
+    youtube_url    = sqlc.narg('youtube_url'),
+    performer_norm = sqlc.arg('performer_norm'),
+    song_norm      = sqlc.arg('song_norm')
+WHERE year         = sqlc.arg('year')
+  AND country_code = sqlc.arg('country_code')
+  AND performer    = sqlc.arg('old_performer')
+  AND song         = sqlc.arg('old_song')
+RETURNING
+  year,
+  country_code,
+  performer,
+  song,
+  youtube_url,
+  (youtube_url IS NOT NULL AND youtube_url <> '')::bool AS has_youtube;
+
 -- name: ListESCContests :many
 -- The /esc year index: one row per edition with its entry count.
 SELECT

@@ -395,6 +395,66 @@ func (f *escFake) ESCSearch(_ context.Context, year *int, tokens []string, limit
 	return rows, nil
 }
 
+// ListESCEntriesWithoutYouTube mirrors the store's to-do query: the entries
+// whose link is NULL, empty or blank, ordered by year desc, Polish country name
+// and performer.
+func (f *escFake) ListESCEntriesWithoutYouTube(_ context.Context) ([]store.ESCEntry, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return nil, f.err
+	}
+	rows := make([]store.ESCEntry, 0, len(f.entries))
+	for _, e := range f.entries {
+		if strings.TrimSpace(e.YouTubeURL) == "" {
+			rows = append(rows, e)
+		}
+	}
+	sort.SliceStable(rows, func(i, j int) bool {
+		if rows[i].Year != rows[j].Year {
+			return rows[i].Year > rows[j].Year
+		}
+		if rows[i].NamePL != rows[j].NamePL {
+			return rows[i].NamePL < rows[j].NamePL
+		}
+		return rows[i].Performer < rows[j].Performer
+	})
+	return rows, nil
+}
+
+// UpdateESCEntry mirrors the store's one write, including both failure modes of
+// the real UPDATE: no row matching the identity (ErrNotFound) and a rename that
+// would collide with another entry's unique identity key (ErrESCDuplicate).
+func (f *escFake) UpdateESCEntry(_ context.Context, upd store.ESCEntryUpdate) (store.ESCEntry, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return store.ESCEntry{}, f.err
+	}
+	index := -1
+	for i, e := range f.entries {
+		if e.Year == upd.Year && e.CountryCode == upd.CountryCode &&
+			e.Performer == upd.OldPerformer && e.Song == upd.OldSong {
+			index = i
+			break
+		}
+	}
+	if index < 0 {
+		return store.ESCEntry{}, store.ErrNotFound
+	}
+	for i, e := range f.entries {
+		if i != index && e.Year == upd.Year && e.CountryCode == upd.CountryCode &&
+			e.Performer == upd.Performer && e.Song == upd.Song {
+			return store.ESCEntry{}, store.ErrESCDuplicate
+		}
+	}
+	entry := &f.entries[index]
+	entry.Performer, entry.Song = upd.Performer, upd.Song
+	entry.YouTubeURL = strings.TrimSpace(upd.YouTubeURL)
+	entry.HasYouTube = entry.YouTubeURL != ""
+	return *entry, nil
+}
+
 func (f *escFake) ESCContestYears(_ context.Context) ([]store.ESCContestYear, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

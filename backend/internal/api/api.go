@@ -49,6 +49,10 @@ type Config struct {
 	// a short notice, so deployments without the imported dataset (and
 	// the existing tests) keep working unchanged.
 	ESCStore store.ESCStore
+	// AdminUsers lists the accounts allowed into the admin panel (/admin),
+	// matched case-insensitively. Empty keeps the whole panel answering 404:
+	// no account is an admin, so the page does not exist.
+	AdminUsers []string
 	// Version is the release version reported on /healthz, e.g. "0.1.0".
 	// Empty means an unversioned build ("dev").
 	Version string
@@ -64,6 +68,9 @@ type Server struct {
 	publicBase     string
 	oembed         *voting.OEmbedClient
 	version        string
+	// admins holds the lowercased usernames of Config.AdminUsers; nil or
+	// empty means the admin panel is switched off.
+	admins map[string]bool
 }
 
 // devVersion is what /healthz reports for a build without a release version
@@ -90,6 +97,14 @@ func New(st store.Store, cfg Config) *Server {
 				s.allowAnyOrigin = true
 			}
 			s.allowedOrigins[o] = true
+		}
+	}
+	if len(cfg.AdminUsers) > 0 {
+		s.admins = make(map[string]bool, len(cfg.AdminUsers))
+		for _, u := range cfg.AdminUsers {
+			if u = strings.ToLower(strings.TrimSpace(u)); u != "" {
+				s.admins[u] = true
+			}
 		}
 	}
 	return s
@@ -141,6 +156,11 @@ func (s *Server) Handler() http.Handler {
 	// then one stateless cookie (no HTTP Basic auth, always on).
 	mux.HandleFunc("GET /me", s.handleMe)
 	mux.HandleFunc("POST /me", s.handleMeLogin)
+	// The admin panel: the same user cookie, plus the account being listed in
+	// ADMIN_USERS. Registered unconditionally — with no admins configured the
+	// handlers answer 404, so the route never advertises itself.
+	mux.HandleFunc("GET /admin", s.handleAdmin)
+	mux.HandleFunc("POST /admin/esc/entry", s.handleAdminESCEntryUpdate)
 	// The SPA's "Zaloguj się" panel: verifies a username + PIN pair so the
 	// voting dialog can reuse that account (JSON, no cookie — the SPA keeps
 	// the credentials for the tab).
@@ -715,15 +735,28 @@ func (s *Server) allowOrigin(origin string) string {
 // ParseOrigins splits a comma-separated ALLOWED_ORIGINS value, trimming spaces
 // and dropping empty entries.
 func ParseOrigins(value string) []string {
+	return splitCommaList(value)
+}
+
+// ParseAdminUsers splits a comma-separated ADMIN_USERS value the same way. The
+// comparison against an account's username is case-insensitive (see isAdmin),
+// so the configured spelling does not have to match the stored one.
+func ParseAdminUsers(value string) []string {
+	return splitCommaList(value)
+}
+
+// splitCommaList splits one of the server's comma-separated env values,
+// trimming spaces and dropping empty entries.
+func splitCommaList(value string) []string {
 	if strings.TrimSpace(value) == "" {
 		return nil
 	}
 	parts := strings.Split(value, ",")
-	origins := make([]string, 0, len(parts))
+	items := make([]string, 0, len(parts))
 	for _, p := range parts {
-		if o := strings.TrimSpace(p); o != "" {
-			origins = append(origins, o)
+		if item := strings.TrimSpace(p); item != "" {
+			items = append(items, item)
 		}
 	}
-	return origins
+	return items
 }

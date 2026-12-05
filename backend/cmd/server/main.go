@@ -31,6 +31,7 @@ func main() {
 		log.Fatal("DATABASE_URL is required (e.g. postgres://user:pass@host:5432/dbname?sslmode=disable)")
 	}
 	origins := api.ParseOrigins(os.Getenv("ALLOWED_ORIGINS"))
+	adminUsers := api.ParseAdminUsers(os.Getenv("ADMIN_USERS"))
 	staticDir := os.Getenv("STATIC_DIR")
 	publicBaseURL := os.Getenv("PUBLIC_BASE_URL")
 
@@ -55,7 +56,9 @@ func main() {
 		// The same store serves the Eurovision reference data imported by
 		// cmd/escimport (empty tables simply answer with no hits).
 		ESCStore: st,
-		Version:  version,
+		// Who may edit the catalog in /admin. Empty keeps the panel at 404.
+		AdminUsers: adminUsers,
+		Version:    version,
 	})
 	httpServer := &http.Server{
 		Addr:              addr,
@@ -66,6 +69,9 @@ func main() {
 	log.Printf("easy voting backend %s listening on %s", version, addr)
 	if len(origins) > 0 {
 		log.Printf("CORS allowed origins: %v", origins)
+	}
+	if len(adminUsers) > 0 {
+		log.Printf("admin panel enabled for: %v", adminUsers)
 	}
 	if staticDir != "" {
 		log.Printf("serving static files from %s", staticDir)

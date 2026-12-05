@@ -292,7 +292,9 @@ func TestAccountFieldValidation(t *testing.T) {
 // --- GET /me -------------------------------------------------------------------
 
 // meLogin posts the dashboard's own login form (POST /me) and returns the
-// cookie it sets. It fails the test on anything but the expected 303.
+// cookie it sets. It fails the test on anything but the expected 303, which
+// lands on the dashboard (mePath) — never on the cookie's own scope ("/"), and
+// never on a "next" page, because this helper sends none.
 func meLogin(t *testing.T, ts *httptest.Server, username, pin string) *http.Cookie {
 	t.Helper()
 	status, body, hdr := postFormAuth(t, ts, "/me", "", "",
@@ -300,8 +302,8 @@ func meLogin(t *testing.T, ts *httptest.Server, username, pin string) *http.Cook
 	if status != http.StatusSeeOther {
 		t.Fatalf("dashboard login: status = %d, want 303 (body: %s)", status, body)
 	}
-	if got := hdr.Get("Location"); got != userCookiePath {
-		t.Errorf("login redirects to %q, want %q", got, userCookiePath)
+	if got := hdr.Get("Location"); got != mePath {
+		t.Errorf("login redirects to %q, want %q", got, mePath)
 	}
 	for _, c := range (&http.Response{Header: hdr}).Cookies() {
 		if c.Name == userCookieName {
