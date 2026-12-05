@@ -202,3 +202,16 @@ export function accountGreeting(account) {
     ? `Zalogowany jako ${account.username}.`
     : `Zalogowany jako ${account.displayName} (${account.username}).`;
 }
+
+/**
+ * The header's "Twoje konto" toggle: a plain invitation when the tab votes
+ * anonymously, and the account's name once it is logged in — so the header
+ * shows the session without opening the panel.
+ *
+ * @param {{ username: string, displayName: string } | null} account
+ * @returns {string}
+ */
+export function accountToggleLabel(account) {
+  if (!account) return 'Twoje konto';
+  return `Twoje konto: ${account.displayName}`;
+}

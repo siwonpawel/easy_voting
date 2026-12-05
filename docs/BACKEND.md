@@ -156,6 +156,16 @@ without `--build-arg VERSION=…`) reports `dev`. Pin a deployment by replacing
    voting that never closes — then no line appears — and a failed request simply
    leaves the line out. The payload carries no title, no songs and no votes.
 
+   The **„Aktualne wyniki”** section (the running standings, `GET
+   {api}/api/votings/{votingKey}/totals`) appears after a successful send — and
+   by itself when a tab that is logged into an account opens the dialog on a
+   vote it already sent: the dialog asks `GET
+   {api}/api/votings/{votingKey}/voters/{name}` for the name it opens with (the
+   account's display name, unless a remembered pseudonym wins) and, when that
+   name has a submission here, renders the same section a send does. No
+   submission means no section, an anonymous tab never asks, and a failed lookup
+   is silent — the dialog stays exactly as it was. „Odśwież” re-fetches it.
+
 4. **Review** — voters can reopen their own submissions with **"Pokaż
    historię"** (name lookup for the current voting) or log into the personal
    dashboard at **`{api}/me`** to see all their votings. `/me` asks for the
@@ -173,17 +183,22 @@ without `--build-arg VERSION=…`) reports `dev`. Pin a deployment by replacing
    same tab, so Back or the "← Easy Voting" header link on `/me` returns to
    the app exactly as from `/esc` or `/stats/{code}`.
 
-5. **Account** — the app's main page has a **"Twoje konto"** panel: the voter
-   logs in with the username + PIN they set when voting
-   (`POST {api}/api/login`), and the voting dialog then reuses exactly those
-   credentials (pre-filled and read-only) so the next votes land on the same
-   account. A vote sent with a known username but the wrong PIN is refused
-   (`401`, nothing stored) — accounts are never silently duplicated. The
-   session is kept in `sessionStorage` for the tab, so it ends with the tab,
-   and **"Wyloguj"** returns to anonymous voting. The header's **"Twoje
-   głosowania"** link opens the dashboard already logged in once `/me` has set
-   its cookie, and asks for the same username + PIN on its own page otherwise;
-   the send dialog's hint links there too, without spelling out the login.
+5. **Account** — the app has a **"Twoje konto"** panel, reachable from every
+   view through the **„Twoje konto”** button in the header (on the main page and
+   on a voting page alike, which is where the button carries the logged-in
+   account's name); the panel itself starts open on the main page and folded on
+   a voting page, so it never pushes the ranking aside. The voter logs in with
+   the username + PIN they set when voting (`POST {api}/api/login`), and the
+   voting dialog then reuses exactly those credentials (pre-filled and
+   read-only) so the next votes land on the same account. A vote sent with a
+   known username but the wrong PIN is refused (`401`, nothing stored) —
+   accounts are never silently duplicated. The session is kept in
+   `sessionStorage` for the tab, so it ends with the tab, and the panel's
+   **"Wyloguj"** returns to anonymous voting — on the voting page too, without
+   going back to the main page. The header's **"Twoje głosowania"** link opens
+   the dashboard already logged in once `/me` has set its cookie, and asks for
+   the same username + PIN on its own page otherwise; the send dialog's hint
+   links there too, without spelling out the login.
 
 The organizer's own view is the statistics panel at
 **`{api}/stats/{code}`** — the **"Wyniki organizatora"** button in the app
