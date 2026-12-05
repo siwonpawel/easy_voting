@@ -148,6 +148,92 @@ export async function fetchVotingMeta(fetchImpl, url) {
 }
 
 /**
+ * One voter's submissions in one voting (`GET /api/votings/{key}/voters/{name}`):
+ * what "Pokaż historię" reads, and what a logged-in tab asks before showing the
+ * standings of a vote it already sent.
+ *
+ * @param {string} votingKey comma-joined sorted song ids
+ * @param {string} voter
+ * @param {string | null} [apiBase]
+ * @returns {string}
+ */
+export function voterHistoryUrl(votingKey, voter, apiBase = null) {
+  const key = encodeURIComponent(String(votingKey ?? ''));
+  return `${apiBaseFrom(apiBase)}/api/votings/${key}/voters/${encodeURIComponent(String(voter ?? ''))}`;
+}
+
+/**
+ * Fetch one voter's history. Never throws: an unreachable backend, a non-2xx
+ * answer or a malformed body all yield `{ ok: false }`, so each caller decides
+ * between a Polish error line and silence.
+ *
+ * @param {typeof fetch} fetchImpl
+ * @param {string} url
+ * @returns {Promise<{ ok: boolean, data: object | null }>}
+ */
+export async function fetchVoterHistory(fetchImpl, url) {
+  try {
+    const response = await fetchImpl(url, { headers: { Accept: 'application/json' } });
+    if (!response || !response.ok) return { ok: false, data: null };
+    return { ok: true, data: await response.json() };
+  } catch {
+    return { ok: false, data: null };
+  }
+}
+
+/**
+ * Whether a history payload holds at least one submission. The endpoint answers
+ * `{ voter, count, submissions }`, so either half proves the vote exists.
+ *
+ * @param {unknown} data
+ * @returns {boolean}
+ */
+export function historyHasSubmission(data) {
+  if (Array.isArray(data?.submissions) && data.submissions.length > 0) return true;
+  return Number.isFinite(data?.count) && data.count > 0;
+}
+
+/**
+ * The send dialog's open-time check: a tab logged into an account that opens the
+ * dialog on a name which already has a submission in this voting gets the
+ * standings pulled by itself, through the very same `loadTotals` a send uses.
+ *
+ * Anonymous tabs never ask (no request at all), a name without a submission and
+ * a failed lookup leave the dialog exactly as it was, and `isCurrent` is the
+ * caller's staleness check: the answer for a dialog that was closed (or
+ * reopened) meanwhile must not trigger anything.
+ *
+ * @param {{
+ *   account?: object | null,
+ *   voter?: string,
+ *   fetchImpl: typeof fetch,
+ *   url: string,
+ *   isCurrent?: () => boolean,
+ *   loadTotals: () => void,
+ * }} options
+ * @returns {Promise<boolean>} whether the standings were asked for
+ */
+export async function pullOwnTotals({
+  account = null,
+  voter = '',
+  fetchImpl,
+  url,
+  isCurrent = () => true,
+  loadTotals = () => {},
+} = {}) {
+  if (!account) return false;
+  if (typeof voter !== 'string' || voter.trim() === '') return false;
+
+  const result = await fetchVoterHistory(fetchImpl, url);
+  // A closed or reopened dialog no longer wants this answer.
+  if (!isCurrent()) return false;
+  if (!result.ok || !historyHasSubmission(result.data)) return false;
+
+  loadTotals();
+  return true;
+}
+
+/**
  * Normalize either list endpoint's payload into list items. Anything without a
  * usable code is dropped; a missing title falls back to the code so a link is
  * always labelled.

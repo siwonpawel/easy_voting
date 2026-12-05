@@ -89,8 +89,9 @@ func containsString(list []string, s string) bool {
 // shape parseDeadline accepts) out of the 24-hour date and time fields. Empty
 // date and empty time mean "no deadline"; a date without a time or a time
 // without a date cannot be assembled and returns an error, as does a value
-// either field cannot hold.
-func combineDeadline(date, clock string) (string, error) {
+// either field cannot hold. loc only validates the date — the combined value
+// itself is naive wall clock, which parseDeadline reads back in the same zone.
+func combineDeadline(date, clock string, loc *time.Location) (string, error) {
 	date = strings.TrimSpace(date)
 	clock = strings.TrimSpace(clock)
 	if date == "" && clock == "" {
@@ -102,7 +103,7 @@ func combineDeadline(date, clock string) (string, error) {
 	if clock == "" {
 		return "", errors.New("brak godziny terminu")
 	}
-	parsedDate, err := time.ParseInLocation(deadlineDateLayout, date, time.Local)
+	parsedDate, err := time.ParseInLocation(deadlineDateLayout, date, loc)
 	if err != nil {
 		return "", errors.New("nieprawidłowa data terminu")
 	}
@@ -115,18 +116,19 @@ func combineDeadline(date, clock string) (string, error) {
 
 // splitDeadline decomposes a combined deadline value back into the date and
 // time fields, for pages that round-trip only the combined value (the review
-// step's hidden field). It accepts both "2006-01-02T15:04" and RFC3339, and
-// returns two empty strings for an empty or unparsable value.
-func splitDeadline(raw string) (date, clock string) {
+// step's hidden field). It accepts both "2006-01-02T15:04" — read as wall clock
+// in loc — and RFC3339, which is absolute and is shown in loc. It returns two
+// empty strings for an empty or unparsable value.
+func splitDeadline(raw string, loc *time.Location) (date, clock string) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return "", ""
 	}
-	if t, err := time.ParseInLocation(deadlineValueLayout, raw, time.Local); err == nil {
+	if t, err := time.ParseInLocation(deadlineValueLayout, raw, loc); err == nil {
 		return t.Format(deadlineDateLayout), t.Format(deadlineClockLayout)
 	}
 	if t, err := time.Parse(time.RFC3339, raw); err == nil {
-		local := t.In(time.Local)
+		local := t.In(loc)
 		return local.Format(deadlineDateLayout), local.Format(deadlineClockLayout)
 	}
 	return "", ""

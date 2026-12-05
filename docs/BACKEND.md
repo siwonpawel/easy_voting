@@ -96,7 +96,7 @@ without `--build-arg VERSION=…`) reports `dev`. Pin a deployment by replacing
    (**`200`**, "Głosowanie jeszcze się nie rozpoczęło", the planned start in the
    visitor's timezone and a live timer ticking every second — and nothing else:
    no title, no songs, `robots: noindex`; without JavaScript the server-rendered
-   sentence names the start in the server's zone). The voting is missing from
+   sentence names the start in the app's zone, `APP_TIMEZONE`). The voting is missing from
    the public open list, its totals/history endpoints answer 404 and the send
    endpoint refuses
    votes with **`403 {"error":"Głosowanie jeszcze się nie rozpoczęło."}`** (the
@@ -159,6 +159,16 @@ without `--build-arg VERSION=…`) reports `dev`. Pin a deployment by replacing
    voting that never closes — then no line appears — and a failed request simply
    leaves the line out. The payload carries no title, no songs and no votes.
 
+   The **„Aktualne wyniki”** section (the running standings, `GET
+   {api}/api/votings/{votingKey}/totals`) appears after a successful send — and
+   by itself when a tab that is logged into an account opens the dialog on a
+   vote it already sent: the dialog asks `GET
+   {api}/api/votings/{votingKey}/voters/{name}` for the name it opens with (the
+   account's display name, unless a remembered pseudonym wins) and, when that
+   name has a submission here, renders the same section a send does. No
+   submission means no section, an anonymous tab never asks, and a failed lookup
+   is silent — the dialog stays exactly as it was. „Odśwież” re-fetches it.
+
 4. **Review** — voters can reopen their own submissions with **"Pokaż
    historię"** (name lookup for the current voting) or log into the personal
    dashboard at **`{api}/me`** to see all their votings. `/me` asks for the
@@ -176,17 +186,22 @@ without `--build-arg VERSION=…`) reports `dev`. Pin a deployment by replacing
    same tab, so Back or the "← Easy Voting" header link on `/me` returns to
    the app exactly as from `/esc` or `/stats/{code}`.
 
-5. **Account** — the app's main page has a **"Twoje konto"** panel: the voter
-   logs in with the username + PIN they set when voting
-   (`POST {api}/api/login`), and the voting dialog then reuses exactly those
-   credentials (pre-filled and read-only) so the next votes land on the same
-   account. A vote sent with a known username but the wrong PIN is refused
-   (`401`, nothing stored) — accounts are never silently duplicated. The
-   session is kept in `sessionStorage` for the tab, so it ends with the tab,
-   and **"Wyloguj"** returns to anonymous voting. The header's **"Twoje
-   głosowania"** link opens the dashboard already logged in once `/me` has set
-   its cookie, and asks for the same username + PIN on its own page otherwise;
-   the send dialog's hint links there too, without spelling out the login.
+5. **Account** — the app has a **"Twoje konto"** panel, reachable from every
+   view through the **„Twoje konto”** button in the header (on the main page and
+   on a voting page alike, which is where the button carries the logged-in
+   account's name); the panel itself starts open on the main page and folded on
+   a voting page, so it never pushes the ranking aside. The voter logs in with
+   the username + PIN they set when voting (`POST {api}/api/login`), and the
+   voting dialog then reuses exactly those credentials (pre-filled and
+   read-only) so the next votes land on the same account. A vote sent with a
+   known username but the wrong PIN is refused (`401`, nothing stored) —
+   accounts are never silently duplicated. The session is kept in
+   `sessionStorage` for the tab, so it ends with the tab, and the panel's
+   **"Wyloguj"** returns to anonymous voting — on the voting page too, without
+   going back to the main page. The header's **"Twoje głosowania"** link opens
+   the dashboard already logged in once `/me` has set its cookie, and asks for
+   the same username + PIN on its own page otherwise; the send dialog's hint
+   links there too, without spelling out the login.
 
 The organizer's own view is the statistics panel at
 **`{api}/stats/{code}`** — the **"Wyniki organizatora"** button in the app
@@ -214,6 +229,41 @@ those buttons, and both `/stats/{code}/votes/delete[/confirm]` still answer 401
 
 The exact endpoint reference is documented in
 [backend/README.md](../backend/README.md).
+
+## Timezones: `APP_TIMEZONE`
+
+Every date an organizer types is a **wall clock**, not an instant: the wizard
+and the panel send a date plus a 24-hour time (`start_date` + `start_time`,
+`deadline_date` + `deadline_time`), which the server assembles into
+`2006-01-02T15:04`. The columns are `TIMESTAMPTZ`, so storage and the
+`starts_at <= now()` / `deadline < now()` comparisons were always correct — the
+only free variable is the zone that wall clock is read in.
+
+That zone is **`APP_TIMEZONE`**, an IANA name such as `Europe/Warsaw`, set in
+the backend container's environment:
+
+| Value | Behaviour |
+|-------|-----------|
+| `Europe/Warsaw` | "21:00" is 21:00 Polish time: stored as 20:00Z on a winter date, 19:00Z on a summer one, and rendered back as 21:00 everywhere the server writes a page |
+| unset / empty | the process zone, i.e. **UTC** in the container: "21:00" is stored as 21:00Z. This is what the server did before the variable existed, so leaving it out changes nothing |
+| a name that is not an IANA zone | the boot stops with `APP_TIMEZONE: "…" is not an IANA timezone name (expected e.g. Europe/Warsaw)` — fail-fast, rather than silently writing every date in UTC |
+
+The zone database is compiled into the binary (`import _ "time/tzdata"`), so the
+name resolves in the bare-alpine image without `/usr/share/zoneinfo`, and the
+effective zone is logged at startup (`app timezone: Europe/Warsaw`). RFC3339
+values (`2026-12-12T21:00:00Z`) stay absolute — only the zoneless wire value is
+wall clock.
+
+**Display policy.** Server-rendered surfaces — the panel header and both of its
+editors (deadline and start date), `/me`, the countdown page's no-JavaScript
+sentence — show `APP_TIMEZONE`. Anything the browser writes uses the
+**visitor's** own zone: the SPA's dates and the countdown page's JavaScript
+(`Intl.DateTimeFormat`), so a voter abroad still reads their own clock.
+
+A wall clock that DST makes impossible or ambiguous follows Go's rules and is
+pinned by `backend/internal/api/timezone_test.go`: 02:30 on the spring-forward
+night becomes 03:30 CEST, and an ambiguous 02:30 on the fall-back night is the
+later (CET) occurrence.
 
 ## Eurovision reference data (ESC catalog)
 

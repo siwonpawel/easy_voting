@@ -16,7 +16,7 @@ import (
 // opens stays hidden — the other endpoints keep answering 404 / 403 — and once
 // the start passes the link redirects to the SPA as it always did.
 func TestShortLinkCountdownPage(t *testing.T) {
-	ts, st := newTestServer(Config{})
+	ts, st := newTestServer(Config{Location: testLoc})
 	defer ts.Close()
 
 	start := time.Now().Add(48 * time.Hour).Truncate(time.Second)
@@ -36,7 +36,7 @@ func TestShortLinkCountdownPage(t *testing.T) {
 	for _, want := range []string{
 		"Głosowanie jeszcze się nie rozpoczęło",
 		`<time id="countdown-start" datetime="` + start.UTC().Format(time.RFC3339) + `">`,
-		start.In(time.Local).Format(countdownStartLayout),
+		start.In(testLoc).Format(countdownStartLayout),
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("countdown page missing %q:\n%s", want, body)
@@ -108,7 +108,7 @@ func TestShortLinkCountdownPage(t *testing.T) {
 // started flag and the deadline, nothing else, for a running, a closed and a
 // not-started voting, plus 404 for a key no wizard produced.
 func TestVotingMetaEndpoint(t *testing.T) {
-	ts, st := newTestServer(Config{})
+	ts, st := newTestServer(Config{Location: testLoc})
 	defer ts.Close()
 
 	deadline := time.Now().Add(3 * time.Hour).Truncate(time.Second)

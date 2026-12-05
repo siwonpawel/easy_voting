@@ -37,7 +37,7 @@ func scheduledVoting(t *testing.T, st *memStore, title, videos, pin string,
 // endpoint rejects the vote with the chosen 403 + Polish message. Once the start
 // date passes, all of it works again.
 func TestStartDateVisibility(t *testing.T) {
-	ts, st := newTestServer(Config{})
+	ts, st := newTestServer(Config{Location: testLoc})
 	defer ts.Close()
 
 	key := "aaaaaaaaaaa,bbbbbbbbbbb"
@@ -176,7 +176,7 @@ func TestStartDateVisibility(t *testing.T) {
 // through the review step and lands in votings.starts_at / votings.created_by.
 func TestWizardCreatorAndStartRoundTrip(t *testing.T) {
 	ctx := context.Background()
-	ts, st := newTestServer(Config{})
+	ts, st := newTestServer(Config{Location: testLoc})
 	defer ts.Close()
 
 	// Step 1 renders both new controls.
@@ -254,11 +254,11 @@ func TestWizardCreatorAndStartRoundTrip(t *testing.T) {
 	if created.CreatedBy != "nowy.tworca" {
 		t.Errorf("CreatedBy = %q, want the creator username", created.CreatedBy)
 	}
-	wantStart := time.Date(2025, 7, 1, 21, 15, 0, 0, time.Local)
+	wantStart := time.Date(2025, 7, 1, 21, 15, 0, 0, testLoc)
 	if !created.StartsAt.Equal(wantStart) {
 		t.Errorf("StartsAt = %v, want %v", created.StartsAt, wantStart)
 	}
-	wantDeadline := time.Date(2025, 7, 4, 20, 0, 0, 0, time.Local)
+	wantDeadline := time.Date(2025, 7, 4, 20, 0, 0, 0, testLoc)
 	if created.Deadline == nil || !created.Deadline.Equal(wantDeadline) {
 		t.Errorf("Deadline = %v, want %v", created.Deadline, wantDeadline)
 	}
@@ -287,7 +287,7 @@ func TestWizardCreatorAndStartRoundTrip(t *testing.T) {
 // a time (or a value the pair cannot hold) re-renders step 1 with a Polish
 // error instead of creating anything.
 func TestWizardRejectsBadStartDate(t *testing.T) {
-	ts, st := newTestServer(Config{})
+	ts, st := newTestServer(Config{Location: testLoc})
 	defer ts.Close()
 
 	vals := wizardValues("Zły start", "https://youtu.be/eg5RtEX1zJ0", "4321")
@@ -311,7 +311,7 @@ func TestWizardRejectsBadStartDate(t *testing.T) {
 // lists the account's own votings only, with both dates and the Polish status
 // word the server derives.
 func TestMeCreatedVotings(t *testing.T) {
-	ts, st := newTestServer(Config{})
+	ts, st := newTestServer(Config{Location: testLoc})
 	defer ts.Close()
 
 	// ola.n creates votings for an existing account with its PIN.
@@ -370,7 +370,7 @@ func TestMeCreatedVotings(t *testing.T) {
 // voting immediately.
 func TestStatsPanelStartEdit(t *testing.T) {
 	ctx := context.Background()
-	ts, st := newTestServer(Config{})
+	ts, st := newTestServer(Config{Location: testLoc})
 	defer ts.Close()
 
 	future := time.Now().Add(72 * time.Hour).Truncate(time.Minute)
@@ -398,7 +398,7 @@ func TestStatsPanelStartEdit(t *testing.T) {
 	if !strings.Contains(body, "Rozpoczęcie zapisane.") {
 		t.Errorf("save: missing the success note: %s", body)
 	}
-	want := time.Date(2025, 8, 1, 20, 0, 0, 0, time.Local)
+	want := time.Date(2025, 8, 1, 20, 0, 0, 0, testLoc)
 	after := mustVoting(t, st, v.Code)
 	if !after.StartsAt.Equal(want) {
 		t.Fatalf("StartsAt = %v, want %v", after.StartsAt, want)
@@ -455,7 +455,7 @@ func TestStatsPanelStartEdit(t *testing.T) {
 // account (the voting still names it), and its dashboard keeps working.
 func TestVotelessCleanupSparesCreatorAccount(t *testing.T) {
 	ctx := context.Background()
-	ts, st := newTestServer(Config{})
+	ts, st := newTestServer(Config{Location: testLoc})
 	defer ts.Close()
 
 	key := "aaaaaaaaaaa"

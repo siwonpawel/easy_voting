@@ -5,6 +5,7 @@ import { readFile } from 'node:fs/promises';
 import {
   ACCOUNT_STORAGE_KEY,
   accountGreeting,
+  accountToggleLabel,
   accountValidation,
   clearAccount,
   login,
@@ -202,8 +203,11 @@ test('app.js logs in on the main page and locks the dialog to that account', asy
   assert.match(app, /sendEls\.accountPin\.value = account \? account\.pin : ''/);
   assert.match(app, /sendEls\.accountUsername\.readOnly = !!account/);
   assert.match(app, /sendEls\.accountPin\.readOnly = !!account/);
-  // The login panel belongs to the main page only.
-  assert.match(app, /els\.account\.hidden = hasVoting \|\| ui\.accountBase === null/);
+  // The panel is reachable from every view: the header's toggle shows it, and
+  // it starts folded on a voting page so the ranking keeps the screen.
+  assert.match(app, /function renderAccountPanel\(\)/);
+  assert.match(app, /if \(ui\.accountOpen === null\) ui\.accountOpen = !hasVoting/);
+  assert.match(app, /if \(els\.account\) els\.account\.hidden = !open/);
 });
 
 test('the main page offers the dashboard in the header, logged in or not', async () => {
@@ -243,4 +247,64 @@ test('the send dialog links to the dashboard instead of spelling out a login', a
   // does not instruct anyone to log in with them here.
   assert.ok(!hint[1].includes('nazwa użytkownika + PIN'), 'the hint still spells out the login');
   assert.ok(!app.includes('nazwa użytkownika + PIN'), 'app.js still spells out the login');
+});
+
+test('accountToggleLabel names the account behind the header toggle', () => {
+  assert.equal(accountToggleLabel(null), 'Twoje konto');
+  assert.equal(accountToggleLabel(ACCOUNT), 'Twoje konto: Ola Nowak');
+});
+
+test('the header carries the "Twoje konto" toggle on every view', async () => {
+  const html = await readFile(new URL('../index.html', import.meta.url), 'utf8');
+  const toggle = html.match(/<button[\s\S]*?id="account-toggle"[\s\S]*?<\/button>/);
+  assert.ok(toggle, 'the header has no #account-toggle button');
+  const tag = toggle[0];
+
+  assert.match(tag, /type="button"/);
+  // It controls the panel below, so assistive tech can announce its state.
+  assert.match(tag, /aria-controls="account"/);
+  assert.match(tag, /aria-expanded="false"/);
+  assert.match(tag, />\s*Twoje konto\s*<\/button>/);
+  // Hidden by default like the header's other backend links: only a page that
+  // found a backend to log in to reveals it.
+  assert.match(tag, /\shidden/);
+  // In the header, next to the other backend links — the same header the voting
+  // view shows, so login and logout are one click away there too.
+  assert.match(html, /<div class="header-actions">[\s\S]*id="account-toggle"[\s\S]*id="reset-btn"/);
+
+  const app = await readFile(new URL('../js/app.js', import.meta.url), 'utf8');
+  assert.match(app, /accountToggle: \$\('#account-toggle'\)/);
+  assert.match(app, /els\.accountToggle\?\.addEventListener\('click', toggleAccountPanel\)/);
+  assert.match(app, /els\.accountToggle\.hidden = false/);
+  assert.match(app, /els\.accountToggle\.setAttribute\('aria-expanded', String\(open\)\)/);
+  // The label carries the session into the header, so it shows without opening.
+  assert.match(app, /els\.accountToggle\.textContent = accountToggleLabel\(account\)/);
+  // A click folds or unfolds the panel and moves the cursor where the next step
+  // is: the logout button of a logged-in tab, the username field otherwise.
+  assert.match(app, /ui\.accountOpen = ui\.accountOpen !== true/);
+  assert.match(app, /if \(ui\.account\) els\.accountLogout\?\.focus\(\)/);
+  assert.match(app, /else els\.accountUsername\?\.focus\(\)/);
+});
+
+test('the panel offers both the login and the logout control', async () => {
+  const html = await readFile(new URL('../index.html', import.meta.url), 'utf8');
+  // Login: the username + PIN form and its submit button.
+  assert.match(html, /<form id="account-form" class="account-form" novalidate>/);
+  assert.match(html, /id="account-login-btn" type="submit">Zaloguj się<\/button>/);
+  // Logout: inside the logged-in block, so it appears exactly while logged in.
+  const session = html.match(/<div id="account-session"[\s\S]*?<\/div>/);
+  assert.ok(session, 'the panel has no #account-session block');
+  assert.match(session[0], /<button class="btn btn-ghost" id="account-logout-btn" type="button">Wyloguj<\/button>/);
+
+  const app = await readFile(new URL('../js/app.js', import.meta.url), 'utf8');
+  assert.match(app, /els\.accountLogout\?\.addEventListener\('click', logoutAccount\)/);
+
+  // Logging out ends the tab's session and repaints the panel: the very
+  // sessionStorage the send dialog reads, so the next vote is anonymous again.
+  const logout = app.match(/function logoutAccount\(\) \{([\s\S]*?)\n\}/);
+  assert.ok(logout, 'app.js has no logoutAccount');
+  assert.match(logout[1], /clearAccount\(safeSessionStorage\(\)\)/);
+  assert.match(logout[1], /ui\.account = null/);
+  assert.match(logout[1], /renderAccount\(\)/);
+  assert.match(logout[1], /showAccountStatus\('Wylogowano/);
 });

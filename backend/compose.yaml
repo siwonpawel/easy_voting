@@ -44,6 +44,10 @@ services:
       # Optional: serve the built SPA from inside the same container.
       # Uncomment and copy the static site into the container, e.g. via a volume:
       # STATIC_DIR: "/srv/static"
+      # The zone the dates the organizer types are read in and shown in. The
+      # container's own clock is UTC, so without it "21:00" would be stored as
+      # 21:00 UTC and read back as 22:00 Polish time.
+      APP_TIMEZONE: "Europe/Warsaw"
     ports:
       - "8080:8080"
     # volumes:

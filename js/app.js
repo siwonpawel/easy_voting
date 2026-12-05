@@ -18,16 +18,20 @@ import { oembedUrl, parseOembed, resolveMetadata } from './logic/metadata.js';
 import { formatResults, songLabel } from './logic/results.js';
 import {
   closedVotingsMarkup,
+  fetchVoterHistory,
   fetchVotingMeta,
   fetchVotingList,
   formatRemainingTime,
   openVotingsMarkup,
   openVotingsUrl,
+  pullOwnTotals,
   recentVotingsUrl,
+  voterHistoryUrl,
   votingMetaUrl,
 } from './logic/votings.js';
 import {
   accountGreeting,
+  accountToggleLabel,
   accountValidation,
   clearAccount,
   login,
@@ -63,6 +67,7 @@ const els = {
   accountGreeting: $('#account-greeting'),
   accountMeLink: $('#account-me-link'),
   accountLogout: $('#account-logout-btn'),
+  accountToggle: $('#account-toggle'),
   openVotings: $('#open-votings'),
   openVotingsList: $('#open-votings-list'),
   openVotingsEmpty: $('#open-votings-empty'),
@@ -104,6 +109,12 @@ const ui = {
   account: null,
   /** Backend base the account panel talks to ('' = same origin); null = none. */
   accountBase: null,
+  /**
+   * Whether the "Twoje konto" panel is expanded. null = not touched yet, so the
+   * first render decides: folded on a voting page, open on the main page.
+   * @type {boolean | null}
+   */
+  accountOpen: null,
 };
 
 const oembedCache = new Map();
@@ -137,6 +148,9 @@ function init() {
     state.sandbox = draft.sandbox;
     state.metadata = draft.metadata;
     setupSendFeature();
+    // The account panel follows the voter onto the voting page: logging in or
+    // out is one click away in the same header (the panel starts folded there).
+    setupAccount(ui.apiBase);
   } else {
     setupCreateVotingLink();
   }
@@ -173,9 +187,7 @@ function render() {
 
   els.voting.hidden = !hasVoting;
   els.emptyState.hidden = hasVoting;
-  // The login panel is the main page's: on a voting page the send dialog
-  // carries the account state instead.
-  if (els.account) els.account.hidden = hasVoting || ui.accountBase === null;
+  renderAccountPanel();
   els.resetBtn.disabled = !hasVoting;
   if (sendEls) sendEls.button.disabled = !hasVoting;
   showVotingStatsLink(hasVoting);
@@ -582,24 +594,18 @@ function resetVoting() {
 /* ---------------------------------------------------------------- Account */
 
 /**
- * Wire the main page's "Twoje konto" panel and its header link: log in with the
- * username + PIN used when voting, and the voting dialog then sends those same
- * credentials (so the vote lands on that account, never on a new one).
+ * Wire the "Twoje konto" panel and its header toggle: log in with the username
+ * + PIN used when voting, and the voting dialog then sends those same
+ * credentials (so the vote lands on that account, never on a new one), or log
+ * out again.
  *
- * The panel and the header's "Twoje głosowania" link live on the main page
- * only; on a voting page the send dialog is what shows the logged-in state.
+ * Both actions are reachable from every view — the toggle sits in the header of
+ * the main page and of a voting page — while the panel itself starts folded on a
+ * voting page, so it never pushes the ranking around.
  */
 function setupAccount(apiBase) {
   ui.accountBase = apiBase;
-  // The dashboard's own page, on the backend's origin (the same-origin form
-  // when no ?api= was given). It is offered whether or not this tab is logged
-  // in: /me carries its own in-page login form. No target="_blank", so Back
-  // and the page's own header link behave exactly as on the other backend
-  // pages.
-  if (els.accountMeLink) {
-    els.accountMeLink.href = `${apiBase ?? ''}/me`;
-    els.accountMeLink.hidden = false;
-  }
+  renderAccountPanel();
   renderAccount();
 
   if (!els.accountForm) return;
@@ -608,11 +614,70 @@ function setupAccount(apiBase) {
     submitLogin();
   });
   els.accountLogout?.addEventListener('click', logoutAccount);
+  els.accountToggle?.addEventListener('click', toggleAccountPanel);
+}
+
+/**
+ * Reveal the header's "Twoje głosowania" link — the personal dashboard on the
+ * backend's origin (the same-origin form when no ?api= was given). It is offered
+ * whether or not this tab is logged in: /me carries its own in-page login form.
+ * No target="_blank", so Back and the page's own header link behave exactly as
+ * on the other backend pages.
+ */
+function showAccountMeLink(apiBase) {
+  if (!els.accountMeLink) return;
+  els.accountMeLink.href = `${apiBase ?? ''}/me`;
+  els.accountMeLink.hidden = false;
+}
+
+/**
+ * Show the header's "Twoje konto" toggle and, when it is expanded, the panel
+ * behind it. The panel starts folded on a voting page (the ranking and the send
+ * dialog are what matters there) and open on the main page, where logging in is
+ * the point; a click on the toggle decides from then on.
+ *
+ * Without a backend there is nothing to log in to, so both stay hidden.
+ */
+function renderAccountPanel() {
+  const hasBase = ui.accountBase !== null;
+  if (!hasBase) {
+    if (els.account) els.account.hidden = true;
+    if (els.accountToggle) els.accountToggle.hidden = true;
+    return;
+  }
+
+  const hasVoting = state.allIds.length > 0 && !!ui.apiBase;
+  if (ui.accountOpen === null) ui.accountOpen = !hasVoting;
+  const open = ui.accountOpen === true;
+
+  if (els.account) els.account.hidden = !open;
+  if (els.accountToggle) {
+    els.accountToggle.hidden = false;
+    // aria-expanded is what tells a keyboard or screen-reader user whether the
+    // panel the button controls is showing.
+    els.accountToggle.setAttribute('aria-expanded', String(open));
+  }
+}
+
+/** Fold or unfold the "Twoje konto" panel from the header's toggle. */
+function toggleAccountPanel() {
+  if (ui.accountBase === null) return;
+  ui.accountOpen = ui.accountOpen !== true;
+  renderAccountPanel();
+  if (!ui.accountOpen) {
+    els.accountToggle?.focus();
+    return;
+  }
+  // Expanding puts the cursor where the next step is: the logout button of an
+  // already logged-in tab, the username field otherwise.
+  if (ui.account) els.accountLogout?.focus();
+  else els.accountUsername?.focus();
 }
 
 /** Paint the panel: login form, or the greeting of the logged-in account. */
 function renderAccount() {
   const account = ui.account;
+  if (els.accountToggle) els.accountToggle.textContent = accountToggleLabel(account);
   if (els.accountSession) els.accountSession.hidden = !account;
   if (els.accountForm) els.accountForm.hidden = !!account;
   if (!account) {
@@ -690,6 +755,7 @@ function setupCreateVotingLink() {
     showCreateVotingLink(`${ui.apiBase}/create`);
     showEscResultsLinks(`${ui.apiBase}/esc`);
     showVotingLists(ui.apiBase);
+    showAccountMeLink(ui.apiBase);
     setupAccount(ui.apiBase);
     return;
   }
@@ -698,6 +764,7 @@ function setupCreateVotingLink() {
     showCreateVotingLink(`${window.location.origin}/create`);
     showEscResultsLinks(`${window.location.origin}/esc`);
     showVotingLists(null);
+    showAccountMeLink(null);
     setupAccount(null);
   });
 }
@@ -1004,6 +1071,8 @@ function setupSendFeature() {
     inFlight: false,
     /** Number of the totals request whose answer is still wanted. */
     totalsRequest: 0,
+    /** Number of the "did this account already vote here?" request still wanted. */
+    ownVotesRequest: 0,
     /** The live standings chart, so a refresh reuses it and closing frees it. */
     totalsChart: null,
   };
@@ -1098,6 +1167,7 @@ function openSendDialog() {
   destroyTotalsChart();
   sendEls.totals.innerHTML = '';
   sendEls.totalsRequest += 1; // an answer still in flight is no longer wanted
+  sendEls.ownVotesRequest += 1; // same for the "already voted here?" check
   // A logged-in tab votes with that account: the dialog reuses the same
   // username + PIN (locked, so a typo cannot create a second account) and
   // greets the voter with the account's display name. Otherwise the account
@@ -1112,13 +1182,18 @@ function openSendDialog() {
   toggleAccountFields();
   if (sendEls.accountHint) {
     sendEls.accountHint.textContent = account
-      ? `Głos trafi na Twoje konto: ${account.username}. Wyloguj się na stronie głównej, aby oddać głos anonimowo.`
+      ? `Głos trafi na Twoje konto: ${account.username}. Wyloguj się („Twoje konto” w nagłówku), aby oddać głos anonimowo.`
       : ACCOUNT_HINT;
   }
   const remembered = readVoterName();
   const voter = remembered || (account ? account.displayName : '');
   if (voter) sendEls.name.value = voter;
   syncSendValidity();
+
+  // A logged-in tab opens the dialog on its own vote: when this name already
+  // voted here, the standings are pulled right away, exactly as after a send.
+  // Anonymous tabs never ask, and the answer is dropped when the dialog closes.
+  loadOwnTotals();
 
   openModal(sendEls.dialog);
   sendEls.name.focus();
@@ -1128,6 +1203,9 @@ function closeSendDialog() {
   // The section's markup is dropped on the next open, so the chart drawn into
   // it goes with it here instead of leaking its listeners.
   destroyTotalsChart();
+  // A "did this account already vote here?" answer still in flight must not
+  // pull the standings into a dialog nobody is looking at.
+  sendEls.ownVotesRequest += 1;
   // Same for the countdown's interval: a closed dialog must not keep ticking.
   stopDeadlineCountdown();
   closeModal(sendEls.dialog);
@@ -1356,6 +1434,31 @@ async function loadTotals() {
 }
 
 /**
+ * A logged-in tab that opens the dialog on a vote it already sent gets the
+ * standings by itself: the dialog's voter name is looked up in this voting's
+ * history, and a hit pulls the totals through the very same flow a send uses.
+ * A name with no submission, an anonymous tab and a failed fetch all leave the
+ * dialog exactly as it was — no request, no empty section, no error line.
+ */
+async function loadOwnTotals() {
+  if (!ui.apiBase) return;
+
+  const request = sendEls.ownVotesRequest;
+  // The name is read once, here: it is the one the dialog was opened with, not
+  // whatever the voter has typed since.
+  const voter = sendEls.name.value;
+  await pullOwnTotals({
+    account: ui.account,
+    voter,
+    fetchImpl: fetch,
+    url: voterHistoryUrl(votingKey(), voter.trim(), ui.apiBase),
+    // A closed (or reopened) dialog no longer wants this answer.
+    isCurrent: () => request === sendEls.ownVotesRequest,
+    loadTotals,
+  });
+}
+
+/**
  * Fill the "Aktualne wyniki" section: the markup from the pure helpers, then —
  * when Chart.js is loaded and there are rows to draw — the chart inside the
  * canvas that markup just created. Without Chart.js the section keeps the
@@ -1443,20 +1546,15 @@ async function loadHistory() {
   sendEls.history.hidden = false;
   sendEls.history.textContent = 'Pobieram historię…';
 
-  const key = encodeURIComponent(votingKey());
-  try {
-    const response = await fetch(
-      `${ui.apiBase}/api/votings/${key}/voters/${encodeURIComponent(voter)}`,
-    );
-    if (!response.ok) throw new Error('History request failed');
-    renderHistory(await response.json());
-  } catch {
+  const result = await fetchVoterHistory(fetch, voterHistoryUrl(votingKey(), voter, ui.apiBase));
+  if (result.ok) {
+    renderHistory(result.data);
+  } else {
     sendEls.history.textContent =
       'Nie udało się pobrać historii — sprawdź adres serwera.';
-  } finally {
-    sendEls.inFlight = false;
-    syncSendValidity();
   }
+  sendEls.inFlight = false;
+  syncSendValidity();
 }
 
 /**

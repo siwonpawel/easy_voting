@@ -56,6 +56,12 @@ type Config struct {
 	// Version is the release version reported on /healthz, e.g. "0.1.0".
 	// Empty means an unversioned build ("dev").
 	Version string
+	// Location is the timezone the server reads and renders wall-clock form
+	// values in: the wizard's and the panel's 24-hour date + time pairs, the
+	// dates the pages display, and the countdown page's fallback sentence.
+	// Nil means time.Local, i.e. the process's own zone — UTC on the deployed
+	// image — which is the behaviour the server had before APP_TIMEZONE.
+	Location *time.Location
 }
 
 // Server wires the HTTP handlers to a Store.
@@ -68,6 +74,9 @@ type Server struct {
 	publicBase     string
 	oembed         *voting.OEmbedClient
 	version        string
+	// loc is the timezone wall-clock form values are read and rendered in;
+	// never nil, time.Local when Config.Location is unset.
+	loc *time.Location
 	// admins holds the lowercased usernames of Config.AdminUsers; nil or
 	// empty means the admin panel is switched off.
 	admins map[string]bool
@@ -86,9 +95,13 @@ func New(st store.Store, cfg Config) *Server {
 		publicBase: strings.TrimRight(cfg.PublicBaseURL, "/"),
 		oembed:     voting.NewOEmbedClient(cfg.OEmbedBaseURL),
 		version:    cfg.Version,
+		loc:        cfg.Location,
 	}
 	if s.version == "" {
 		s.version = devVersion
+	}
+	if s.loc == nil {
+		s.loc = time.Local
 	}
 	if len(cfg.AllowedOrigins) > 0 {
 		s.allowedOrigins = make(map[string]bool, len(cfg.AllowedOrigins))

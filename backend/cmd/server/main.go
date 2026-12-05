@@ -1,5 +1,15 @@
 // Command server runs the Easy Voting backend: a small HTTP service
 // storing voting submissions in PostgreSQL, configured entirely via env vars.
+//
+//	ADDR             listen address (":8080")
+//	DATABASE_URL     PostgreSQL DSN (required)
+//	ALLOWED_ORIGINS  comma-separated CORS origins, or "*"
+//	STATIC_DIR       serve the SPA from this directory at "/"
+//	PUBLIC_BASE_URL  base URL for the generated short links
+//	ADMIN_USERS      accounts allowed into the /admin catalog editor
+//	APP_TIMEZONE     IANA zone (e.g. "Europe/Warsaw") the organizer-entered
+//	                 dates are read in and the pages show them in; empty
+//	                 keeps the process zone, i.e. UTC in the deployed image
 package main
 
 import (
@@ -7,7 +17,12 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"strings"
 	"time"
+	// The zone database is embedded in the binary: the deployed image is a
+	// bare alpine without /usr/share/zoneinfo, so APP_TIMEZONE names must
+	// resolve without it.
+	_ "time/tzdata"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -29,6 +44,11 @@ func main() {
 	dsn := os.Getenv("DATABASE_URL")
 	if dsn == "" {
 		log.Fatal("DATABASE_URL is required (e.g. postgres://user:pass@host:5432/dbname?sslmode=disable)")
+	}
+	location := appLocation(os.Getenv("APP_TIMEZONE"))
+	effectiveZone := time.Local
+	if location != nil {
+		effectiveZone = location
 	}
 	origins := api.ParseOrigins(os.Getenv("ALLOWED_ORIGINS"))
 	adminUsers := api.ParseAdminUsers(os.Getenv("ADMIN_USERS"))
@@ -59,6 +79,8 @@ func main() {
 		// Who may edit the catalog in /admin. Empty keeps the panel at 404.
 		AdminUsers: adminUsers,
 		Version:    version,
+		// Nil = time.Local, i.e. the zone the process runs in.
+		Location: location,
 	})
 	httpServer := &http.Server{
 		Addr:              addr,
@@ -67,6 +89,7 @@ func main() {
 	}
 
 	log.Printf("easy voting backend %s listening on %s", version, addr)
+	log.Printf("app timezone: %s (%s)", effectiveZone, time.Now().In(effectiveZone).Format("MST"))
 	if len(origins) > 0 {
 		log.Printf("CORS allowed origins: %v", origins)
 	}
@@ -79,6 +102,24 @@ func main() {
 	if err := httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		log.Fatalf("server: %v", err)
 	}
+}
+
+// appLocation resolves APP_TIMEZONE to the zone the API reads and renders
+// organizer-entered times in. Empty (or blank) returns nil, which the api
+// package treats as time.Local — the behaviour the server had before the
+// variable existed, so an unset variable changes nothing. A name the embedded
+// zone database does not know stops the boot instead of silently writing every
+// date in UTC.
+func appLocation(name string) *time.Location {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return nil
+	}
+	loc, err := time.LoadLocation(name)
+	if err != nil {
+		log.Fatalf("APP_TIMEZONE: %q is not an IANA timezone name (expected e.g. Europe/Warsaw): %v", name, err)
+	}
+	return loc
 }
 
 // openPool waits for the database to accept connections (home servers may

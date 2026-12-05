@@ -277,12 +277,12 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 	for _, v := range created {
 		deadline := "brak"
 		if v.Deadline != nil {
-			deadline = formatDeadline(v.Deadline)
+			deadline = s.formatDeadline(v.Deadline)
 		}
 		data.Created = append(data.Created, meCreatedVoting{
 			Title:     v.Title,
 			VotingURL: votingShortLink(v.Code),
-			StartsAt:  formatDeadline(&v.StartsAt),
+			StartsAt:  s.formatDeadline(&v.StartsAt),
 			Deadline:  deadline,
 			Status:    createdVotingStatus(v, now),
 		})

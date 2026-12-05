@@ -94,7 +94,7 @@ func TestCombineDeadline(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := combineDeadline(tt.date, tt.clock)
+			got, err := combineDeadline(tt.date, tt.clock, testLoc)
 			if tt.wantErr {
 				if err == nil {
 					t.Fatalf("combineDeadline(%q, %q) = %q, want an error", tt.date, tt.clock, got)
@@ -109,7 +109,7 @@ func TestCombineDeadline(t *testing.T) {
 			}
 			// The combined value is exactly what the wizard round-trips and
 			// the panel parses back.
-			date, clock := splitDeadline(got)
+			date, clock := splitDeadline(got, testLoc)
 			if date != strings.TrimSpace(tt.date) || clock != strings.TrimSpace(tt.clock) {
 				t.Errorf("splitDeadline(%q) = (%q, %q), want (%q, %q)",
 					got, date, clock, strings.TrimSpace(tt.date), strings.TrimSpace(tt.clock))
@@ -119,12 +119,12 @@ func TestCombineDeadline(t *testing.T) {
 }
 
 func TestSplitDeadlineAcceptsRFC3339(t *testing.T) {
-	stamp := time.Date(2025, 6, 1, 18, 30, 0, 0, time.Local)
-	date, clock := splitDeadline(stamp.Format(time.RFC3339))
+	stamp := time.Date(2025, 6, 1, 18, 30, 0, 0, testLoc)
+	date, clock := splitDeadline(stamp.Format(time.RFC3339), testLoc)
 	if date != "2025-06-01" || clock != "18:30" {
 		t.Fatalf("splitDeadline(RFC3339) = (%q, %q)", date, clock)
 	}
-	if date, clock := splitDeadline("cokolwiek"); date != "" || clock != "" {
+	if date, clock := splitDeadline("cokolwiek", testLoc); date != "" || clock != "" {
 		t.Fatalf("splitDeadline(garbage) = (%q, %q), want empty", date, clock)
 	}
 }
@@ -155,7 +155,7 @@ func TestDeadlineTimeOptions(t *testing.T) {
 }
 
 func TestWizardStep1Uses24HourControl(t *testing.T) {
-	ts, _ := newTestServer(Config{})
+	ts, _ := newTestServer(Config{Location: testLoc})
 	defer ts.Close()
 
 	code, body, _ := get(t, ts, "/create")
@@ -190,7 +190,7 @@ func TestWizardStep1Uses24HourControl(t *testing.T) {
 }
 
 func TestWizardDeadlinePairRoundTrip(t *testing.T) {
-	ts, st := newTestServer(Config{})
+	ts, st := newTestServer(Config{Location: testLoc})
 	defer ts.Close()
 
 	vals := wizardValues("Termin", wizardVideos, "1234")
@@ -260,7 +260,7 @@ func TestWizardDeadlinePairRoundTrip(t *testing.T) {
 	if err != nil || len(votings) != 1 {
 		t.Fatalf("votings = %v (err %v)", votings, err)
 	}
-	want := time.Date(2025, 7, 1, 21, 15, 0, 0, time.Local)
+	want := time.Date(2025, 7, 1, 21, 15, 0, 0, testLoc)
 	if votings[0].Deadline == nil || !votings[0].Deadline.Equal(want) {
 		t.Fatalf("stored deadline = %v, want %v", votings[0].Deadline, want)
 	}
@@ -270,7 +270,7 @@ func TestWizardDeadlinePairRoundTrip(t *testing.T) {
 
 func TestStatsPanelDeadlineEdit(t *testing.T) {
 	ctx := context.Background()
-	ts, st := newTestServer(Config{})
+	ts, st := newTestServer(Config{Location: testLoc})
 	defer ts.Close()
 
 	songs := []store.NewSong{
@@ -302,7 +302,7 @@ func TestStatsPanelDeadlineEdit(t *testing.T) {
 	if !strings.Contains(body, "Termin zapisany.") {
 		t.Errorf("save: missing the success note: %s", body)
 	}
-	want := time.Date(2025, 8, 1, 20, 0, 0, 0, time.Local)
+	want := time.Date(2025, 8, 1, 20, 0, 0, 0, testLoc)
 	after := mustVoting(t, st, v.Code)
 	if after.Deadline == nil || !after.Deadline.Equal(want) {
 		t.Fatalf("deadline = %v, want %v", after.Deadline, want)
@@ -431,7 +431,7 @@ func TestSongLineForRoundTrip(t *testing.T) {
 }
 
 func TestCreatePrefillFromVoting(t *testing.T) {
-	ts, st := newTestServer(Config{})
+	ts, st := newTestServer(Config{Location: testLoc})
 	defer ts.Close()
 
 	songs := []store.NewSong{
@@ -492,7 +492,7 @@ func TestCreatePrefillFromVoting(t *testing.T) {
 
 func TestCreateCopyFlow(t *testing.T) {
 	ctx := context.Background()
-	ts, st := newTestServer(Config{})
+	ts, st := newTestServer(Config{Location: testLoc})
 	defer ts.Close()
 
 	songs := []store.NewSong{

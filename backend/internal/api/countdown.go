@@ -23,9 +23,9 @@ const countdownStyle = `
 `
 
 // countdownStartLayout is the server-side rendering of the start moment in the
-// page's fallback sentence: the zone abbreviation is part of it, because the
-// server usually runs in UTC while the visitor reads another timezone (the
-// page's JavaScript reformats the same instant locally).
+// page's fallback sentence: the zone abbreviation is part of it, because it is
+// the app's own zone (Config.Location, e.g. Polish time) while the visitor may
+// read another one (the page's JavaScript reformats the same instant locally).
 const countdownStartLayout = "2006-01-02 15:04 MST"
 
 // countdownTemplate is the page a short link answers while its voting has not
@@ -46,7 +46,7 @@ var countdownTemplate = template.Must(template.New("countdown").Funcs(metaFuncMa
 <section>
 <p>To głosowanie otworzy się <time id="countdown-start" datetime="{{.StartsAtRFC}}">{{.StartsAtText}}</time>.</p>
 <p class="countdown" id="countdown" role="status" aria-live="polite" hidden>Pozostało: <span class="countdown-time" id="countdown-value"></span></p>
-<p class="hint" id="countdown-hint">Godzina podana w strefie czasowej serwera — włączony JavaScript pokaże ją w Twojej strefie i odliczy czas do rozpoczęcia.</p>
+<p class="hint" id="countdown-hint">Godzina podana w strefie czasowej aplikacji — włączony JavaScript pokaże ją w Twojej strefie i odliczy czas do rozpoczęcia.</p>
 </section>
 <script>
 (function () {
@@ -58,8 +58,8 @@ var countdownTemplate = template.Must(template.New("countdown").Funcs(metaFuncMa
   var target = Date.parse(startEl.getAttribute('datetime') || '');
   if (isNaN(target)) return;
 
-  // The instant is formatted in the browser's own timezone: the server
-  // renders it in its own, which is UTC on most deployments.
+  // The instant is formatted in the browser's own timezone, which may differ
+  // from the app's: the server-rendered fallback above shows the latter.
   try {
     startEl.textContent = new Intl.DateTimeFormat('pl-PL', {
       dateStyle: 'long', timeStyle: 'short',
@@ -119,7 +119,7 @@ func (s *Server) writeVotingCountdown(w http.ResponseWriter, v store.Voting) {
 		StartsAtText string
 	}{
 		StartsAtRFC:  v.StartsAt.UTC().Format(time.RFC3339),
-		StartsAtText: v.StartsAt.In(time.Local).Format(countdownStartLayout),
+		StartsAtText: v.StartsAt.In(s.loc).Format(countdownStartLayout),
 	})
 }
 

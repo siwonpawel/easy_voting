@@ -56,6 +56,10 @@ services:
       ALLOWED_ORIGINS: "*"
       # Optional: the public URL used in the short links the wizard hands out.
       # PUBLIC_BASE_URL: "http://192.168.1.10:8080"
+      # The zone the dates the organizer types are read in and shown in. The
+      # container's own clock is UTC, so without it "21:00" would be stored as
+      # 21:00 UTC and read back as 22:00 Polish time.
+      APP_TIMEZONE: "Europe/Warsaw"
     ports:
       - "8080:8080"
     # The schema is migrated automatically on boot. The Eurovision reference
