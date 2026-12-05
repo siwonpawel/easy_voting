@@ -82,8 +82,25 @@ without `--build-arg VERSION=…`) reports `dev`. Pin a deployment by replacing
    defines a voting (a set of YouTube songs). **Only links to Eurovision songs
    are allowed**: each pasted video is verified against YouTube's oEmbed
    metadata at the review step, and lines whose title/channel carry no
-   "Eurovision"/"Eurowizja" marker are dropped.
-2. **Share** — the backend hands out a short link **`/v/{code}`**. The app's
+   "Eurovision"/"Eurowizja" marker are dropped. Two of its fields are about *when*
+   the voting exists: the optional **„Rozpoczęcie”** (a date + 24-hour time pair,
+   empty = it opens immediately) and the optional **„Termin”** (its deadline).
+   The wizard also takes an optional **„Twórca”** — a username + PIN pair, the
+   same account rules as the send dialog (an existing username must repeat its
+   own PIN, a new one gets its account on save). Together they make a **scheduled
+   voting**: it exists for its creator and its stats panel, and for nobody else
+   until the start date passes. See
+   [Visibility of a voting that has not started yet](../backend/README.md#visibility-of-a-voting-that-has-not-started-yet).
+2. **Share** — the backend hands out a short link **`/v/{code}`**. Until the
+   voting starts that link answers **404**, it is missing from the public open
+   list, its totals/history endpoints answer 404 and the send endpoint refuses
+   votes with **`403 {"error":"Głosowanie jeszcze się nie rozpoczęło."}`** (the
+   SPA shows that sentence in the dialog). The organizer keeps working through
+   `/stats/{code}` (PIN, as always) — including the panel's **„Rozpoczęcie
+   głosowania”** editor, which can move the date or start the voting right away
+   („Rozpocznij teraz”) — and `/me` lists the voting under **„Utworzone
+   głosowania”** with its status (Nierozpoczęte / Trwa / Zakończone), both dates
+   and a link. The app's
    home page also lists every voting that still accepts votes (its public
    `GET {api}/api/votings/open`) and, underneath, the closed ones
    (`GET {api}/api/votings/recent`) with a **"Wyniki"** link to their stats
@@ -129,7 +146,11 @@ without `--build-arg VERSION=…`) reports `dev`. Pin a deployment by replacing
    username + PIN in an ordinary page form (an in-page lock like the
    organizer's, no browser user/password popup) and remembers the login in a
    stateless 30-day cookie; each voting on the page links to its public short
-   link `/v/{code}`, so the voter can jump straight back into it. The main
+   link `/v/{code}`, so the voter can jump straight back into it. Under its own
+   votes the dashboard shows **„Utworzone głosowania”**: the votings this account
+   created (the wizard's „Twórca” field), each with the start date, the deadline
+   and a Polish status word derived server-side, so a voting that has not opened
+   yet is still one click away for its organizer. The main
    page's header carries the **"Twoje głosowania"** button next to the other
    backend pages' links ("Wyniki Eurowizji", "Statystyki Eurowizji"), so the
    dashboard is one click away without logging in first — and it opens in the
@@ -163,8 +184,10 @@ the voter and their song/point totals. Confirming drops that one submission and
 its `song_votes` rows and returns to the panel with "Głos usunięty." — the
 voting and every other voter's vote stay as they were. An account exists only
 to own its votes, so removing the vote that was an account's last submission in
-**any** voting deletes the account in the same transaction (anonymous votes
-never touch accounts, and an account that still votes elsewhere stays); the
+**any** voting deletes the account in the same transaction — unless the account
+**created a voting** (`votings.created_by` still names it), because that voting
+would otherwise lose its owner (anonymous votes never touch accounts, and an
+account that still votes elsewhere stays); the
 panel then notes "Głos usunięty. Konto `<username>` też usunięte — nie miało już
 żadnych głosów." The public panel of a closed voting shows the votes without
 those buttons, and both `/stats/{code}/votes/delete[/confirm]` still answer 401

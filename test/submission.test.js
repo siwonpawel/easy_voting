@@ -123,3 +123,20 @@ test('accountFieldsState: on requires the backend rules for both fields', () => 
   // The message points at the checkbox, so the anonymous way out is obvious.
   assert.match(empty.message, /Przypisz do konta/);
 });
+
+// The send dialog answers the two backend refusals of a managed voting with a
+// Polish status line instead of the generic failure: 410 (voting closed) and
+// 403 (voting scheduled for later, not started yet).
+
+test('app.js explains a closed and a not-started voting in Polish', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const app = await readFile(new URL('../js/app.js', import.meta.url), 'utf8');
+
+  assert.match(app, /if \(response\.status === 410\) \{/);
+  assert.match(app, /Głosowanie zostało zakończone — wyniki nie zostały wysłane\./);
+  assert.match(app, /if \(response\.status === 403\) \{/);
+  assert.match(app, /Głosowanie jeszcze się nie rozpoczęło — wyniki nie zostały wysłane\./);
+  // Both branches return, so neither falls through to the generic error.
+  const forbidden = app.slice(app.indexOf('response.status === 403'));
+  assert.match(forbidden, /return;/, 'the 403 branch must return');
+});

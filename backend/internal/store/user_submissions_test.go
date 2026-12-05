@@ -23,7 +23,7 @@ func TestListUserSubmissionsCarriesTheVotingCode(t *testing.T) {
 
 	v, err := st.CreateVotingWithSongs(ctx, "Panel użytkownika", []NewSong{
 		{VideoID: "aaaaaaaaaaa"}, {VideoID: "bbbbbbbbbbb"},
-	}, "", nil)
+	}, "", nil, nil, "")
 	if err != nil {
 		t.Fatalf("create voting: %v", err)
 	}

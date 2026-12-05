@@ -99,6 +99,8 @@ type Voting struct {
 	Deadline  pgtype.Timestamptz
 	PinHash   string
 	CreatedAt pgtype.Timestamptz
+	StartsAt  pgtype.Timestamptz
+	CreatedBy *string
 }
 
 type VotingSong struct {

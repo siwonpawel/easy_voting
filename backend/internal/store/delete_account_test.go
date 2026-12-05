@@ -77,13 +77,13 @@ func TestDeleteSubmissionDropsVotelessAccount(t *testing.T) {
 
 	v, err := st.CreateVotingWithSongs(ctx, "Konto po usunięciu głosu", []NewSong{
 		{VideoID: "aaaaaaaaaaa"}, {VideoID: "bbbbbbbbbbb"},
-	}, "", nil)
+	}, "", nil, nil, "")
 	if err != nil {
 		t.Fatalf("create voting: %v", err)
 	}
 	other, err := st.CreateVotingWithSongs(ctx, "Inne głosowanie", []NewSong{
 		{VideoID: "ccccccccccc"},
-	}, "", nil)
+	}, "", nil, nil, "")
 	if err != nil {
 		t.Fatalf("create second voting: %v", err)
 	}

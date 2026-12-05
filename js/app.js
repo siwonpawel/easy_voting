@@ -1218,6 +1218,11 @@ async function submitResults() {
         'Głosowanie zostało zakończone — wyniki nie zostały wysłane.';
       return;
     }
+    if (response.status === 403) {
+      sendEls.status.textContent =
+        'Głosowanie jeszcze się nie rozpoczęło — wyniki nie zostały wysłane.';
+      return;
+    }
     if (response.status === 401) {
       sendEls.status.textContent =
         'Nieprawidłowy PIN dla tej nazwy użytkownika.';

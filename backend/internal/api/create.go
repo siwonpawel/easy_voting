@@ -39,16 +39,22 @@ func countryYearKey(country, year string) string {
 	return country + "|" + year
 }
 
-// wizardForm is the state of the create-voting wizard's fields. Deadline is
-// the combined "2006-01-02T15:04" value the wizard round-trips between its
-// steps; DeadlineDate and DeadlineTime are its 24-hour halves, which step 1
-// edits (see deadline.go).
+// wizardForm is the state of the create-voting wizard's fields. Deadline and
+// Start are the combined "2006-01-02T15:04" values the wizard round-trips
+// between its steps; DeadlineDate/DeadlineTime and StartDate/StartTime are
+// their 24-hour halves, which step 1 edits (see deadline.go). Creator and
+// CreatorPin are the optional account the new voting belongs to.
 type wizardForm struct {
 	Title        string
 	Videos       string
 	Deadline     string
 	DeadlineDate string
 	DeadlineTime string
+	Start        string
+	StartDate    string
+	StartTime    string
+	Creator      string
+	CreatorPin   string
 	Pin          string
 	Pin2         string
 }
@@ -85,9 +91,10 @@ type wizardData struct {
 	// Countries are the suggestions offered by the review step's country
 	// field, so an undetected country can be picked instead of typed free-form.
 	Countries []string
-	// Deadline is the 24-hour date + time pair of step 1, prefilled from
-	// the form.
+	// Deadline and Start are the 24-hour date + time pairs of step 1,
+	// prefilled from the form.
 	Deadline deadlineFields
+	Start    deadlineFields
 	// CopyFrom is the code of the voting whose songs were prefilled
 	// (GET /create?from=<code>), "" for a blank wizard.
 	CopyFrom string
@@ -204,6 +211,22 @@ var wizardStep1Template = template.Must(template.New("create1").Funcs(metaFuncMa
     </div>
   </div>
   <fieldset class="deadline">
+    <legend>Rozpoczęcie głosowania (opcjonalnie)</legend>
+    <div class="deadline-fields">
+      <label>Data
+        <input type="date" name="start_date" value="{{.Start.Date}}">
+      </label>
+      <label>Godzina (24h)
+        <select name="start_time">
+          <option value="">—</option>
+          {{range .Start.Times}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Value}}</option>{{end}}
+        </select>
+      </label>
+    </div>
+    <span class="hint">Przed tą chwilą głosowanie jest niewidoczne dla głosujących i nie przyjmuje głosów —
+      zobaczysz je w swoim panelu „Utworzone głosowania”. Bez daty głosowanie startuje od razu.</span>
+  </fieldset>
+  <fieldset class="deadline">
     <legend>Termin głosowania (opcjonalnie)</legend>
     <div class="deadline-fields">
       <label>Data
@@ -226,6 +249,22 @@ var wizardStep1Template = template.Must(template.New("create1").Funcs(metaFuncMa
   <label>Powtórz PIN
     <input type="password" name="pin2" required value="{{.Form.Pin2}}">
   </label>
+  <fieldset class="deadline">
+    <legend>Twórca (opcjonalnie)</legend>
+    <div class="deadline-fields">
+      <label>Nazwa użytkownika
+        <input type="text" name="creator" maxlength="64" value="{{.Form.Creator}}"
+          autocomplete="username" spellcheck="false">
+      </label>
+      <label>PIN
+        <input type="password" name="creator_pin" maxlength="8" value="{{.Form.CreatorPin}}"
+          inputmode="numeric" autocomplete="current-password">
+      </label>
+    </div>
+    <span class="hint">Konto, do którego należy to głosowanie — pojawi się na Twojej stronie
+      „Twoje głosowania” (/me) na liście „Utworzone głosowania”. Nowa nazwa zakłada konto przy zapisie;
+      istniejąca musi mieć ten sam PIN. Oba pola puste = głosowanie bez twórcy.</span>
+  </fieldset>
   <div><button type="submit">Dalej — sprawdź utwory</button></div>
 </form>
 </section>
@@ -649,12 +688,16 @@ var wizardStep2Template = template.Must(template.New("create2").Funcs(metaFuncMa
 {{if .Error}}<p class="error">{{.Error}}</p>{{end}}
 {{if .Warning}}<p class="warn">{{.Warning}}</p>{{end}}
 
-<p>Tytuł: <b>{{.Form.Title}}</b> · Deadline: {{if .Form.Deadline}}{{.Form.Deadline}}{{else}}—{{end}}</p>
+<p>Tytuł: <b>{{.Form.Title}}</b> · Rozpoczęcie: {{if .Form.Start}}{{.Form.Start}}{{else}}od razu{{end}} · Deadline: {{if .Form.Deadline}}{{.Form.Deadline}}{{else}}—{{end}}</p>
+{{if .Form.Creator}}<p>Twórca: <b>{{.Form.Creator}}</b></p>{{end}}
 <section>
 <form method="post">
   <input type="hidden" name="title" value="{{.Form.Title}}">
   <input type="hidden" name="videos" value="{{.Form.Videos}}">
+  <input type="hidden" name="start" value="{{.Form.Start}}">
   <input type="hidden" name="deadline" value="{{.Form.Deadline}}">
+  <input type="hidden" name="creator" value="{{.Form.Creator}}">
+  <input type="hidden" name="creator_pin" value="{{.Form.CreatorPin}}">
   <input type="hidden" name="pin" value="{{.Form.Pin}}">
   <input type="hidden" name="pin2" value="{{.Form.Pin2}}">
   <input type="hidden" name="songcount" value="{{.SongCount}}">
@@ -828,6 +871,9 @@ func (s *Server) handleCreateBack(w http.ResponseWriter, r *http.Request) {
 		renderWizardStep1(w, http.StatusBadRequest, wizardForm{}, errMsg)
 		return
 	}
+	if !s.checkCreatorForm(w, r, form) {
+		return
+	}
 	renderWizardStep1(w, http.StatusOK, form, "")
 }
 
@@ -836,6 +882,9 @@ func (s *Server) handleCreatePreview(w http.ResponseWriter, r *http.Request) {
 	form, errMsg := wizardFormFromRequest(r)
 	if errMsg != "" {
 		renderWizardStep1(w, http.StatusBadRequest, form, errMsg)
+		return
+	}
+	if !s.checkCreatorForm(w, r, form) {
 		return
 	}
 
@@ -1043,6 +1092,9 @@ func (s *Server) handleCreatePersist(w http.ResponseWriter, r *http.Request) {
 		renderWizardStep1(w, http.StatusBadRequest, form, errMsg)
 		return
 	}
+	if !s.checkCreatorForm(w, r, form) {
+		return
+	}
 
 	count, err := strconv.Atoi(strings.TrimSpace(r.PostFormValue("songcount")))
 	if err != nil || count < 1 || count > 1000 {
@@ -1094,6 +1146,13 @@ func (s *Server) handleCreatePersist(w http.ResponseWriter, r *http.Request) {
 		renderWizardStep1(w, http.StatusBadRequest, form, "Nieprawidłowy format terminu.")
 		return
 	}
+	// The start date is the same optional date + time pair; empty means the
+	// voting opens right away.
+	start, err := parseDeadline(form.Start)
+	if err != nil {
+		renderWizardStep1(w, http.StatusBadRequest, form, "Nieprawidłowy format rozpoczęcia.")
+		return
+	}
 
 	// Only links to Eurovision songs are allowed, so re-check the submitted
 	// videos the same way the preview step did — the review form is a plain
@@ -1119,7 +1178,21 @@ func (s *Server) handleCreatePersist(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to hash pin", http.StatusInternalServerError)
 		return
 	}
-	v, err := s.store.CreateVotingWithSongs(r.Context(), form.Title, songs, string(pinHash), deadline)
+	// The creator account must exist before the voting can name it (the
+	// column is a foreign key): a new username is created here, an existing
+	// one has its PIN verified again — the form was validated steps ago.
+	if form.Creator != "" {
+		err := s.store.EnsureUser(r.Context(), store.Account{Username: form.Creator, Pin: form.CreatorPin})
+		if errors.Is(err, store.ErrInvalidPin) {
+			renderWizardStep1(w, http.StatusBadRequest, form, "Nieprawidłowy PIN dla tej nazwy użytkownika.")
+			return
+		}
+		if err != nil {
+			http.Error(w, "failed to store creator account", http.StatusInternalServerError)
+			return
+		}
+	}
+	v, err := s.store.CreateVotingWithSongs(r.Context(), form.Title, songs, string(pinHash), deadline, start, form.Creator)
 	if err != nil {
 		http.Error(w, "failed to create voting", http.StatusInternalServerError)
 		return
@@ -1171,13 +1244,16 @@ func renderWizardStep1(w http.ResponseWriter, status int, form wizardForm, errMs
 // back out of a value a later step round-tripped.
 func renderWizardStep1Data(w http.ResponseWriter, status int, data wizardData) {
 	data.Deadline = deadlineFieldsFor(data.Form.DeadlineDate, data.Form.DeadlineTime)
+	data.Start = deadlineFieldsFor(data.Form.StartDate, data.Form.StartTime)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
 	wizardStep1Template.Execute(w, data)
 }
 
 // wizardFormFromRequest reads the wizard fields and validates the basics
-// (title, PIN pair, deadline). An empty message means the form is valid.
+// (title, PIN pair, deadline and start date). An empty message means the form
+// is valid. The creator pair needs the store, so the handlers validate it
+// separately with checkCreator.
 func wizardFormFromRequest(r *http.Request) (wizardForm, string) {
 	form := wizardForm{
 		Title:        strings.TrimSpace(r.PostFormValue("title")),
@@ -1185,12 +1261,17 @@ func wizardFormFromRequest(r *http.Request) (wizardForm, string) {
 		Deadline:     strings.TrimSpace(r.PostFormValue("deadline")),
 		DeadlineDate: strings.TrimSpace(r.PostFormValue("deadline_date")),
 		DeadlineTime: strings.TrimSpace(r.PostFormValue("deadline_time")),
+		Start:        strings.TrimSpace(r.PostFormValue("start")),
+		StartDate:    strings.TrimSpace(r.PostFormValue("start_date")),
+		StartTime:    strings.TrimSpace(r.PostFormValue("start_time")),
+		Creator:      strings.TrimSpace(r.PostFormValue("creator")),
+		CreatorPin:   strings.TrimSpace(r.PostFormValue("creator_pin")),
 		Pin:          r.PostFormValue("pin"),
 		Pin2:         r.PostFormValue("pin2"),
 	}
-	// Step 1 edits the 24-hour date + time pair; steps 2 and 3 carry the
-	// combined value in one hidden field. Whichever arrived, both halves are
-	// filled so a re-rendered step 1 shows what was picked.
+	// Step 1 edits the 24-hour date + time pairs; steps 2 and 3 carry the
+	// combined values in one hidden field each. Whichever arrived, both
+	// halves are filled so a re-rendered step 1 shows what was picked.
 	if form.DeadlineDate != "" || form.DeadlineTime != "" {
 		combined, err := combineDeadline(form.DeadlineDate, form.DeadlineTime)
 		if err != nil {
@@ -1199,6 +1280,15 @@ func wizardFormFromRequest(r *http.Request) (wizardForm, string) {
 		form.Deadline = combined
 	} else {
 		form.DeadlineDate, form.DeadlineTime = splitDeadline(form.Deadline)
+	}
+	if form.StartDate != "" || form.StartTime != "" {
+		combined, err := combineDeadline(form.StartDate, form.StartTime)
+		if err != nil {
+			return form, "Nieprawidłowe rozpoczęcie — wybierz datę i godzinę (24h)."
+		}
+		form.Start = combined
+	} else {
+		form.StartDate, form.StartTime = splitDeadline(form.Start)
 	}
 	if form.Title == "" {
 		return form, "Podaj tytuł głosowania."
@@ -1215,7 +1305,60 @@ func wizardFormFromRequest(r *http.Request) (wizardForm, string) {
 	if _, err := parseDeadline(form.Deadline); err != nil {
 		return form, "Nieprawidłowy format terminu."
 	}
+	if _, err := parseDeadline(form.Start); err != nil {
+		return form, "Nieprawidłowy format rozpoczęcia."
+	}
 	return form, ""
+}
+
+// checkCreator validates the optional creator pair ("Twórca (opcjonalnie)" of
+// step 1) the way the SPA's send dialog does: both fields or neither, the
+// backend's username and PIN shapes, and — for a username that already exists —
+// its own PIN, verified against the stored hash. A new username is accepted and
+// gets its account when the voting is saved (see handleCreatePersist). The
+// returned message is the Polish error to show, "" when the pair is fine; err
+// reports a store failure only.
+func (s *Server) checkCreator(ctx context.Context, form wizardForm) (string, error) {
+	if form.Creator == "" && form.CreatorPin == "" {
+		return "", nil
+	}
+	if form.Creator == "" || form.CreatorPin == "" {
+		return "Podaj nazwę użytkownika i PIN twórcy albo zostaw oba pola puste.", nil
+	}
+	if !usernamePattern.MatchString(form.Creator) {
+		return "Nazwa użytkownika twórcy: 3–64 znaki (litery, cyfry, kropka, podkreślenie, myślnik).", nil
+	}
+	if !pinPattern.MatchString(form.CreatorPin) {
+		return "PIN twórcy musi mieć od 4 do 8 cyfr.", nil
+	}
+	auth, err := s.store.GetUserAuth(ctx, form.Creator)
+	if errors.Is(err, store.ErrNotFound) {
+		// A new account: the wizard creates it when the voting is saved,
+		// so a mistyped form never leaves an account behind.
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if bcrypt.CompareHashAndPassword([]byte(auth.PinHash), []byte(form.CreatorPin)) != nil {
+		return "Nieprawidłowy PIN dla tej nazwy użytkownika.", nil
+	}
+	return "", nil
+}
+
+// checkCreatorForm runs checkCreator and renders step 1 with the Polish error
+// when the pair is rejected. It reports whether the form may go on.
+func (s *Server) checkCreatorForm(w http.ResponseWriter, r *http.Request, form wizardForm) bool {
+	msg, err := s.checkCreator(r.Context(), form)
+	if err != nil {
+		http.Error(w, "failed to load user", http.StatusInternalServerError)
+		return false
+	}
+	if msg != "" {
+		renderWizardStep1(w, http.StatusBadRequest, form, msg)
+		return false
+	}
+	return true
 }
 
 // parseDeadline parses the optional deadline field: RFC3339, or the combined

@@ -136,7 +136,8 @@ var panelTemplate = template.Must(template.New("panel").Funcs(metaFuncMap).Parse
 <body>
 ` + siteHeader + `
 <h1>{{.Title}}</h1>
-<p class="count">Kod: <code>{{.Code}}</code> · Link do głosowania: <code>{{.VotingLink}}</code> · Deadline: {{.Deadline}} · Liczba głosów: {{.Votes}}</p>
+<p class="count">Kod: <code>{{.Code}}</code> · Link do głosowania: <code>{{.VotingLink}}</code> · Rozpoczęcie: {{.StartsAt}} · Deadline: {{.Deadline}} · Liczba głosów: {{.Votes}}</p>
+{{if .NotStarted}}<p class="warn">Głosowanie jeszcze się nie rozpoczęło ({{.StartsAt}}) — jest niewidoczne dla głosujących i nie przyjmuje głosów.</p>{{end}}
 {{if .Closed}}<p class="warn">Głosowanie zakończone {{.Deadline}} — wyniki są publiczne, panel nie wymaga już PIN-u.</p>{{end}}
 
 {{if .HasVotes}}
@@ -247,10 +248,30 @@ var panelTemplate = template.Must(template.New("panel").Funcs(metaFuncMap).Parse
     popraw, co trzeba, i zapisz (nowe głosowanie dostanie własny kod).</p>
   <p><a class="button" href="/create?from={{.Code}}">Skopiuj do nowego głosowania</a></p>
   {{if .CanManage}}
+  {{if .Note}}<p class="ok">{{.Note}}</p>{{end}}
+  <h3>Rozpoczęcie głosowania</h3>
+  <p class="count">Obecne rozpoczęcie: {{.StartsAt}}</p>
+  {{if .StartError}}<p class="error">{{.StartError}}</p>{{end}}
+  <form class="deadline-form" method="post" action="/stats/{{.Code}}/start">
+    <label>Data
+      <input type="date" name="start_date" value="{{.StartForm.Date}}">
+    </label>
+    <label>Godzina (24h)
+      <select name="start_time">
+        <option value="">—</option>
+        {{range .StartForm.Times}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Value}}</option>{{end}}
+      </select>
+    </label>
+    <div class="actions">
+      <button type="submit" name="action" value="save">Zapisz rozpoczęcie</button>
+      <button type="submit" name="action" value="clear" class="danger">Rozpocznij teraz</button>
+    </div>
+  </form>
+  <p class="hint">Przed rozpoczęciem głosowanie jest niewidoczne dla głosujących i nie przyjmuje głosów.
+    „Rozpocznij teraz” otwiera je natychmiast.</p>
   <h3>Termin głosowania</h3>
   <p class="count">Obecny termin: {{if .HasDeadline}}{{.Deadline}}{{else}}brak{{end}}</p>
   {{if .DeadlineError}}<p class="error">{{.DeadlineError}}</p>{{end}}
-  {{if .Note}}<p class="ok">{{.Note}}</p>{{end}}
   <form class="deadline-form" method="post" action="/stats/{{.Code}}/deadline">
     <label>Data
       <input type="date" name="deadline_date" value="{{.DeadlineForm.Date}}">
@@ -459,10 +480,19 @@ type panelData struct {
 	HasDeadline bool
 	// DeadlineForm is the 24-hour date + time pair of the deadline editor.
 	DeadlineForm deadlineFields
-	// Note and DeadlineError are the outcome of the last panel action: a
-	// success note in Polish, or the reason the submitted term was rejected.
+	// StartsAt is the voting's start date, formatted for the header and the
+	// start-date section; NotStarted marks a voting that has not opened yet
+	// (invisible to voters, no votes accepted).
+	StartsAt   string
+	NotStarted bool
+	// StartForm is the 24-hour date + time pair of the start-date editor.
+	StartForm deadlineFields
+	// Note, DeadlineError and StartError are the outcome of the last panel
+	// action: a success note in Polish, or the reason the submitted date of
+	// one of the two editors was rejected.
 	Note          string
 	DeadlineError string
+	StartError    string
 }
 
 // voteDeleteTarget is the confirmation page's view of one submission that is
@@ -630,12 +660,13 @@ func (s *Server) handleStatsPanel(w http.ResponseWriter, r *http.Request) {
 		s.writeStatsPIN(w, v, "", http.StatusOK)
 		return
 	}
-	s.renderPanel(w, r, v, http.StatusOK, panelNote(r), "")
+	s.renderPanel(w, r, v, http.StatusOK, panelNote(r), "", "")
 }
 
-// renderPanel writes the panel of v, with an optional success note or deadline
-// error from the action that led here.
-func (s *Server) renderPanel(w http.ResponseWriter, r *http.Request, v store.Voting, status int, note, deadlineErr string) {
+// renderPanel writes the panel of v, with an optional success note or the
+// error of the editor action that led here (deadlineErr for the deadline
+// editor, startErr for the start-date one).
+func (s *Server) renderPanel(w http.ResponseWriter, r *http.Request, v store.Voting, status int, note, deadlineErr, startErr string) {
 	data, err := s.buildPanel(r, v)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -643,6 +674,7 @@ func (s *Server) renderPanel(w http.ResponseWriter, r *http.Request, v store.Vot
 	}
 	data.Note = note
 	data.DeadlineError = deadlineErr
+	data.StartError = startErr
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
 	panelTemplate.Execute(w, data)
@@ -672,11 +704,11 @@ func (s *Server) handleStatsDeadline(w http.ResponseWriter, r *http.Request) {
 		combined, err := combineDeadline(r.PostFormValue("deadline_date"), r.PostFormValue("deadline_time"))
 		if err != nil || combined == "" {
 			s.renderPanel(w, r, v, http.StatusBadRequest, "",
-				"Nieprawidłowy termin — wybierz datę i godzinę (24h) albo użyj „Usuń termin”.")
+				"Nieprawidłowy termin — wybierz datę i godzinę (24h) albo użyj „Usuń termin”.", "")
 			return
 		}
 		if deadline, err = parseDeadline(combined); err != nil {
-			s.renderPanel(w, r, v, http.StatusBadRequest, "", invalidTerm)
+			s.renderPanel(w, r, v, http.StatusBadRequest, "", invalidTerm, "")
 			return
 		}
 	}
@@ -692,7 +724,55 @@ func (s *Server) handleStatsDeadline(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to load voting", http.StatusInternalServerError)
 		return
 	}
-	s.renderPanel(w, r, updated, http.StatusOK, note, "")
+	s.renderPanel(w, r, updated, http.StatusOK, note, "", "")
+}
+
+// handleStatsStart saves a new start date or — with action=clear — restarts
+// the voting right now. It is the start-date twin of handleStatsDeadline: the
+// same panel cookie (a public, closed panel is readable but never editable),
+// the same 24-hour date + time pair, one action value and one column UPDATE
+// behind s.store.SetVotingStart. Starting early is allowed on purpose: an
+// organizer who finished preparing a voting does not have to wait for the date
+// they typed earlier.
+func (s *Server) handleStatsStart(w http.ResponseWriter, r *http.Request) {
+	v, ok := s.statsAuth(w, r)
+	if !ok {
+		return
+	}
+	var (
+		startsAt time.Time
+		note     = "Rozpoczęcie zapisane."
+	)
+	if r.PostFormValue("action") == "clear" {
+		startsAt = time.Now()
+		note = "Głosowanie rozpoczęte teraz."
+	} else {
+		combined, err := combineDeadline(r.PostFormValue("start_date"), r.PostFormValue("start_time"))
+		if err != nil || combined == "" {
+			s.renderPanel(w, r, v, http.StatusBadRequest, "",
+				"", "Nieprawidłowe rozpoczęcie — wybierz datę i godzinę (24h) albo użyj „Rozpocznij teraz”.")
+			return
+		}
+		parsed, err := parseDeadline(combined)
+		if err != nil || parsed == nil {
+			s.renderPanel(w, r, v, http.StatusBadRequest, "",
+				"", "Nieprawidłowe rozpoczęcie — wybierz datę i godzinę (24h).")
+			return
+		}
+		startsAt = *parsed
+	}
+	if err := s.store.SetVotingStart(r.Context(), v.Code, startsAt); err != nil {
+		http.Error(w, "failed to update the start date", http.StatusInternalServerError)
+		return
+	}
+	// Re-read the voting so the header and both editors show the dates the
+	// edit just produced.
+	updated, err := s.store.GetVoting(r.Context(), v.Code)
+	if err != nil {
+		http.Error(w, "failed to load voting", http.StatusInternalServerError)
+		return
+	}
+	s.renderPanel(w, r, updated, http.StatusOK, note, "", "")
 }
 
 // votingClosed reports whether a voting's deadline has passed. From then on
@@ -848,6 +928,13 @@ func (s *Server) buildPanel(r *http.Request, v store.Voting) (panelData, error) 
 		DistHeader: store.DistPoints,
 		CanManage:  s.statsCookieValid(r, v),
 	}
+
+	// Both editors start from the voting's current dates.
+	data.StartsAt = formatDeadline(&v.StartsAt)
+	data.NotStarted = !v.Started(time.Now())
+	data.StartForm = deadlineFieldsFor(
+		v.StartsAt.In(time.Local).Format(deadlineDateLayout),
+		v.StartsAt.In(time.Local).Format(deadlineClockLayout))
 
 	// The deadline editor starts from the voting's current deadline (or
 	// empty fields when it has none).
@@ -1042,7 +1129,10 @@ func formatNullFloat(v sql.NullFloat64) string {
 }
 
 // handleShortLink redirects the public short link /v/{code} to the app with
-// the voting's videos, the API base and the code as query parameters.
+// the voting's videos, the API base and the code as query parameters. A voting
+// that has not started yet answers 404 like an unknown code: its link is only
+// handed out once it opens, and the organizer reaches it through the stats
+// panel meanwhile.
 func (s *Server) handleShortLink(w http.ResponseWriter, r *http.Request) {
 	v, err := s.store.GetVoting(r.Context(), r.PathValue("code"))
 	if errors.Is(err, store.ErrNotFound) {
@@ -1051,6 +1141,10 @@ func (s *Server) handleShortLink(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		http.Error(w, "failed to load voting", http.StatusInternalServerError)
+		return
+	}
+	if !v.Started(time.Now()) {
+		http.NotFound(w, r)
 		return
 	}
 	base := s.publicBaseURL(r)

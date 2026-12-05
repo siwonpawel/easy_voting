@@ -34,6 +34,9 @@ WHERE u.username = $1
 	AND NOT EXISTS (
 		SELECT 1 FROM submissions s WHERE s.user_id = u.username
 	)
+	AND NOT EXISTS (
+		SELECT 1 FROM votings v WHERE v.created_by = u.username
+	)
 `
 
 // An account exists only to own its votes: once its last submission anywhere
@@ -41,6 +44,9 @@ WHERE u.username = $1
 // it. The NOT EXISTS guards the rule (only this username, only when no
 // submission in any voting still points at it), and submissions.user_id is
 // ON DELETE SET NULL, so nothing else can be surprised by the row going away.
+// An account that created a voting is never orphaned either: the voting still
+// names it as its creator (votings.created_by), so the account has to outlive
+// its last vote.
 func (q *Queries) DeleteOrphanUser(ctx context.Context, username string) (int64, error) {
 	result, err := q.db.Exec(ctx, deleteOrphanUser, username)
 	if err != nil {

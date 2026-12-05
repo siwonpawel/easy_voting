@@ -2,6 +2,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -129,6 +130,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /create/persist", s.handleCreatePersist)
 	mux.HandleFunc("GET /stats/{code}", s.handleStatsPanel)
 	mux.HandleFunc("POST /stats/{code}", s.handleStatsPin) // the in-page PIN form
+	mux.HandleFunc("POST /stats/{code}/start", s.handleStatsStart)
 	mux.HandleFunc("POST /stats/{code}/deadline", s.handleStatsDeadline)
 	mux.HandleFunc("POST /stats/{code}/votes/delete", s.handleStatsVoteDeleteAsk)
 	mux.HandleFunc("POST /stats/{code}/votes/delete/confirm", s.handleStatsVoteDelete)
@@ -383,6 +385,15 @@ func (s *Server) handleCreateSubmission(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 
+	// A voting scheduled for later accepts no votes yet. The code in the body
+	// names it; a link without ?c= names it through its voting key instead, so
+	// neither route can slip a vote into a voting that has not started.
+	if v, ok := s.sendTargetVoting(r.Context(), req.Code, key); ok &&
+		!v.Started(time.Now()) {
+		writeError(w, http.StatusForbidden, notStartedMsg)
+		return
+	}
+
 	stored, err := s.store.CreateSubmission(r.Context(), key, req.Code, acct, sub)
 	if errors.Is(err, store.ErrInvalidPin) {
 		writeError(w, http.StatusUnauthorized, "invalid pin")
@@ -407,6 +418,10 @@ func (s *Server) handleVoterHistory(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if s.hiddenUntilStart(r.Context(), key) {
+		writeError(w, http.StatusNotFound, hiddenVotingMsg)
+		return
+	}
 	voter := strings.TrimSpace(r.PathValue("voterName"))
 	subs, total, err := s.store.VoterSubmissions(r.Context(), key, voter, maxHistory)
 	if err != nil {
@@ -428,6 +443,46 @@ func (s *Server) handleVoterHistory(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// notStartedMsg is the Polish answer of the send endpoint while a voting has
+// not started yet (403). The SPA shows it in the dialog's status line, next to
+// the closed-voting message it renders for 410.
+const notStartedMsg = "Głosowanie jeszcze się nie rozpoczęło."
+
+// hiddenVotingMsg is what the read endpoints answer for a voting that has not
+// started yet: the plain 404 body an unknown key gets, so the voting's
+// existence (and its title or vote count) never leaks.
+const hiddenVotingMsg = "not found"
+
+// sendTargetVoting resolves the managed voting a submission names: through the
+// code in the body when the link carried one, else through the voting key.
+// ok is false for an unknown code and for a key that was never created through
+// the wizard (legacy ?v= links), which are exactly the cases nothing can be
+// enforced on.
+func (s *Server) sendTargetVoting(ctx context.Context, code, votingKey string) (store.Voting, bool) {
+	if code != "" {
+		if v, err := s.store.GetVoting(ctx, code); err == nil {
+			return v, true
+		}
+	}
+	if v, err := s.store.VotingByKey(ctx, votingKey); err == nil {
+		return v, true
+	}
+	return store.Voting{}, false
+}
+
+// hiddenUntilStart reports whether the managed voting behind a voting key has
+// not started yet, so the read endpoints answer 404: a voting scheduled for
+// later must not exist for anybody but its creator (who sees it in /me and in
+// the stats panel, both keyed by its code). A key without a managed voting
+// (legacy ?v= links) is never hidden.
+func (s *Server) hiddenUntilStart(ctx context.Context, votingKey string) bool {
+	v, err := s.store.VotingByKey(ctx, votingKey)
+	if err != nil {
+		return false
+	}
+	return !v.Started(time.Now())
 }
 
 // handleOpenVotings serves the public list of votings that still accept
@@ -470,6 +525,10 @@ func (s *Server) handleListSubmissions(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if s.hiddenUntilStart(r.Context(), key) {
+		writeError(w, http.StatusNotFound, hiddenVotingMsg)
+		return
+	}
 	subs, err := s.store.ListSubmissions(r.Context(), key)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to list submissions")
@@ -493,6 +552,10 @@ func (s *Server) handleTotals(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("votingKey")
 	if _, err := voting.ValidateVotingKey(key); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if s.hiddenUntilStart(r.Context(), key) {
+		writeError(w, http.StatusNotFound, hiddenVotingMsg)
 		return
 	}
 	subs, err := s.store.ListSubmissions(r.Context(), key)

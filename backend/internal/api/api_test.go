@@ -325,10 +325,12 @@ func (m *memStore) CreateVoting(_ context.Context, title, videoIDs string, deadl
 	for _, id := range ids {
 		songs = append(songs, store.NewSong{VideoID: id})
 	}
-	return m.CreateVotingWithSongs(context.Background(), title, songs, "", deadline)
+	return m.CreateVotingWithSongs(context.Background(), title, songs, "", deadline, nil, "")
 }
 
-func (m *memStore) CreateVotingWithSongs(_ context.Context, title string, songs []store.NewSong, pinHash string, deadline *time.Time) (store.Voting, error) {
+// CreateVotingWithSongs mirrors the postgres implementation: a nil start date
+// means "starts now", and createdBy names an account that must already exist.
+func (m *memStore) CreateVotingWithSongs(_ context.Context, title string, songs []store.NewSong, pinHash string, deadline *time.Time, startsAt *time.Time, createdBy string) (store.Voting, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.failErr != nil {
@@ -390,9 +392,14 @@ func (m *memStore) CreateVotingWithSongs(_ context.Context, title string, songs 
 		catalog = append(catalog, row)
 	}
 	videoIDs := strings.Join(ids, ",")
+	start := createdAt
+	if startsAt != nil {
+		start = *startsAt
+	}
 	v := store.Voting{
 		Code: code, Title: title, VideoIDs: videoIDs,
-		VotingKey: voting.VotingKeyFromIDs(ids), PinHash: pinHash, Deadline: deadline, CreatedAt: createdAt,
+		VotingKey: voting.VotingKeyFromIDs(ids), PinHash: pinHash, Deadline: deadline,
+		StartsAt: start, CreatedBy: createdBy, CreatedAt: createdAt,
 	}
 	m.votings[code] = v
 	m.votingOrder = append(m.votingOrder, code)
@@ -408,6 +415,44 @@ func (m *memStore) GetVoting(_ context.Context, code string) (store.Voting, erro
 		return store.Voting{}, fmt.Errorf("voting %q: %w", code, store.ErrNotFound)
 	}
 	return v, nil
+}
+
+// VotingByKey mirrors the postgres implementation: the managed voting with
+// that canonical key, ErrNotFound for a key the wizard never produced.
+func (m *memStore) VotingByKey(_ context.Context, votingKey string) (store.Voting, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, code := range m.votingOrder {
+		if v := m.votings[code]; v.VotingKey == votingKey {
+			return v, nil
+		}
+	}
+	return store.Voting{}, fmt.Errorf("voting key %q: %w", votingKey, store.ErrNotFound)
+}
+
+// ListUserCreatedVotings mirrors the postgres implementation: every voting the
+// account created, newest first, codes breaking ties.
+func (m *memStore) ListUserCreatedVotings(_ context.Context, username string) ([]store.CreatedVoting, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := []store.CreatedVoting{}
+	for _, code := range m.votingOrder {
+		v := m.votings[code]
+		if v.CreatedBy != username {
+			continue
+		}
+		out = append(out, store.CreatedVoting{
+			Code: v.Code, Title: v.Title, StartsAt: v.StartsAt, Deadline: v.Deadline,
+		})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		ci, cj := m.votings[out[i].Code].CreatedAt, m.votings[out[j].Code].CreatedAt
+		if !ci.Equal(cj) {
+			return ci.After(cj)
+		}
+		return out[i].Code > out[j].Code
+	})
+	return out, nil
 }
 
 func (m *memStore) ListAllVotings(_ context.Context) ([]store.Voting, error) {
@@ -460,10 +505,22 @@ func (m *memStore) DeleteSubmission(_ context.Context, votingCode string, submis
 	}
 	m.items = kept
 	delete(m.songVotes, submissionID)
-	if owner != "" && !m.userHasSubmissions(owner) {
+	if owner != "" && !m.userHasSubmissions(owner) && !m.userCreatedVotings(owner) {
 		delete(m.users, owner)
 	}
 	return true, nil
+}
+
+// userCreatedVotings reports whether the account created any voting, which
+// keeps it alive like a remaining submission does (the DeleteOrphanUser rule).
+// Callers must hold m.mu.
+func (m *memStore) userCreatedVotings(username string) bool {
+	for _, v := range m.votings {
+		if v.CreatedBy == username {
+			return true
+		}
+	}
+	return false
 }
 
 // userHasSubmissions reports whether any submission of any voting is still
@@ -488,6 +545,39 @@ func (m *memStore) SetVotingDeadline(_ context.Context, code string, deadline *t
 	}
 	v.Deadline = deadline
 	m.votings[code] = v
+	return nil
+}
+
+// SetVotingStart mirrors the postgres implementation: only the start date of
+// the voting changes, and "start now" passes the current time.
+func (m *memStore) SetVotingStart(_ context.Context, code string, startsAt time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	v, ok := m.votings[code]
+	if !ok {
+		return fmt.Errorf("voting %q: %w", code, store.ErrNotFound)
+	}
+	v.StartsAt = startsAt
+	m.votings[code] = v
+	return nil
+}
+
+// EnsureUser mirrors the postgres implementation: the account is created on
+// first use and its PIN verified afterwards (ErrInvalidPin on a mismatch).
+func (m *memStore) EnsureUser(_ context.Context, acct store.Account) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if u, ok := m.users[acct.Username]; ok {
+		if bcrypt.CompareHashAndPassword([]byte(u.PinHash), []byte(acct.Pin)) != nil {
+			return store.ErrInvalidPin
+		}
+		return nil
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte(acct.Pin), bcrypt.MinCost)
+	if err != nil {
+		return err
+	}
+	m.users[acct.Username] = &fakeUser{Username: acct.Username, PinHash: string(hash)}
 	return nil
 }
 
@@ -563,7 +653,8 @@ func (m *memStore) ListUserSubmissions(_ context.Context, username string) ([]st
 }
 
 // OpenVotings mirrors the postgres implementation: votings without a deadline
-// or with one in the future, newest first, codes breaking ties.
+// or with one in the future that have already started, newest first, codes
+// breaking ties.
 func (m *memStore) OpenVotings(_ context.Context) ([]store.ListedVoting, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -572,6 +663,9 @@ func (m *memStore) OpenVotings(_ context.Context) ([]store.ListedVoting, error) 
 	for _, code := range m.votingOrder {
 		v := m.votings[code]
 		if v.Deadline != nil && !v.Deadline.After(now) {
+			continue
+		}
+		if !v.Started(now) {
 			continue
 		}
 		out = append(out, store.ListedVoting{Code: v.Code, Title: v.Title, Deadline: v.Deadline})
@@ -587,7 +681,8 @@ func (m *memStore) OpenVotings(_ context.Context) ([]store.ListedVoting, error) 
 }
 
 // RecentVotings mirrors the postgres implementation: the votings whose
-// deadline passed, most recently closed first (the deadline orders them).
+// deadline passed and that have started, most recently closed first (the
+// deadline orders them).
 func (m *memStore) RecentVotings(_ context.Context) ([]store.ListedVoting, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -595,7 +690,7 @@ func (m *memStore) RecentVotings(_ context.Context) ([]store.ListedVoting, error
 	out := []store.ListedVoting{}
 	for _, code := range m.votingOrder {
 		v := m.votings[code]
-		if v.Deadline == nil || v.Deadline.After(now) {
+		if v.Deadline == nil || v.Deadline.After(now) || !v.Started(now) {
 			continue
 		}
 		out = append(out, store.ListedVoting{Code: v.Code, Title: v.Title, Deadline: v.Deadline})
@@ -1024,7 +1119,7 @@ func TestTotalsAggregationAndOrder(t *testing.T) {
 		{VideoID: "bbbbbbbbbbb", Country: "Polska", Year: 2025, Artist: "B", Title: "Tb"},
 		{VideoID: "ccccccccccc"},
 	}
-	created, err := st.CreateVotingWithSongs(context.Background(), "Finał", songs, "", nil)
+	created, err := st.CreateVotingWithSongs(context.Background(), "Finał", songs, "", nil, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1304,17 +1399,17 @@ func TestOpenVotingsList(t *testing.T) {
 	past := time.Now().Add(-time.Hour)
 	future := time.Now().Add(24 * time.Hour)
 	noDeadline, err := st.CreateVotingWithSongs(context.Background(), "Bez terminu",
-		[]store.NewSong{{VideoID: "aaaaaaaaaaa"}}, "1234", nil)
+		[]store.NewSong{{VideoID: "aaaaaaaaaaa"}}, "1234", nil, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	openOne, err := st.CreateVotingWithSongs(context.Background(), "Otwarte",
-		[]store.NewSong{{VideoID: "bbbbbbbbbbb"}}, "1234", &future)
+		[]store.NewSong{{VideoID: "bbbbbbbbbbb"}}, "1234", &future, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	expired, err := st.CreateVotingWithSongs(context.Background(), "Zamknięte",
-		[]store.NewSong{{VideoID: "ccccccccccc"}}, "1234", &past)
+		[]store.NewSong{{VideoID: "ccccccccccc"}}, "1234", &past, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1396,7 +1491,7 @@ func TestRecentVotingsList(t *testing.T) {
 	mk := func(title, videoID string, deadline *time.Time) store.Voting {
 		t.Helper()
 		v, err := st.CreateVotingWithSongs(context.Background(), title,
-			[]store.NewSong{{VideoID: videoID}}, "1234", deadline)
+			[]store.NewSong{{VideoID: videoID}}, "1234", deadline, nil, "")
 		if err != nil {
 			t.Fatal(err)
 		}

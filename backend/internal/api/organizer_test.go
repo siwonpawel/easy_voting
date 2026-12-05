@@ -51,7 +51,7 @@ func createVotingWithPIN(t *testing.T, st *memStore, title, videos, pin string) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	v, err := st.CreateVotingWithSongs(context.Background(), title, songs, string(hash), nil)
+	v, err := st.CreateVotingWithSongs(context.Background(), title, songs, string(hash), nil, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -467,7 +467,7 @@ func TestStatsPanelRenders(t *testing.T) {
 		{VideoID: "eg5RtEX1zJ0", Country: "Polska", Year: 2025, Artist: "Justyna Steczkowska", Title: "GAJA"},
 	}
 	hash, _ := bcrypt.GenerateFromPassword([]byte("1234"), bcrypt.MinCost)
-	v, err := st.CreateVotingWithSongs(context.Background(), "Półfinał 1", songs, string(hash), nil)
+	v, err := st.CreateVotingWithSongs(context.Background(), "Półfinał 1", songs, string(hash), nil, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -626,7 +626,7 @@ func createVotingWithPINAndDeadline(t *testing.T, st *memStore, title, videos, p
 	if err != nil {
 		t.Fatal(err)
 	}
-	v, err := st.CreateVotingWithSongs(context.Background(), title, songs, string(hash), deadline)
+	v, err := st.CreateVotingWithSongs(context.Background(), title, songs, string(hash), deadline, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}

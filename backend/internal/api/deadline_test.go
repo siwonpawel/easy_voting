@@ -26,7 +26,14 @@ func newVotingWithCatalog(t *testing.T, st *memStore, title, pin string, songs [
 	if err != nil {
 		t.Fatal(err)
 	}
-	v, err := st.CreateVotingWithSongs(context.Background(), title, songs, string(hash), deadline)
+	return newVotingForTest(t, st, title, songs, string(hash), deadline, nil, "")
+}
+
+// newVotingForTest stores one voting with every wizard option spelled out: the
+// stats PIN hash, the deadline, the start date (nil = now) and the creator.
+func newVotingForTest(t *testing.T, st *memStore, title string, songs []store.NewSong, hash string, deadline, startsAt *time.Time, createdBy string) store.Voting {
+	t.Helper()
+	v, err := st.CreateVotingWithSongs(context.Background(), title, songs, hash, deadline, startsAt, createdBy)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -170,9 +177,10 @@ func TestWizardStep1Uses24HourControl(t *testing.T) {
 			t.Errorf("step 1 missing %q", want)
 		}
 	}
-	// 96 quarter-hour slots plus the empty "no time" option, all 24-hour.
-	if got, want := strings.Count(body, "<option value="), len(deadlineTimeSlots)+1; got != want {
-		t.Errorf("time select has %d options, want %d", got, want)
+	// Two 24-hour selects (start date and deadline), each 96 quarter-hour
+	// slots plus the empty "no time" option, all 24-hour.
+	if got, want := strings.Count(body, "<option value="), 2*(len(deadlineTimeSlots)+1); got != want {
+		t.Errorf("time selects have %d options, want %d", got, want)
 	}
 	for _, ampm := range []string{"AM", "PM", "am/pm", "a.m."} {
 		if strings.Contains(body, `>`+ampm) || strings.Contains(body, ampm+"<") {
