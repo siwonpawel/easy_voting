@@ -949,6 +949,19 @@ h2 {
   font-size: 0.85rem;
 }
 
+/* Unobtrusive second line under the dialog note: the shared muted "hint" look,
+   used for the voting's remaining time while it is open. */
+.hint {
+  margin: 6px 0 0;
+  color: var(--muted-2);
+  font-size: 0.78rem;
+}
+
+#send-countdown {
+  margin: 6px 20px 0;
+  font-variant-numeric: tabular-nums;
+}
+
 #send-text {
   display: block;
   width: calc(100% - 40px);

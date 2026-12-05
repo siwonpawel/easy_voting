@@ -32,7 +32,8 @@ func scheduledVoting(t *testing.T, st *memStore, title, videos, pin string,
 
 // TestStartDateVisibility pins the visibility rules of a voting that has not
 // started yet: it is missing from the public open list, its short link answers
-// 404, totals/submissions/voters answer 404 like an unknown key, and the send
+// the countdown page (200, and nothing about the voting but its start),
+// totals/submissions/voters answer 404 like an unknown key, and the send
 // endpoint rejects the vote with the chosen 403 + Polish message. Once the start
 // date passes, all of it works again.
 func TestStartDateVisibility(t *testing.T) {
@@ -78,9 +79,10 @@ func TestStartDateVisibility(t *testing.T) {
 		t.Errorf("open list shows a voting that has not started: %s", body)
 	}
 
-	// Short link: 404 while it has not started.
-	if code, _, _ := get(t, ts, "/v/"+scheduled.Code); code != http.StatusNotFound {
-		t.Errorf("short link of a scheduled voting: status = %d, want 404", code)
+	// Short link: the countdown page while it has not started.
+	if code, body, _ := get(t, ts, "/v/"+scheduled.Code); code != http.StatusOK ||
+		!strings.Contains(body, "Głosowanie jeszcze się nie rozpoczęło") {
+		t.Errorf("short link of a scheduled voting: status = %d, want the countdown page (body %s)", code, body)
 	}
 	if code, _, _ := get(t, ts, "/v/"+running.Code); code != http.StatusSeeOther {
 		t.Errorf("short link of a running voting: status = %d, want 303", code)

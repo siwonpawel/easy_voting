@@ -18,10 +18,13 @@ import { oembedUrl, parseOembed, resolveMetadata } from './logic/metadata.js';
 import { formatResults, songLabel } from './logic/results.js';
 import {
   closedVotingsMarkup,
+  fetchVotingMeta,
   fetchVotingList,
+  formatRemainingTime,
   openVotingsMarkup,
   openVotingsUrl,
   recentVotingsUrl,
+  votingMetaUrl,
 } from './logic/votings.js';
 import {
   accountGreeting,
@@ -927,6 +930,7 @@ function setupSendFeature() {
       <button class="icon-btn" id="close-send-x" type="button" aria-label="Zamknij wysyłanie wyników">×</button>
     </div>
     <p id="send-note" class="muted"></p>
+    <p id="send-countdown" class="send-countdown hint" role="status" aria-live="polite" hidden></p>
     <div class="send-review">
       <p class="send-review-title">Do wysłania</p>
       <ul id="send-review" class="send-history-list"></ul>
@@ -990,6 +994,13 @@ function setupSendFeature() {
     totals: $('#send-totals'),
     history: $('#send-history'),
     status: $('#send-status'),
+    countdown: $('#send-countdown'),
+    /** Interval id of the "Głosowanie kończy się za …" line (0 = not running). */
+    countdownTimer: 0,
+    /** The deadline the line counts down to (RFC3339), null when it has none. */
+    countdownDeadline: null,
+    /** Number of the metadata request whose answer is still wanted. */
+    countdownRequest: 0,
     inFlight: false,
     /** Number of the totals request whose answer is still wanted. */
     totalsRequest: 0,
@@ -1078,6 +1089,9 @@ function openSendDialog() {
     state.allIds.length
   } · Nieocenione: ${state.sandbox.length} · Wysyłając ponownie pod tym samym imieniem, zastąpisz swój poprzedni głos.`;
   sendEls.status.textContent = '';
+  // How long the voting still accepts votes: asked again on every open, so a
+  // deadline the organizer moved meanwhile shows up here.
+  loadDeadlineCountdown();
   sendEls.history.hidden = true;
   sendEls.history.innerHTML = '';
   sendEls.totals.hidden = true;
@@ -1114,8 +1128,56 @@ function closeSendDialog() {
   // The section's markup is dropped on the next open, so the chart drawn into
   // it goes with it here instead of leaking its listeners.
   destroyTotalsChart();
+  // Same for the countdown's interval: a closed dialog must not keep ticking.
+  stopDeadlineCountdown();
   closeModal(sendEls.dialog);
   sendEls.button.focus();
+}
+
+/**
+ * Ask the backend how long the voting still runs and start the countdown line.
+ * `GET /api/votings/{key}` answers `{started, deadline}` and nothing else; a
+ * voting without a deadline, a failed fetch (an old `?v=` link's key is a 404)
+ * and a deadline that already passed all leave the line hidden.
+ */
+async function loadDeadlineCountdown() {
+  // A reopen replaces whatever the previous open was counting down to.
+  stopDeadlineCountdown();
+  const request = sendEls.countdownRequest;
+  const meta = await fetchVotingMeta(fetch, votingMetaUrl(votingKey(), ui.apiBase));
+  // A newer open (or a close) owns the line by now.
+  if (request !== sendEls.countdownRequest) return;
+  if (!meta.ok || !meta.deadline) return;
+
+  sendEls.countdownDeadline = meta.deadline;
+  renderDeadlineCountdown();
+  if (!sendEls.countdownDeadline) return; // already closed: nothing to tick
+  sendEls.countdownTimer = window.setInterval(renderDeadlineCountdown, 1000);
+}
+
+/** Write the current "Głosowanie kończy się za …" text into the dialog line. */
+function renderDeadlineCountdown() {
+  const text = formatRemainingTime(sendEls.countdownDeadline);
+  if (text === '') {
+    // The deadline passed while the dialog was open: stop ticking and go quiet.
+    stopDeadlineCountdown();
+    return;
+  }
+  sendEls.countdown.textContent = text;
+  sendEls.countdown.hidden = false;
+}
+
+/** Drop the countdown line, its interval and any answer still in flight. */
+function stopDeadlineCountdown() {
+  sendEls.countdownRequest += 1;
+  if (sendEls.countdownTimer) {
+    window.clearInterval(sendEls.countdownTimer);
+    sendEls.countdownTimer = 0;
+  }
+  sendEls.countdownDeadline = null;
+  if (!sendEls.countdown) return;
+  sendEls.countdown.hidden = true;
+  sendEls.countdown.textContent = '';
 }
 
 /**

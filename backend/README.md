@@ -236,11 +236,24 @@ organizer*. Concretely, while `starts_at > now()`:
 | Surface | Answer before the start |
 |---------|-------------------------|
 | `GET /api/votings/open` / `/recent` (home page) | the voting is simply absent from both: it has neither opened nor closed |
-| `GET /v/{code}` (short link) | `404` |
+| `GET /v/{code}` (short link) | the **countdown page**: `200`, the planned start and a live timer, and nothing else about the voting (see below) |
 | `GET /api/votings/{key}/totals`, `…/submissions`, `…/voters/{name}` | `404 {"error":"not found"}` — the same body an unknown key gets |
 | `POST /api/votings/{key}/submissions` (the send dialog) | `403 {"error":"Głosowanie jeszcze się nie rozpoczęło."}`, nothing stored |
 | `GET /stats/{code}` + its POSTs (organizer panel) | **unchanged**: reachable with the voting's PIN (or its panel cookie) as always, with a warning line that it has not started |
 | `GET /me` (the creator's dashboard) | the voting is listed under "Utworzone głosowania" with the status word **Nierozpoczęte** |
+
+The one deliberate exception is the short link itself. Whoever holds the
+unguessable `/v/{code}` link before the start gets the **countdown page**
+(`countdown.go`): a Polish, `robots: noindex` page in the panel style that says
+"Głosowanie jeszcze się nie rozpoczęło", names the planned start and counts
+down to it — days/hours/minutes/seconds, one tick a second — and reveals
+nothing else (no title, no songs, no votes). The start instant travels as an
+RFC3339 `<time datetime>` in UTC; the page's own JavaScript renders it in the
+**visitor's** timezone and ticks the timer, while a server-rendered sentence (in
+the server's zone, usually UTC) keeps the page readable without JavaScript.
+After the start passes the same route answers its usual `303` into the SPA. The
+countdown page does not open anything else: the lists and the data endpoints
+above stay exactly as they are.
 
 The creator is an ordinary account (`votings.created_by`, the wizard's optional
 "Twórca"): nothing extra is needed to reach a not-started voting, because the
@@ -308,6 +321,17 @@ the date at any time (see the panel's "Rozpoczęcie głosowania" editor), so
   recently closed first (the deadline orders them, codes breaking ties), same
   `{"votings":[…]}` shape. Closed votings need no PIN for their stats panel,
   which is why the home page links to `/stats/{code}` as "Wyniki".
+- `GET /api/votings/{votingKey}` — the timing of one voting, for the send
+  dialog's countdown: `200 {"started":true,"deadline":"2026-12-31T21:00:00Z"}`,
+  `deadline` being `null` when the voting never closes. `started` stays `true`
+  once the deadline passed, because the dialog's countdown still needs that
+  date. Nothing else travels — no title, no songs, no vote count — and there is
+  no auth: the key is the unguessable voting key, and the countdown page
+  already publishes the start moment. Unknown key → `404 {"error":"not
+  found"}`; a key that is not a canonical voting key → `400`. The dialog asks
+  on every open and shows "Głosowanie kończy się za 3 d 04 godz. 12 min"
+  (minutes/seconds once less than an hour is left), showing nothing at all when
+  the voting has no deadline or the request fails.
 - `GET /api/votings/{votingKey}/submissions` — all submissions, oldest first.
 - `GET /api/votings/{votingKey}/totals` — aggregated points per song, points
   desc then id asc; artist/title from the latest submission containing it.
@@ -337,10 +361,10 @@ the date at any time (see the panel's "Rozpoczęcie głosowania" editor), so
   deadline passed. Every one of those POSTs still requires the cookie. See
   above.
 - `GET /v/{code}` — public short link → 303 to
-  `/?v=<videoIds>&api=<base>&c=<code>`; unknown code → 404, and so does a
-  voting whose `starts_at` is still ahead (its link is handed out once it
-  opens; the organizer reaches it through `/stats/{code}` meanwhile). `<base>`
-  is `PUBLIC_BASE_URL` when set, else the request's scheme+host.
+  `/?v=<videoIds>&api=<base>&c=<code>`; unknown code → 404. A voting whose
+  `starts_at` is still ahead answers the **countdown page** (200) instead, and
+  starts redirecting once that date passes. `<base>` is `PUBLIC_BASE_URL` when
+  set, else the request's scheme+host.
 - `GET /me` (+ the `POST /me` login form) — the personal dashboard, always
   on, unlocked by an **in-page login form** exactly like the stats panel (no
   HTTP Basic auth, so no browser user/password popup). Without a valid

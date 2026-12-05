@@ -1130,9 +1130,9 @@ func formatNullFloat(v sql.NullFloat64) string {
 
 // handleShortLink redirects the public short link /v/{code} to the app with
 // the voting's videos, the API base and the code as query parameters. A voting
-// that has not started yet answers 404 like an unknown code: its link is only
-// handed out once it opens, and the organizer reaches it through the stats
-// panel meanwhile.
+// that has not started yet answers the countdown page instead (see
+// countdown.go): whoever holds the unguessable link learns when the voting
+// opens, and nothing else about it.
 func (s *Server) handleShortLink(w http.ResponseWriter, r *http.Request) {
 	v, err := s.store.GetVoting(r.Context(), r.PathValue("code"))
 	if errors.Is(err, store.ErrNotFound) {
@@ -1144,7 +1144,7 @@ func (s *Server) handleShortLink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !v.Started(time.Now()) {
-		http.NotFound(w, r)
+		s.writeVotingCountdown(w, v)
 		return
 	}
 	base := s.publicBaseURL(r)
