@@ -122,6 +122,9 @@ func (s *Server) Handler() http.Handler {
 	// {votingKey} patterns above.
 	mux.HandleFunc("GET /api/votings/open", s.handleOpenVotings)
 	mux.HandleFunc("GET /api/votings/recent", s.handleRecentVotings)
+	// The timing of one voting — started, deadline — for the send dialog's
+	// countdown. The literal paths above are more specific, so they win.
+	mux.HandleFunc("GET /api/votings/{votingKey}", s.handleVotingMeta)
 	mux.HandleFunc("GET /healthz", s.handleHealth)
 	// Eurovision reference data: JSON search for the create-wizard picker
 	// and the server-rendered browse pages.

@@ -73,6 +73,81 @@ export function formatVotingDeadline(deadline) {
 }
 
 /**
+ * The timing of one voting (`GET /api/votings/{key}`): whether it accepts votes
+ * yet and its deadline. The send dialog polls it while it is open, to show how
+ * much time is left.
+ *
+ * @param {string} votingKey comma-joined sorted song ids
+ * @param {string | null} [apiBase]
+ * @returns {string}
+ */
+export function votingMetaUrl(votingKey, apiBase = null) {
+  return `${apiBaseFrom(apiBase)}/api/votings/${encodeURIComponent(String(votingKey ?? ''))}`;
+}
+
+/**
+ * How long a voting still accepts votes, as "Głosowanie kończy się za 3 d 04
+ * godz. 12 min" — days and hours only when there are any, minutes and seconds
+ * once less than an hour is left, seconds alone in the last minute. An absent,
+ * unparseable or already passed deadline renders as an empty string: the caller
+ * then shows no countdown line at all.
+ *
+ * The deadline is parsed as the RFC3339 instant it is, so the countdown is
+ * against the visitor's own clock whatever timezone the server runs in.
+ *
+ * @param {string | null | undefined} deadline RFC3339 string or null
+ * @param {Date | number} [now] current moment (defaults to now)
+ * @returns {string}
+ */
+export function formatRemainingTime(deadline, now = new Date()) {
+  if (typeof deadline !== 'string' || deadline.trim() === '') return '';
+  const due = new Date(deadline);
+  if (Number.isNaN(due.getTime())) return '';
+  const current = now instanceof Date ? now.getTime() : Number(now);
+  if (!Number.isFinite(current)) return '';
+
+  // Round up, so a second is never lost: the last second before the deadline
+  // reads "1 s", never "0 s".
+  const total = Math.ceil((due.getTime() - current) / 1000);
+  if (total <= 0) return '';
+
+  const days = Math.floor(total / 86400);
+  const hours = Math.floor((total % 86400) / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const seconds = total % 60;
+  const pad = (value) => String(value).padStart(2, '0');
+
+  const parts = [];
+  if (days > 0) parts.push(`${days} d`);
+  if (days > 0 || hours > 0) parts.push(`${pad(hours)} godz.`);
+  if (days > 0 || hours > 0 || minutes > 0) parts.push(`${pad(minutes)} min`);
+  parts.push(`${pad(seconds)} s`);
+  return `Głosowanie kończy się za ${parts.join(' ')}`;
+}
+
+/**
+ * Fetch one voting's timing. Never throws: an unreachable backend, a non-2xx
+ * answer (an old `?v=` link's key is a 404) or a malformed payload all yield
+ * `{ ok: false }`, so the dialog can quietly show no countdown.
+ *
+ * @param {typeof fetch} fetchImpl
+ * @param {string} url
+ * @returns {Promise<{ ok: boolean, started: boolean, deadline: string | null }>}
+ */
+export async function fetchVotingMeta(fetchImpl, url) {
+  try {
+    const response = await fetchImpl(url, { headers: { Accept: 'application/json' } });
+    if (!response || !response.ok) return { ok: false, started: false, deadline: null };
+    const data = await response.json();
+    const deadline =
+      typeof data?.deadline === 'string' && data.deadline.trim() !== '' ? data.deadline : null;
+    return { ok: true, started: data?.started === true, deadline };
+  } catch {
+    return { ok: false, started: false, deadline: null };
+  }
+}
+
+/**
  * Normalize either list endpoint's payload into list items. Anything without a
  * usable code is dropped; a missing title falls back to the code so a link is
  * always labelled.

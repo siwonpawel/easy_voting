@@ -89,10 +89,16 @@ without `--build-arg VERSION=…`) reports `dev`. Pin a deployment by replacing
    until the start date passes. See
    [Visibility of a voting that has not started yet](../backend/README.md#visibility-of-a-voting-that-has-not-started-yet).
 2. **Share** — the backend hands out a short link **`/v/{code}`**. Until the
-   voting starts that link answers **404**, it is missing from the public open
-   list, its totals/history endpoints answer 404 and the send endpoint refuses
+   voting starts that link answers a **countdown page**
+   (**`200`**, "Głosowanie jeszcze się nie rozpoczęło", the planned start in the
+   visitor's timezone and a live timer ticking every second — and nothing else:
+   no title, no songs, `robots: noindex`; without JavaScript the server-rendered
+   sentence names the start in the server's zone). The voting is missing from
+   the public open list, its totals/history endpoints answer 404 and the send
+   endpoint refuses
    votes with **`403 {"error":"Głosowanie jeszcze się nie rozpoczęło."}`** (the
-   SPA shows that sentence in the dialog). The organizer keeps working through
+   SPA shows that sentence in the dialog). Once the start date passes the same
+   link redirects into the app as always. The organizer keeps working through
    `/stats/{code}` (PIN, as always) — including the panel's **„Rozpoczęcie
    głosowania”** editor, which can move the date or start the voting right away
    („Rozpocznij teraz”) — and `/me` lists the voting under **„Utworzone
@@ -136,6 +142,19 @@ without `--build-arg VERSION=…`) reports `dev`. Pin a deployment by replacing
    `votingKey` is the voting's YouTube video IDs — **unique, sorted
    lexicographically, joined by commas** — so every permutation of the same set
    of songs maps to the same voting.
+
+   While the voting runs, the dialog shows how much time is left. It asks the
+   voting's timing endpoint on every open:
+
+   ```
+   GET {api}/api/votings/{votingKey}   ->   {"started":true,"deadline":"2026-12-31T21:00:00Z"}
+   ```
+
+   and renders "Głosowanie kończy się za 3 d 04 godz. 12 min" under its note
+   (minutes/seconds once less than an hour is left), re-formatting every second
+   and stopping the timer when the dialog closes. `deadline` is `null` for a
+   voting that never closes — then no line appears — and a failed request simply
+   leaves the line out. The payload carries no title, no songs and no votes.
 
 4. **Review** — voters can reopen their own submissions with **"Pokaż
    historię"** (name lookup for the current voting) or log into the personal
