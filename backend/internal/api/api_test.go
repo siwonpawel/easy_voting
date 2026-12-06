@@ -746,6 +746,7 @@ func (m *memStore) VotingStats(_ context.Context, code string) ([]store.SongStat
 	type sums struct {
 		total, rankedN, unrankedN, firstN int
 		pointsSum, rankedPointsSum        int
+		fromVoters                        int
 		posSum, posN                      int
 		max, min, best, worst             sql.NullInt64
 		dist                              map[int]int
@@ -767,6 +768,9 @@ func (m *memStore) VotingStats(_ context.Context, code string) ([]store.SongStat
 			s := get(vote.VideoID)
 			s.total++
 			s.pointsSum += vote.Points
+			if vote.Points > 0 {
+				s.fromVoters++
+			}
 			s.dist[vote.Points]++
 			if vote.Position != nil {
 				s.rankedN++
@@ -817,6 +821,7 @@ func (m *memStore) VotingStats(_ context.Context, code string) ([]store.SongStat
 		}
 		if s != nil {
 			st.TotalPoints = s.pointsSum
+			st.PointsFromVoters = s.fromVoters
 			st.TimesRanked = s.rankedN
 			st.TimesUnranked = s.unrankedN
 			st.VotesTotal = s.total
@@ -839,6 +844,9 @@ func (m *memStore) VotingStats(_ context.Context, code string) ([]store.SongStat
 	sort.Slice(stats, func(i, j int) bool {
 		if stats[i].TotalPoints != stats[j].TotalPoints {
 			return stats[i].TotalPoints > stats[j].TotalPoints
+		}
+		if stats[i].PointsFromVoters != stats[j].PointsFromVoters {
+			return stats[i].PointsFromVoters > stats[j].PointsFromVoters
 		}
 		return stats[i].VideoID < stats[j].VideoID
 	})

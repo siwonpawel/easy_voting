@@ -1,4 +1,9 @@
 -- name: VotingStats :many
+-- Per-song statistics of one managed voting. The order is the standings: total
+-- points desc, then the number of voters that gave the song any points (points
+-- above zero) desc — so of two songs on the same score, the one more people
+-- voted for comes first — and finally the video id, which only keeps the result
+-- stable for songs nobody scored.
 SELECT
 	vs.video_id,
 	COALESCE(s.country, ''),
@@ -6,6 +11,7 @@ SELECT
 	COALESCE(s.artist, vs.artist),
 	COALESCE(s.title, vs.title),
 	COALESCE(ag.total_points, 0),
+	COALESCE(ag.points_from_voters, 0),
 	COALESCE(ag.times_ranked, 0),
 	COALESCE(ag.times_unranked, 0),
 	COALESCE(ag.votes_total, 0),
@@ -26,6 +32,7 @@ LEFT JOIN songs s ON s.id = vs.song_id
 LEFT JOIN (
 	SELECT sv.video_id,
 		SUM(sv.points) AS total_points,
+		COUNT(*) FILTER (WHERE sv.points > 0) AS points_from_voters,
 		COUNT(*) FILTER (WHERE sv.position IS NOT NULL) AS times_ranked,
 		COUNT(*) FILTER (WHERE sv.position IS NULL) AS times_unranked,
 		COUNT(*) AS votes_total,
@@ -54,4 +61,6 @@ LEFT JOIN (
 	GROUP BY sv.video_id
 ) ag ON ag.video_id = vs.video_id
 WHERE vs.voting_code = sqlc.arg('code')
-ORDER BY COALESCE(ag.total_points, 0) DESC, vs.video_id ASC;
+ORDER BY COALESCE(ag.total_points, 0) DESC,
+	COALESCE(ag.points_from_voters, 0) DESC,
+	vs.video_id ASC;

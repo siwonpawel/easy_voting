@@ -281,6 +281,10 @@ type totalEntry struct {
 	Country string `json:"country"`
 	Year    *int   `json:"year"`
 	Points  int    `json:"points"`
+	// Votes is the number of submissions that gave the song points above
+	// zero, the standings' tie-break on equal points (js/logic/totals.js
+	// applies the same rule when it charts this payload).
+	Votes int `json:"votes"`
 }
 
 type rankedSongEntry struct {
@@ -692,6 +696,9 @@ func aggregateTotals(subs []store.Submission) []totalEntry {
 			if v.Position != nil {
 				e.Points += v.Points
 			}
+			if v.Points > 0 {
+				e.Votes++
+			}
 		}
 	}
 	totals := make([]totalEntry, 0, len(order))
@@ -701,6 +708,9 @@ func aggregateTotals(subs []store.Submission) []totalEntry {
 	sort.Slice(totals, func(i, j int) bool {
 		if totals[i].Points != totals[j].Points {
 			return totals[i].Points > totals[j].Points
+		}
+		if totals[i].Votes != totals[j].Votes {
+			return totals[i].Votes > totals[j].Votes
 		}
 		return totals[i].ID < totals[j].ID
 	})

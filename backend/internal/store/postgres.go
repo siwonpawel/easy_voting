@@ -720,16 +720,17 @@ func (s *PostgresStore) VotingStats(ctx context.Context, code string) ([]SongSta
 	stats := make([]SongStats, 0, len(rows))
 	for _, r := range rows {
 		st := SongStats{
-			VideoID:       r.VideoID,
-			Country:       r.Country,
-			Artist:        r.Artist,
-			Title:         r.Title,
-			TotalPoints:   int(r.TotalPoints),
-			TimesRanked:   int(r.TimesRanked),
-			TimesUnranked: int(r.TimesUnranked),
-			VotesTotal:    int(r.VotesTotal),
-			AvgPointsAll:  r.AvgAll,
-			FirstPlaces:   int(r.FirstPlaces),
+			VideoID:          r.VideoID,
+			Country:          r.Country,
+			Artist:           r.Artist,
+			Title:            r.Title,
+			TotalPoints:      int(r.TotalPoints),
+			PointsFromVoters: int(r.PointsFromVoters),
+			TimesRanked:      int(r.TimesRanked),
+			TimesUnranked:    int(r.TimesUnranked),
+			VotesTotal:       int(r.VotesTotal),
+			AvgPointsAll:     r.AvgAll,
+			FirstPlaces:      int(r.FirstPlaces),
 		}
 		if r.Year != nil {
 			st.Year = sql.NullInt64{Int64: int64(*r.Year), Valid: true}

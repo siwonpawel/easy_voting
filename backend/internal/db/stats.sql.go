@@ -17,6 +17,7 @@ SELECT
 	COALESCE(s.artist, vs.artist),
 	COALESCE(s.title, vs.title),
 	COALESCE(ag.total_points, 0),
+	COALESCE(ag.points_from_voters, 0),
 	COALESCE(ag.times_ranked, 0),
 	COALESCE(ag.times_unranked, 0),
 	COALESCE(ag.votes_total, 0),
@@ -37,6 +38,7 @@ LEFT JOIN songs s ON s.id = vs.song_id
 LEFT JOIN (
 	SELECT sv.video_id,
 		SUM(sv.points) AS total_points,
+		COUNT(*) FILTER (WHERE sv.points > 0) AS points_from_voters,
 		COUNT(*) FILTER (WHERE sv.position IS NOT NULL) AS times_ranked,
 		COUNT(*) FILTER (WHERE sv.position IS NULL) AS times_unranked,
 		COUNT(*) AS votes_total,
@@ -65,40 +67,48 @@ LEFT JOIN (
 	GROUP BY sv.video_id
 ) ag ON ag.video_id = vs.video_id
 WHERE vs.voting_code = $1
-ORDER BY COALESCE(ag.total_points, 0) DESC, vs.video_id ASC
+ORDER BY COALESCE(ag.total_points, 0) DESC,
+	COALESCE(ag.points_from_voters, 0) DESC,
+	vs.video_id ASC
 `
 
 type VotingStatsRow struct {
-	VideoID       string
-	Country       string
-	Year          *int32
-	Artist        string
-	Title         string
-	TotalPoints   int64
-	TimesRanked   int64
-	TimesUnranked int64
-	VotesTotal    int64
-	AvgAll        float64
-	AvgRanked     float64
-	MaxPoints     int32
-	MinPoints     int32
-	AvgPosition   float64
-	BestPosition  int32
-	WorstPosition int32
-	FirstPlaces   int64
-	P12           int64
-	P10           int64
-	P8            int64
-	P7            int64
-	P6            int64
-	P5            int64
-	P4            int64
-	P3            int64
-	P2            int64
-	P1            int64
-	P0            int64
+	VideoID          string
+	Country          string
+	Year             *int32
+	Artist           string
+	Title            string
+	TotalPoints      int64
+	PointsFromVoters int64
+	TimesRanked      int64
+	TimesUnranked    int64
+	VotesTotal       int64
+	AvgAll           float64
+	AvgRanked        float64
+	MaxPoints        int32
+	MinPoints        int32
+	AvgPosition      float64
+	BestPosition     int32
+	WorstPosition    int32
+	FirstPlaces      int64
+	P12              int64
+	P10              int64
+	P8               int64
+	P7               int64
+	P6               int64
+	P5               int64
+	P4               int64
+	P3               int64
+	P2               int64
+	P1               int64
+	P0               int64
 }
 
+// Per-song statistics of one managed voting. The order is the standings: total
+// points desc, then the number of voters that gave the song any points (points
+// above zero) desc — so of two songs on the same score, the one more people
+// voted for comes first — and finally the video id, which only keeps the result
+// stable for songs nobody scored.
 func (q *Queries) VotingStats(ctx context.Context, code string) ([]VotingStatsRow, error) {
 	rows, err := q.db.Query(ctx, votingStats, code)
 	if err != nil {
@@ -115,6 +125,7 @@ func (q *Queries) VotingStats(ctx context.Context, code string) ([]VotingStatsRo
 			&i.Artist,
 			&i.Title,
 			&i.TotalPoints,
+			&i.PointsFromVoters,
 			&i.TimesRanked,
 			&i.TimesUnranked,
 			&i.VotesTotal,

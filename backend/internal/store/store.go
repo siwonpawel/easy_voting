@@ -76,24 +76,28 @@ var DistPoints = [11]int{12, 10, 8, 7, 6, 5, 4, 3, 2, 1, 0}
 // SongStats aggregates one song's performance in a managed voting.
 // Null fields mean "no ranked votes for this song".
 type SongStats struct {
-	VideoID         string
-	Country         string
-	Year            sql.NullInt64
-	Artist          string
-	Title           string
-	TotalPoints     int
-	TimesRanked     int
-	TimesUnranked   int
-	VotesTotal      int
-	AvgPointsAll    float64 // over all votes; unranked counts 0
-	AvgPointsRanked float64
-	MaxPoints       sql.NullInt64 // among ranked
-	MinPoints       sql.NullInt64 // among ranked
-	AvgPosition     sql.NullFloat64
-	BestPosition    sql.NullInt64
-	WorstPosition   sql.NullInt64
-	FirstPlaces     int
-	Distribution    [11]int // counts aligned with DistPoints
+	VideoID     string
+	Country     string
+	Year        sql.NullInt64
+	Artist      string
+	Title       string
+	TotalPoints int
+	// PointsFromVoters counts the submissions that gave the song at least one
+	// point (points > 0). It is the standings' tie-break: on equal totals the
+	// song more people scored comes first.
+	PointsFromVoters int
+	TimesRanked      int
+	TimesUnranked    int
+	VotesTotal       int
+	AvgPointsAll     float64 // over all votes; unranked counts 0
+	AvgPointsRanked  float64
+	MaxPoints        sql.NullInt64 // among ranked
+	MinPoints        sql.NullInt64 // among ranked
+	AvgPosition      sql.NullFloat64
+	BestPosition     sql.NullInt64
+	WorstPosition    sql.NullInt64
+	FirstPlaces      int
+	Distribution     [11]int // counts aligned with DistPoints
 }
 
 // StoredSubmission is what CreateSubmission wrote: the new row's id and
@@ -268,8 +272,9 @@ type Store interface {
 	// no voting carries the code.
 	SetVotingStart(ctx context.Context, code string, startsAt time.Time) error
 	// VotingStats returns per-song statistics for a managed voting, ordered
-	// by total points desc, then video id asc. Songs of the catalog that
-	// never received a vote appear with zeros.
+	// by total points desc, then by the number of voters that gave the song
+	// points desc, then video id asc. Songs of the catalog that never
+	// received a vote appear with zeros.
 	VotingStats(ctx context.Context, code string) ([]SongStats, error)
 	// GetUserAuth returns the auth data of a user, or ErrNotFound.
 	GetUserAuth(ctx context.Context, username string) (UserAuth, error)

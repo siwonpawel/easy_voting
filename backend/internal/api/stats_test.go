@@ -199,3 +199,65 @@ func TestVotingStatsTop3Ordering(t *testing.T) {
 		}
 	}
 }
+
+// TestVotingStatsTieBreakByVoters pins the standings' tie-break: on equal
+// points the song more voters scored comes first, whatever the video ids say.
+// A single first place (12 points from one voter) must lose to a song that
+// reached 12 from two voters — the bug that put a song "voted by three people"
+// behind one voted by a single person.
+func TestVotingStatsTieBreakByVoters(t *testing.T) {
+	ctx := context.Background()
+	ts, st := newTestServer(Config{})
+	t.Cleanup(ts.Close)
+
+	// Ten songs, so one submission can hand out single points at positions 9
+	// and 10 — needed to build a 12 out of several voters.
+	ids := []string{
+		"AAAAAAAAAAA", "BBBBBBBBBBB", "CCCCCCCCCCC", "DDDDDDDDDDD", "EEEEEEEEEEE",
+		"FFFFFFFFFFF", "GGGGGGGGGGG", "HHHHHHHHHHH", "IIIIIIIIIII", "JJJJJJJJJJJ",
+	}
+	key := strings.Join(ids, ",")
+	created, err := st.CreateVoting(ctx, "Test", key, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := created.Code
+	song := func(id string) string {
+		return `{"id":"` + id + `","artist":"","title":""}`
+	}
+
+	// Ala: A first (12) and nothing else — A has one voter.
+	submit(t, ts, key, code,
+		`{"voter":"Ala","code":"`+code+`","ranked":[`+song(ids[0])+`],"unranked":[]}`)
+	// Bob: B first (12), C second (10).
+	submit(t, ts, key, code,
+		`{"voter":"Bob","code":"`+code+`","ranked":[`+song(ids[1])+`,`+song(ids[2])+`],"unranked":[]}`)
+	// Cy: D..J then B and C last, so C takes 12 from two voters (10 + 2).
+	submit(t, ts, key, code,
+		`{"voter":"Cy","code":"`+code+`","ranked":[`+
+			song(ids[3])+`,`+song(ids[4])+`,`+song(ids[5])+`,`+song(ids[6])+`,`+song(ids[7])+`,`+
+			song(ids[8])+`,`+song(ids[9])+`,`+song(ids[1])+`,`+song(ids[2])+`],"unranked":[]}`)
+
+	stats, err := st.VotingStats(ctx, code)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// B: 15 (12 + 3). C and A both 12, but C came from two voters, so C leads;
+	// A and D then tie at 12 with one voter each and fall back to the id.
+	want := []string{ids[1], ids[2], ids[0], ids[3], ids[4], ids[5], ids[6], ids[7], ids[8], ids[9]}
+	for i, w := range want {
+		if stats[i].VideoID != w {
+			t.Fatalf("standings[%d] = %s, want %s (order %v)", i, stats[i].VideoID, w, want)
+		}
+	}
+	if got := stats[1].PointsFromVoters; got != 2 {
+		t.Errorf("C points from voters = %d, want 2", got)
+	}
+	if got := stats[2].PointsFromVoters; got != 1 {
+		t.Errorf("A points from voters = %d, want 1", got)
+	}
+	if stats[1].TotalPoints != stats[2].TotalPoints {
+		t.Fatalf("the tie this test is about vanished: C %d, A %d",
+			stats[1].TotalPoints, stats[2].TotalPoints)
+	}
+}
