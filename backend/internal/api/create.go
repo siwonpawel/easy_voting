@@ -269,11 +269,13 @@ var wizardStep1Template = template.Must(template.New("create1").Funcs(metaFuncMa
       </label>
     </div>
     <div class="deadline-quick">
+      <button type="button" class="quick" id="deadline-reset">Wyczyść</button>
       <button type="button" class="quick" id="deadline-plus-1" data-add-days="1">+1 dzień</button>
       <button type="button" class="quick" id="deadline-plus-2" data-add-days="2">+2 dni</button>
       <button type="button" class="quick" id="deadline-plus-7" data-add-days="7">+7 dni</button>
       <span class="hint">Skrót liczy od daty rozpoczęcia (a gdy jej nie ma — od dziś) i zachowuje
-        wybraną godzinę; bez godziny bierze obecną.</span>
+        wybraną godzinę; bez godziny bierze obecną. „Wyczyść” usuwa termin — głosowanie trwa
+        wtedy do usunięcia.</span>
     </div>
     <span class="hint">Po tym terminie głosy w tym głosowaniu będą odrzucane. Godzina jest 24-godzinna
       (00:00–23:45); bez terminu głosowanie trwa do usunięcia.</span>
@@ -769,6 +771,15 @@ var wizardStep1Template = template.Must(template.New("create1").Funcs(metaFuncMa
     var deadlineDate = document.getElementById('deadline-date');
     var deadlineTime = document.getElementById('deadline-time');
     if (!deadlineDate || !deadlineTime) { return; }
+
+    var deadlineReset = document.getElementById('deadline-reset');
+    if (deadlineReset) {
+      deadlineReset.addEventListener('click', function () {
+        deadlineDate.value = '';
+        deadlineTime.value = '';
+        deadlineDate.focus();
+      });
+    }
 
     var quickButtons = document.querySelectorAll('[data-add-days]');
     for (var i = 0; i < quickButtons.length; i += 1) {

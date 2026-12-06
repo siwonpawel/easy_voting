@@ -41,6 +41,13 @@ func TestWizardStep1DateShortcuts(t *testing.T) {
 		}
 	}
 
+	// The deadline can be cleared like the start date: a voting without a
+	// deadline runs until it is deleted, which is a real answer to the form.
+	reset := regexp.MustCompile(`<button type="button" class="quick" id="deadline-reset">Wyczyść</button>`)
+	if !reset.MatchString(body) {
+		t.Error("step 1 has no way to clear the deadline")
+	}
+
 	// The deadline's three offsets, each naming its day count for the script.
 	for days, label := range map[string]string{"1": "+1 dzień", "2": "+2 dni", "7": "+7 dni"} {
 		button := regexp.MustCompile(`<button[^>]*data-add-days="` + days + `"[^>]*>` + regexp.QuoteMeta(label) + `</button>`)
@@ -61,6 +68,7 @@ func TestWizardStep1DateShortcuts(t *testing.T) {
 		"minutes -= minutes % 15",
 		"function parsedDate(input)",
 		"base.setDate(base.getDate() + days)",
+		"getElementById('deadline-reset')",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the wizard script is missing %q", want)
