@@ -91,6 +91,15 @@ type wizardData struct {
 	// CopyFrom is the code of the voting whose songs were prefilled
 	// (GET /create?from=<code>), "" for a blank wizard.
 	CopyFrom string
+	// Creator is the account the browser is logged in with (the same cookie
+	// /me reads). When it is set the wizard names the creator itself and asks
+	// for no username + PIN at all.
+	Creator string
+	// CreatorName is that account's display name, falling back to the username.
+	CreatorName string
+	// CreatorNote is a Polish line about the creator, e.g. after a login or a
+	// registration made from this page.
+	CreatorNote string
 }
 
 // successData drives the final page after a voting is persisted.
@@ -128,6 +137,20 @@ var wizardStep1Template = template.Must(template.New("create1").Funcs(metaFuncMa
   .mode-switch label { display: inline-flex; align-items: center; gap: .4rem; font-weight: 600; }
   .mode-panel { display: grid; gap: .7rem; }
   .mode-panel[hidden] { display: none; }
+  .creator-actions { display: flex; gap: .6rem; flex-wrap: wrap; }
+  /* The date shortcuts under the start and deadline fields: "Teraz" and
+     "+N dni" save typing the same values by hand. */
+  .deadline-quick { display: flex; gap: .4rem; flex-wrap: wrap; align-items: center; }
+  .deadline-quick .hint { flex: 1 1 12rem; }
+  button.quick { background: #242438; color: #e8e8ef; border: 1px solid #3a3a58;
+                 border-radius: .3rem; padding: .15rem .55rem; font: inherit;
+                 font-size: .85em; cursor: pointer; }
+  button.quick:hover, button.quick:focus-visible { background: #37375a; }
+  /* The logged-in replacement of the creator fieldset: one line naming the
+     account, plus the way out of the session. */
+  .creator-session { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem;
+                     margin: .2rem 0; font-size: .85em; color: #a6a6c3; }
+  .creator-session b { color: #e8e8ef; }
   .esc-builder .esc-list-head { display: flex; justify-content: space-between; align-items: baseline;
                                 gap: .5rem; }
   .esc-list { list-style: none; display: grid; gap: .25rem; margin: 0; padding: 0; }
@@ -205,14 +228,20 @@ var wizardStep1Template = template.Must(template.New("create1").Funcs(metaFuncMa
     <legend>Rozpoczęcie głosowania (opcjonalnie)</legend>
     <div class="deadline-fields">
       <label>Data
-        <input type="date" name="start_date" value="{{.Start.Date}}">
+        <input type="date" name="start_date" value="{{.Start.Date}}" id="start-date">
       </label>
       <label>Godzina (24h)
-        <select name="start_time">
+        <select name="start_time" id="start-time">
           <option value="">—</option>
           {{range .Start.Times}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Value}}</option>{{end}}
         </select>
       </label>
+    </div>
+    <div class="deadline-quick">
+      <button type="button" class="quick" id="start-now">Teraz</button>
+      <button type="button" class="quick" id="start-reset">Wyczyść</button>
+      <span class="hint">„Teraz” wpisuje bieżącą datę i obecną godzinę (w dół do 15 minut), więc
+        głosowanie startuje od razu. „Wyczyść” opróżnia oba pola — puste też znaczą start od razu.</span>
     </div>
     <span class="hint">Przed tą chwilą głosowanie jest niewidoczne dla głosujących i nie przyjmuje głosów —
       zobaczysz je w swoim panelu „Utworzone głosowania”. Bez daty głosowanie startuje od razu.</span>
@@ -221,14 +250,21 @@ var wizardStep1Template = template.Must(template.New("create1").Funcs(metaFuncMa
     <legend>Termin głosowania (opcjonalnie)</legend>
     <div class="deadline-fields">
       <label>Data
-        <input type="date" name="deadline_date" value="{{.Deadline.Date}}">
+        <input type="date" name="deadline_date" value="{{.Deadline.Date}}" id="deadline-date">
       </label>
       <label>Godzina (24h)
-        <select name="deadline_time">
+        <select name="deadline_time" id="deadline-time">
           <option value="">—</option>
           {{range .Deadline.Times}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Value}}</option>{{end}}
         </select>
       </label>
+    </div>
+    <div class="deadline-quick">
+      <button type="button" class="quick" id="deadline-plus-1" data-add-days="1">+1 dzień</button>
+      <button type="button" class="quick" id="deadline-plus-2" data-add-days="2">+2 dni</button>
+      <button type="button" class="quick" id="deadline-plus-7" data-add-days="7">+7 dni</button>
+      <span class="hint">Skrót liczy od daty rozpoczęcia (a gdy jej nie ma — od dziś) i zachowuje
+        wybraną godzinę; bez godziny bierze obecną.</span>
     </div>
     <span class="hint">Po tym terminie głosy w tym głosowaniu będą odrzucane. Godzina jest 24-godzinna
       (00:00–23:45); bez terminu głosowanie trwa do usunięcia.</span>
@@ -240,22 +276,39 @@ var wizardStep1Template = template.Must(template.New("create1").Funcs(metaFuncMa
   <label>Powtórz PIN
     <input type="password" name="pin2" required value="{{.Form.Pin2}}">
   </label>
+  {{if .CreatorNote}}<p class="ok">{{.CreatorNote}}</p>{{end}}
+  {{if .Creator}}
+  {{/* Logged in: the account is the creator, so nothing about it is asked — the
+       same rule as the send dialog, which hides its whole account block and
+       leaves one line saying where the vote lands. */}}
+  <p class="creator-session">
+    <span>To głosowanie zapisze się na koncie
+      <b>{{.CreatorName}}</b>{{if ne .CreatorName .Creator}} ({{.Creator}}){{end}} — PIN nie jest potrzebny,
+      bo jesteś zalogowany. Znajdziesz je na stronie „Twoje głosowania”, na liście
+      „Utworzone głosowania”.</span>
+    <button class="quick" type="submit" formaction="/create" name="action" value="logout" formnovalidate>Wyloguj</button>
+  </p>
+  {{else}}
   <fieldset class="deadline">
     <legend>Twórca (opcjonalnie)</legend>
-    <div class="deadline-fields">
-      <label>Nazwa użytkownika
-        <input type="text" name="creator" maxlength="64" value="{{.Form.Creator}}"
-          autocomplete="username" spellcheck="false">
-      </label>
-      <label>PIN
-        <input type="password" name="creator_pin" maxlength="8" value="{{.Form.CreatorPin}}"
-          inputmode="numeric" autocomplete="current-password">
-      </label>
-    </div>
-    <span class="hint">Konto, do którego należy to głosowanie — pojawi się na Twojej stronie
-      „Twoje głosowania” (/me) na liście „Utworzone głosowania”. Nowa nazwa zakłada konto przy zapisie;
-      istniejąca musi mieć ten sam PIN. Oba pola puste = głosowanie bez twórcy.</span>
+      <div class="deadline-fields">
+        <label>Nazwa użytkownika
+          <input type="text" name="creator" maxlength="64" value="{{.Form.Creator}}"
+            autocomplete="username" spellcheck="false">
+        </label>
+        <label>PIN
+          <input type="password" name="creator_pin" maxlength="8" value="{{.Form.CreatorPin}}"
+            inputmode="numeric" autocomplete="current-password">
+        </label>
+      </div>
+      <div class="creator-actions">
+        <button type="submit" formaction="/create" name="action" value="login" formnovalidate>Zaloguj</button>
+        <button type="submit" formaction="/create" name="action" value="register" formnovalidate>Utwórz konto</button>
+      </div>
+      <span class="hint">Zaloguj się albo utwórz konto, a głosowanie zapisze się na Twoim koncie — sesja
+        obejmuje całą przeglądarkę i trwa do wylogowania. Oba pola puste = głosowanie bez twórcy.</span>
   </fieldset>
+  {{end}}
   <div><button type="submit">Dalej — sprawdź utwory</button></div>
 </form>
 </section>
@@ -638,6 +691,88 @@ var wizardStep1Template = template.Must(template.New("create1").Funcs(metaFuncMa
 
     setMode(radioEsc.checked ? 'esc' : 'custom');
   })();
+
+  // --- date shortcuts -------------------------------------------------------
+
+  // pad2 pads a number to two digits: the width the date input and the time
+  // select use.
+  function pad2(n) { return (n < 10 ? '0' : '') + n; }
+
+  // dateValue writes a Date the way <input type="date"> reads it, in the
+  // browser's own zone.
+  function dateValue(d) {
+    return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
+  }
+
+  // slotValue floors a Date down to the quarter hour the time select offers, so
+  // "Teraz" always lands on a value the form can submit.
+  function slotValue(d) {
+    var minutes = d.getHours() * 60 + d.getMinutes();
+    minutes -= minutes % 15; // the select offers quarter hours only
+    return pad2(Math.floor(minutes / 60)) + ':' + pad2(minutes % 60);
+  }
+
+  // selectTime picks one of the select's values, when it offers that one.
+  function selectTime(select, value) {
+    for (var i = 0; i < select.options.length; i += 1) {
+      if (select.options[i].value === value) { select.value = value; return; }
+    }
+  }
+
+  // parsedDate reads the date input back, or today when it is empty.
+  function parsedDate(input) {
+    var parts = (input && input.value ? input.value : '').split('-');
+    if (parts.length === 3) {
+      return new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
+    }
+    var today = new Date();
+    return new Date(today.getFullYear(), today.getMonth(), today.getDate());
+  }
+
+  // The two date fields carry shortcuts: "Teraz" and "Wyczyść" for the start,
+  // "+1/+2/+7 dni" for the deadline. A deadline shortcut counts from the start
+  // date (today without one) and keeps the hour already picked, which is how an
+  // organizer actually sets "a week after we open". Progressive enhancement
+  // only: without JS the fields stay plain inputs.
+  (function wireDateShortcuts() {
+    var startDate = document.getElementById('start-date');
+    var startTime = document.getElementById('start-time');
+    if (!startDate || !startTime) { return; }
+
+    var nowButton = document.getElementById('start-now');
+    if (nowButton) {
+      nowButton.addEventListener('click', function () {
+        var now = new Date();
+        startDate.value = dateValue(now);
+        selectTime(startTime, slotValue(now));
+      });
+    }
+
+    var resetButton = document.getElementById('start-reset');
+    if (resetButton) {
+      resetButton.addEventListener('click', function () {
+        startDate.value = '';
+        startTime.value = '';
+        startDate.focus();
+      });
+    }
+
+    var deadlineDate = document.getElementById('deadline-date');
+    var deadlineTime = document.getElementById('deadline-time');
+    if (!deadlineDate || !deadlineTime) { return; }
+
+    var quickButtons = document.querySelectorAll('[data-add-days]');
+    for (var i = 0; i < quickButtons.length; i += 1) {
+      quickButtons[i].addEventListener('click', function (event) {
+        var days = Number(event.currentTarget.getAttribute('data-add-days'));
+        if (!isFinite(days) || days === 0) { return; }
+        var base = parsedDate(startDate);
+        base.setDate(base.getDate() + days);
+        deadlineDate.value = dateValue(base);
+        if (deadlineTime.value === '') { selectTime(deadlineTime, slotValue(new Date())); }
+      });
+    }
+  })();
 })();
 </script>
 </body>
@@ -737,7 +872,9 @@ var wizardSuccessTemplate = template.Must(template.New("create3").Funcs(metaFunc
   <p class="hint">Głosujący nie potrzebują żadnego logowania — wystarczy ten link.</p>
   <h3>Statystyki (tylko dla Ciebie)</h3>
   <p><code>{{.StatsLink}}</code></p>
-  <p class="hint">Panel statystyk wymaga PIN-u (w polu loginu wpisz cokolwiek, hasłem jest PIN).</p>
+  <p class="hint">Ten panel otworzy się w Twojej przeglądarce bez PIN-u, bo jesteś twórcą
+    tego głosowania (albo po zalogowaniu się na swoje konto). PIN nadal otwiera go
+    osobom bez Twojego konta — podaj go, gdy chcesz udostępnić statystyki komuś innemu.</p>
 </section>
 </body>
 </html>
@@ -750,14 +887,14 @@ var wizardSuccessTemplate = template.Must(template.New("create3").Funcs(metaFunc
 // cannot edit the songs of a live voting, so the panel links here instead and
 // the copied list is saved as a NEW voting by the normal persist flow.
 func (s *Server) handleCreatePage(w http.ResponseWriter, r *http.Request) {
-	data := wizardData{}
+	view := wizardRender{}
 	if from := strings.TrimSpace(r.URL.Query().Get("from")); from != "" {
-		data.Form.Videos = s.prefillVideos(r, from)
-		if data.Form.Videos != "" {
-			data.CopyFrom = from
+		view.Form.Videos = s.prefillVideos(r, from)
+		if view.Form.Videos != "" {
+			view.CopyFrom = from
 		}
 	}
-	renderWizardStep1Data(w, http.StatusOK, data)
+	s.renderWizardStep1As(w, r, http.StatusOK, view)
 }
 
 // votingCodePattern is the URL-safe shape of a voting's short code (8 base62
@@ -808,27 +945,191 @@ func songLineFor(song store.VotingSong) string {
 	return url
 }
 
-// handleCreateBack returns from the review step to step 1, values kept.
+// handleCreateBack is the wizard's POST entry. It carries the creator actions —
+// "Zaloguj", "Utwórz konto" and "Wyloguj" of step 1's creator fieldset — and
+// otherwise returns from the review step to step 1 with the values kept.
 func (s *Server) handleCreateBack(w http.ResponseWriter, r *http.Request) {
+	switch strings.TrimSpace(r.PostFormValue("action")) {
+	case "login":
+		s.handleWizardLogin(w, r)
+		return
+	case "register":
+		s.handleWizardRegister(w, r)
+		return
+	case "logout":
+		s.handleWizardLogout(w, r)
+		return
+	}
 	form, errMsg := s.wizardFormFromRequest(r)
 	if errMsg != "" {
-		renderWizardStep1(w, http.StatusBadRequest, wizardForm{}, errMsg)
+		s.renderWizardStep1(w, r, http.StatusBadRequest, wizardForm{}, errMsg)
 		return
 	}
-	if !s.checkCreatorForm(w, r, form) {
+	form, loggedIn, ok := s.wizardCreator(w, r, form)
+	if !ok {
 		return
 	}
-	renderWizardStep1(w, http.StatusOK, form, "")
+	if !loggedIn && !s.checkCreatorForm(w, r, form) {
+		return
+	}
+	s.renderWizardStep1(w, r, http.StatusOK, form, "")
+}
+
+// wizardCreator settles who creates the voting. A browser logged in anywhere on
+// this site (the SPA's login, /me, this wizard) carries the session cookie, so
+// the voting belongs to that account without asking for a creator pair; the
+// typed pair is ignored then. It answers false when the store failed, having
+// written the error response itself.
+func (s *Server) wizardCreator(w http.ResponseWriter, r *http.Request, form wizardForm) (wizardForm, bool, bool) {
+	auth, found, err := s.meAccount(r)
+	if err != nil {
+		http.Error(w, "failed to load user", http.StatusInternalServerError)
+		return form, false, false
+	}
+	if !found {
+		return form, false, true
+	}
+	form.Creator = auth.Username
+	form.CreatorPin = ""
+	return form, true, true
+}
+
+// handleWizardLogin signs the browser in from the wizard's own creator fields,
+// so the voting being created belongs to that account. The cookie is the same
+// one /me and the SPA's login use: the session is the whole browser's and lasts
+// until /api/logout, /me/logout or the wizard's "Wyloguj".
+func (s *Server) handleWizardLogin(w http.ResponseWriter, r *http.Request) {
+	// Only the creator pair has to be sound here: the account action must work
+	// on a half-filled step 1, so the title, songs and pins are not checked.
+	form, _ := s.collectWizardForm(r)
+	username, pin := form.Creator, form.CreatorPin
+	if !usernamePattern.MatchString(username) {
+		s.renderWizardStep1(w, r, http.StatusBadRequest, form, wizardUsernameMsg)
+		return
+	}
+	if !pinPattern.MatchString(pin) {
+		s.renderWizardStep1(w, r, http.StatusBadRequest, form, wizardPinMsg)
+		return
+	}
+	auth, err := s.store.GetUserAuth(r.Context(), username)
+	if errors.Is(err, store.ErrNotFound) {
+		s.renderWizardStep1(w, r, http.StatusUnauthorized, form, invalidLoginMsg)
+		return
+	}
+	if err != nil {
+		http.Error(w, "failed to load user", http.StatusInternalServerError)
+		return
+	}
+	if bcrypt.CompareHashAndPassword([]byte(auth.PinHash), []byte(pin)) != nil {
+		s.renderWizardStep1(w, r, http.StatusUnauthorized, form, invalidLoginMsg)
+		return
+	}
+	setAuthCookie(w, userCookieName, userCookieValue(auth), userCookiePath)
+	s.renderWizardStep1As(w, r, http.StatusOK, wizardRender{
+		Form:       form,
+		Note:       wizardLoggedInNote(auth),
+		Session:    &auth,
+		SessionSet: true,
+	})
+}
+
+// handleWizardRegister creates the account from the wizard's creator fields and
+// signs the browser in with it, so an organizer without an account can make one
+// mid-wizard and carry on filling the form.
+func (s *Server) handleWizardRegister(w http.ResponseWriter, r *http.Request) {
+	// As with the wizard's login, a half-filled form is enough: registering is
+	// about the creator pair only.
+	form, _ := s.collectWizardForm(r)
+	username, pin := form.Creator, form.CreatorPin
+	if !usernamePattern.MatchString(username) {
+		s.renderWizardStep1(w, r, http.StatusBadRequest, form, wizardUsernameMsg)
+		return
+	}
+	if !pinPattern.MatchString(pin) {
+		s.renderWizardStep1(w, r, http.StatusBadRequest, form, wizardPinMsg)
+		return
+	}
+	if _, err := s.store.GetUserAuth(r.Context(), username); err == nil {
+		s.renderWizardStep1(w, r, http.StatusConflict, form, wizardAccountExistsMsg)
+		return
+	} else if !errors.Is(err, store.ErrNotFound) {
+		http.Error(w, "failed to load user", http.StatusInternalServerError)
+		return
+	}
+	err := s.store.EnsureUser(r.Context(), store.Account{Username: username, Pin: pin})
+	if errors.Is(err, store.ErrInvalidPin) {
+		// A concurrent registration won the race: the name is taken.
+		s.renderWizardStep1(w, r, http.StatusConflict, form, wizardAccountExistsMsg)
+		return
+	}
+	if err != nil {
+		http.Error(w, "failed to create account", http.StatusInternalServerError)
+		return
+	}
+	auth, err := s.store.GetUserAuth(r.Context(), username)
+	if err != nil {
+		http.Error(w, "failed to load user", http.StatusInternalServerError)
+		return
+	}
+	setAuthCookie(w, userCookieName, userCookieValue(auth), userCookiePath)
+	s.renderWizardStep1As(w, r, http.StatusOK, wizardRender{
+		Form:       form,
+		Note:       wizardRegisteredNote(auth),
+		Session:    &auth,
+		SessionSet: true,
+	})
+}
+
+// handleWizardLogout ends the browser's session from the wizard, so the next
+// voting is created anonymously again.
+func (s *Server) handleWizardLogout(w http.ResponseWriter, r *http.Request) {
+	form, _ := s.collectWizardForm(r)
+	clearAuthCookie(w, userCookieName, userCookiePath)
+	s.renderWizardStep1As(w, r, http.StatusOK, wizardRender{
+		Form:       form,
+		Note:       wizardLoggedOutNote,
+		SessionSet: true,
+	})
+}
+
+// The wizard's own Polish lines for the creator fieldset.
+const (
+	wizardUsernameMsg      = "Nazwa użytkownika: 3–64 znaki (litery, cyfry, kropka, kreska, podkreślenie)."
+	wizardPinMsg           = "PIN: 4–8 cyfr."
+	wizardAccountExistsMsg = "Konto o tej nazwie już istnieje — podaj PIN tego konta i użyj „Zaloguj”."
+	wizardLoggedOutNote    = "Wylogowano. To głosowanie nie będzie przypisane do konta."
+)
+
+// wizardLoggedInNote greets the account a wizard login just proved.
+func wizardLoggedInNote(auth store.UserAuth) string {
+	name := auth.DisplayName
+	if name == "" {
+		name = auth.Username
+	}
+	return "Zalogowano jako " + name + " — to konto będzie twórcą głosowania."
+}
+
+// wizardRegisteredNote confirms a wizard registration and its session.
+func wizardRegisteredNote(auth store.UserAuth) string {
+	name := auth.DisplayName
+	if name == "" {
+		name = auth.Username
+	}
+	return "Konto utworzone i zalogowane (" + name + ") — to konto będzie twórcą głosowania."
 }
 
 // handleCreatePreview parses the pasted lines and renders the review step.
 func (s *Server) handleCreatePreview(w http.ResponseWriter, r *http.Request) {
 	form, errMsg := s.wizardFormFromRequest(r)
 	if errMsg != "" {
-		renderWizardStep1(w, http.StatusBadRequest, form, errMsg)
+		s.renderWizardStep1(w, r, http.StatusBadRequest, form, errMsg)
 		return
 	}
-	if !s.checkCreatorForm(w, r, form) {
+	form, loggedIn, ok := s.wizardCreator(w, r, form)
+	if !ok {
+		return
+	}
+	if !loggedIn && !s.checkCreatorForm(w, r, form) {
 		return
 	}
 
@@ -872,7 +1173,7 @@ func (s *Server) handleCreatePreview(w http.ResponseWriter, r *http.Request) {
 		data.Rows = append(data.Rows, row)
 	}
 	if len(data.Rows) == 0 {
-		renderWizardStep1(w, http.StatusBadRequest, form, "Żaden wiersz nie zawiera linku do YouTube.")
+		s.renderWizardStep1(w, r, http.StatusBadRequest, form, "Żaden wiersz nie zawiera linku do YouTube.")
 		return
 	}
 	if len(data.Dropped) > 0 {
@@ -969,16 +1270,20 @@ func (s *Server) prefillSongDetails(ctx context.Context, rows []wizardRow) {
 func (s *Server) handleCreatePersist(w http.ResponseWriter, r *http.Request) {
 	form, errMsg := s.wizardFormFromRequest(r)
 	if errMsg != "" {
-		renderWizardStep1(w, http.StatusBadRequest, form, errMsg)
+		s.renderWizardStep1(w, r, http.StatusBadRequest, form, errMsg)
 		return
 	}
-	if !s.checkCreatorForm(w, r, form) {
+	form, loggedIn, ok := s.wizardCreator(w, r, form)
+	if !ok {
+		return
+	}
+	if !loggedIn && !s.checkCreatorForm(w, r, form) {
 		return
 	}
 
 	count, err := strconv.Atoi(strings.TrimSpace(r.PostFormValue("songcount")))
 	if err != nil || count < 1 || count > 1000 {
-		renderWizardStep1(w, http.StatusBadRequest, form, "Nieprawidłowa lista utworów.")
+		s.renderWizardStep1(w, r, http.StatusBadRequest, form, "Nieprawidłowa lista utworów.")
 		return
 	}
 	songs := make([]store.NewSong, 0, count)
@@ -1023,14 +1328,14 @@ func (s *Server) handleCreatePersist(w http.ResponseWriter, r *http.Request) {
 	}
 	deadline, err := s.parseDeadline(form.Deadline)
 	if err != nil {
-		renderWizardStep1(w, http.StatusBadRequest, form, "Nieprawidłowy format terminu.")
+		s.renderWizardStep1(w, r, http.StatusBadRequest, form, "Nieprawidłowy format terminu.")
 		return
 	}
 	// The start date is the same optional date + time pair; empty means the
 	// voting opens right away.
 	start, err := s.parseDeadline(form.Start)
 	if err != nil {
-		renderWizardStep1(w, http.StatusBadRequest, form, "Nieprawidłowy format rozpoczęcia.")
+		s.renderWizardStep1(w, r, http.StatusBadRequest, form, "Nieprawidłowy format rozpoczęcia.")
 		return
 	}
 
@@ -1039,13 +1344,14 @@ func (s *Server) handleCreatePersist(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to hash pin", http.StatusInternalServerError)
 		return
 	}
-	// The creator account must exist before the voting can name it (the
-	// column is a foreign key): a new username is created here, an existing
-	// one has its PIN verified again — the form was validated steps ago.
-	if form.Creator != "" {
+	// The creator account must exist before the voting can name it (the column
+	// is a foreign key). With a session it is the browser's own account, already
+	// there and already proved; an anonymous wizard creates or re-verifies the
+	// typed pair here — the form was validated steps ago.
+	if !loggedIn && form.Creator != "" {
 		err := s.store.EnsureUser(r.Context(), store.Account{Username: form.Creator, Pin: form.CreatorPin})
 		if errors.Is(err, store.ErrInvalidPin) {
-			renderWizardStep1(w, http.StatusBadRequest, form, "Nieprawidłowy PIN dla tej nazwy użytkownika.")
+			s.renderWizardStep1(w, r, http.StatusBadRequest, form, "Nieprawidłowy PIN dla tej nazwy użytkownika.")
 			return
 		}
 		if err != nil {
@@ -1094,8 +1400,55 @@ func (s *Server) renderWizardStep2(w http.ResponseWriter, r *http.Request, statu
 	wizardStep2Template.Execute(w, data)
 }
 
-func renderWizardStep1(w http.ResponseWriter, status int, form wizardForm, errMsg string) {
-	renderWizardStep1Data(w, status, wizardData{Form: form, Error: errMsg})
+func (s *Server) renderWizardStep1(w http.ResponseWriter, r *http.Request, status int, form wizardForm, errMsg string) {
+	s.renderWizardStep1As(w, r, status, wizardRender{Form: form, Error: errMsg})
+}
+
+// wizardRender is one step-1 rendering: the form, an error or a note, and the
+// account the page treats as logged in. The zero Session means "read the
+// browser's cookie"; SessionSet carries the account a wizard login just proved
+// (whose cookie this very response is setting) or, with a nil Auth, the
+// anonymous state a logout just produced — the request still holds the old
+// cookie in both cases.
+type wizardRender struct {
+	Form    wizardForm
+	Error   string
+	Note    string
+	Session *store.UserAuth
+	// SessionSet marks Session as the answer instead of the request's cookie.
+	SessionSet bool
+	// CopyFrom is the voting whose songs were prefilled, "" for a blank list.
+	CopyFrom string
+}
+
+// renderWizardStep1As paints step 1 with the creator the browser is logged in
+// with, so an organizer never types a creator pair the session already answers.
+func (s *Server) renderWizardStep1As(w http.ResponseWriter, r *http.Request, status int, view wizardRender) {
+	auth := view.Session
+	if !view.SessionSet {
+		auth = nil
+		if a, found, err := s.meAccount(r); err == nil && found {
+			auth = &a
+		}
+	}
+	data := wizardData{
+		Form:        view.Form,
+		Error:       view.Error,
+		CreatorNote: view.Note,
+		CopyFrom:    view.CopyFrom,
+	}
+	if auth != nil {
+		data.Creator = auth.Username
+		data.CreatorName = auth.DisplayName
+		if data.CreatorName == "" {
+			data.CreatorName = auth.Username
+		}
+		// Step 2 shows it and the review posts it back; the persisted voting
+		// names this account as its creator.
+		data.Form.Creator = auth.Username
+		data.Form.CreatorPin = ""
+	}
+	renderWizardStep1Data(w, status, data)
 }
 
 // renderWizardStep1Data writes step 1, completing the 24-hour deadline pair
@@ -1109,11 +1462,11 @@ func renderWizardStep1Data(w http.ResponseWriter, status int, data wizardData) {
 	wizardStep1Template.Execute(w, data)
 }
 
-// wizardFormFromRequest reads the wizard fields and validates the basics
-// (title, PIN pair, deadline and start date). An empty message means the form
-// is valid. The creator pair needs the store, so the handlers validate it
-// separately with checkCreator.
-func (s *Server) wizardFormFromRequest(r *http.Request) (wizardForm, string) {
+// collectWizardForm reads the wizard fields and merges the 24-hour date pairs
+// back into single values. It validates nothing: the caller decides whether the
+// whole form (preview, persist) or only the creator fields (step 1's account
+// actions) has to be sound. A non-empty message reports an unreadable date pair.
+func (s *Server) collectWizardForm(r *http.Request) (wizardForm, string) {
 	form := wizardForm{
 		Title:        strings.TrimSpace(r.PostFormValue("title")),
 		Videos:       r.PostFormValue("videos"),
@@ -1148,6 +1501,17 @@ func (s *Server) wizardFormFromRequest(r *http.Request) (wizardForm, string) {
 		form.Start = combined
 	} else {
 		form.StartDate, form.StartTime = splitDeadline(form.Start, s.loc)
+	}
+	return form, ""
+}
+
+// wizardFormFromRequest reads the wizard fields and validates the basics
+// (title, PIN pair, deadline and start date). An empty message means the form
+// can go on to the preview step.
+func (s *Server) wizardFormFromRequest(r *http.Request) (wizardForm, string) {
+	form, errMsg := s.collectWizardForm(r)
+	if errMsg != "" {
+		return form, errMsg
 	}
 	if form.Title == "" {
 		return form, "Podaj tytuł głosowania."
@@ -1214,7 +1578,7 @@ func (s *Server) checkCreatorForm(w http.ResponseWriter, r *http.Request, form w
 		return false
 	}
 	if msg != "" {
-		renderWizardStep1(w, http.StatusBadRequest, form, msg)
+		s.renderWizardStep1(w, r, http.StatusBadRequest, form, msg)
 		return false
 	}
 	return true

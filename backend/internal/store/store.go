@@ -30,6 +30,11 @@ var ErrESCDuplicate = errors.New("esc entry already exists")
 type Account struct {
 	Username string
 	Pin      string // plaintext; hashed by the store
+	// DisplayName is the name stored when this call creates the account
+	// (the registration form's optional "Imię/pseudonim"). It is ignored for
+	// an account that already exists: a later vote's voter name never
+	// renames anyone.
+	DisplayName string
 }
 
 // UserAuth is the data needed to authenticate a user (GET /me).

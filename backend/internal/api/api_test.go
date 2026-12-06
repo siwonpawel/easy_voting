@@ -577,7 +577,11 @@ func (m *memStore) EnsureUser(_ context.Context, acct store.Account) error {
 	if err != nil {
 		return err
 	}
-	m.users[acct.Username] = &fakeUser{Username: acct.Username, PinHash: string(hash)}
+	m.users[acct.Username] = &fakeUser{
+		Username:    acct.Username,
+		PinHash:     string(hash),
+		DisplayName: acct.DisplayName,
+	}
 	return nil
 }
 

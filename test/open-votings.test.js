@@ -202,3 +202,45 @@ test('fetchVotingList serves the closed list the same way as the open one', asyn
   };
   assert.deepEqual(await fetchVotingList(down, '/api/votings/recent'), { ok: false, items: [] });
 });
+
+test('the create action sits in the open list head, as a plus button', async () => {
+  const html = await readFile(new URL('../index.html', import.meta.url), 'utf8');
+
+  // It belongs to the list it leads to, top-right of its head.
+  const section = html.match(/<section id="open-votings"[\s\S]*?\n      <\/section>/);
+  assert.ok(section, 'the page has no #open-votings section');
+  assert.match(
+    section[0],
+    /<div class="voting-list-head">[\s\S]*id="open-votings-title"[\s\S]*id="create-voting-link"[\s\S]*<\/div>/,
+  );
+  const link = html.match(/<a [^>]*id="create-voting-link"[^>]*>([\s\S]*?)<\/a\s*>/);
+  assert.ok(link, 'the page has no #create-voting-link');
+  assert.match(link[1], /<span aria-hidden="true">\+<\/span>\s*Utwórz głosowanie/);
+  // Hidden until a backend answered: a standalone copy has nothing to create on.
+  const tag = html.match(/<a [^>]*id="create-voting-link"[^>]*>/);
+  assert.match(tag[0], /\shidden/);
+  assert.match(tag[0], /class="btn btn-primary"/);
+
+  const app = await readFile(new URL('../js/app.js', import.meta.url), 'utf8');
+  assert.match(app, /createVotingLink: \$\('#create-voting-link'\)/);
+  assert.match(app, /els\.createVotingLink\.href = href;/);
+  assert.match(app, /els\.createVotingLink\.hidden = false;/);
+});
+
+test('the "Wymagany serwer" panel is gone; no backend gets one banner line', async () => {
+  const html = await readFile(new URL('../index.html', import.meta.url), 'utf8');
+  assert.ok(!html.includes('id="empty-state"'), 'the empty-state panel is still in the page');
+  assert.ok(!html.includes('Wymagany serwer głosowania'), 'the panel copy is still in the page');
+
+  const app = await readFile(new URL('../js/app.js', import.meta.url), 'utf8');
+  assert.ok(!app.includes('emptyState'), 'app.js still drives the empty-state panel');
+  // The probe that reveals the create button also explains a copy with no
+  // backend, through the notice banner instead of a panel of its own.
+  assert.match(app, /if \(!healthy\) \{\s*showNoServerNotice\(\);/);
+  assert.match(app, /function showNoServerNotice\(\)/);
+  assert.match(app, /Głosowania są tworzone na serwerze organizatora\./);
+
+  const css = await readFile(new URL('../css/styles.css', import.meta.url), 'utf8');
+  assert.ok(!css.includes('.empty-state'), 'styles.css still styles the empty-state panel');
+  assert.match(css, /\.voting-list-head \{[^}]*justify-content: space-between;/);
+});

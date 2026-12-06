@@ -54,6 +54,30 @@ export function totalRows(data) {
 }
 
 /**
+ * The voting's catalog (country and year per song) as the totals payload
+ * carries it — the one place the SPA can read those fields for a whole voting.
+ * A song the catalog does not know (a custom voting, an edition without country
+ * data) is left out instead of stored as an empty "— " label, so a caller can
+ * render it as plain artist – title.
+ *
+ * @param {{ totals?: Array<{ id?: string, country?: string, year?: number | null }> } | null} data
+ * @returns {Record<string, { country: string, year: number }>}
+ */
+export function totalsCatalog(data) {
+  const raw = Array.isArray(data?.totals) ? data.totals : [];
+  /** @type {Record<string, { country: string, year: number }>} */
+  const catalog = {};
+  for (const entry of raw) {
+    const id = typeof entry?.id === 'string' ? entry.id.trim() : '';
+    const country = typeof entry?.country === 'string' ? entry.country.trim() : '';
+    const year = Number.isFinite(entry?.year) && entry.year > 0 ? Math.round(entry.year) : 0;
+    if (id === '' || country === '' || year === 0) continue;
+    catalog[id] = { country, year };
+  }
+  return catalog;
+}
+
+/**
  * The list of the standings: one row per song with its points, plus the vote
  * count when the payload carries one. An empty list says so instead of
  * rendering nothing.

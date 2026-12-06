@@ -668,9 +668,10 @@ func (s *PostgresStore) SetVotingStart(ctx context.Context, code string, startsA
 }
 
 // EnsureUser implements Store: the account is created on first use (bcrypt of
-// the PIN) and its PIN verified afterwards, exactly like the send dialog's
-// account handling in CreateSubmission. A username that already exists with
-// another PIN answers ErrInvalidPin and writes nothing.
+// the PIN, plus acct.DisplayName when the caller named one) and its PIN
+// verified afterwards, exactly like the send dialog's account handling in
+// CreateSubmission. A username that already exists with another PIN answers
+// ErrInvalidPin and writes nothing.
 func (s *PostgresStore) EnsureUser(ctx context.Context, acct Account) error {
 	auth, err := s.q.GetUserAuth(ctx, acct.Username)
 	switch {
@@ -687,7 +688,7 @@ func (s *PostgresStore) EnsureUser(ctx context.Context, acct Account) error {
 		if err := s.q.CreateUserOnConflictDoNothing(ctx, db.CreateUserOnConflictDoNothingParams{
 			Username:    acct.Username,
 			PinHash:     string(hash),
-			DisplayName: "",
+			DisplayName: acct.DisplayName,
 		}); err != nil {
 			return fmt.Errorf("insert user: %w", err)
 		}

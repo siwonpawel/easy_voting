@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/crypto/bcrypt"
 
@@ -20,6 +21,29 @@ type loginRequest struct {
 	Username string `json:"username"`
 	Pin      string `json:"pin"`
 }
+
+// registerRequest is the JSON body of POST /api/register. DisplayName is the
+// optional "Imię/pseudonim" of the create-account form: empty means the
+// username stands in for it, exactly as an account created by a vote behaves.
+type registerRequest struct {
+	Username    string `json:"username"`
+	Pin         string `json:"pin"`
+	DisplayName string `json:"displayName"`
+}
+
+// The registration endpoint's Polish answers: the SPA shows them verbatim, so
+// they say what to fix rather than echoing the field names.
+const (
+	registerInvalidJSONMsg   = "Nieprawidłowe dane formularza — spróbuj ponownie."
+	registerUsernameMsg      = "Nazwa użytkownika: 3–64 znaki (litery, cyfry, kropka, kreska, podkreślenie)."
+	registerPinMsg           = "PIN: 4–8 cyfr."
+	registerDisplayNameMsg   = "Imię/pseudonim: 2–64 znaki (albo zostaw puste)."
+	registerAccountExistsMsg = "Konto o tej nazwie już istnieje."
+	registerFailedMsg        = "Nie udało się utworzyć konta — spróbuj ponownie."
+	// The optional display name is 2–64 characters, like the SPA's own rule.
+	minDisplayNameLen = 2
+	maxDisplayNameLen = 64
+)
 
 // loginResponse is the account the SPA keeps for the browser tab. It never
 // carries the PIN or the hash: the SPA resends the PIN it already has with
@@ -123,7 +147,15 @@ var meTemplate = template.Must(template.New("me").Funcs(metaFuncMap).Parse(`<!DO
   ul.created li { border-bottom: 1px solid #2c2c44; padding-bottom: .4rem; }
   ul.created li:last-child { border-bottom: 0; padding-bottom: 0; }
   .status { font-weight: 600; color: #ffd76e; }
+  /* Each created voting's way into its panel: the creator's session opens it
+     without the PIN. */
+  .stats-link { margin-left: .35rem; font-size: .9em; }
   .dates { color: #a6a6c3; font-size: .85em; display: block; margin-top: .15rem; }
+  /* The session's way out: logging out clears the browser's cookie. */
+  .logout { margin: 0 0 1rem; }
+  .logout button { background: #37375a; color: #e8e8ef; border: 1px solid #4c4c7a;
+                   border-radius: .3rem; padding: .35rem .9rem; font: inherit; cursor: pointer; }
+  .logout button:hover { background: #4c4c7a; }
   /* The admin panel link, shown to an account listed in ADMIN_USERS only. */
   .admin-link { margin: 0 0 1rem; }
   .admin-link a { display: inline-block; background: #37375a; color: #e8e8ef;
@@ -135,6 +167,7 @@ var meTemplate = template.Must(template.New("me").Funcs(metaFuncMap).Parse(`<!DO
 <body>
 ` + siteHeader + `
 <h1>Twoje głosowania{{if .DisplayName}} — {{.DisplayName}}{{else}} — {{.Username}}{{end}}</h1>
+<p class="logout"><form method="post" action="/me/logout"><button type="submit">Wyloguj</button></form></p>
 {{if .IsAdmin}}<p class="admin-link"><a href="/admin">Panel administratora</a></p>{{end}}
 {{if .Submissions}}
 {{range .Submissions}}
@@ -157,6 +190,7 @@ var meTemplate = template.Must(template.New("me").Funcs(metaFuncMap).Parse(`<!DO
     {{range .Created}}
     <li>
       <a href="{{.VotingURL}}">{{.Title}}</a> — <span class="status">{{.Status}}</span>
+      <a class="stats-link" href="{{.StatsURL}}">Statystyki</a>
       <span class="dates">Rozpoczęcie: {{.StartsAt}} · Deadline: {{.Deadline}}</span>
     </li>
     {{end}}
@@ -192,6 +226,7 @@ type meSubmission struct {
 type meCreatedVoting struct {
 	Title     string
 	VotingURL string
+	StatsURL  string
 	StartsAt  string
 	Deadline  string
 	Status    string
@@ -239,7 +274,82 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "invalid username or pin")
 		return
 	}
+	// The session is the whole browser's, not just this tab: the same cookie the
+	// dashboard and the create wizard read, so logging in here also makes /me and
+	// /create recognise the account (until handleLogout clears it).
+	setAuthCookie(w, userCookieName, userCookieValue(auth), userCookiePath)
 	writeJSON(w, http.StatusOK, loginResponse{Username: auth.Username, DisplayName: auth.DisplayName})
+}
+
+// handleLogout ends the browser's account session: the dashboard cookie is
+// dropped, so /me asks for the login again and the create wizard stops naming a
+// creator. The SPA clears its own tab's copy of the credentials alongside this.
+func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
+	clearAuthCookie(w, userCookieName, userCookiePath)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// handleRegister creates an account up front, so a voter no longer has to cast
+// a vote to get one. It mirrors handleLogin's structure: JSON in, JSON out,
+// with the same username and PIN rules as the vote-assign path, plus the
+// optional display name the SPA's create-account form sends. The answer is the
+// account the login endpoint would return, so the SPA logs the tab in with it.
+// A username that already exists answers 409 and changes nothing.
+func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
+	var req registerRequest
+	body := http.MaxBytesReader(w, r.Body, maxBodyBytes)
+	if err := json.NewDecoder(body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, registerInvalidJSONMsg)
+		return
+	}
+	username := strings.TrimSpace(req.Username)
+	if !usernamePattern.MatchString(username) {
+		writeError(w, http.StatusBadRequest, registerUsernameMsg)
+		return
+	}
+	if !pinPattern.MatchString(req.Pin) {
+		writeError(w, http.StatusBadRequest, registerPinMsg)
+		return
+	}
+	displayName := strings.TrimSpace(req.DisplayName)
+	if displayName != "" {
+		if n := utf8.RuneCountInString(displayName); n < minDisplayNameLen || n > maxDisplayNameLen {
+			writeError(w, http.StatusBadRequest, registerDisplayNameMsg)
+			return
+		}
+	}
+	// Taken names are a conflict, never a 401: this endpoint says what happened.
+	if _, err := s.store.GetUserAuth(r.Context(), username); err == nil {
+		writeError(w, http.StatusConflict, registerAccountExistsMsg)
+		return
+	} else if !errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusInternalServerError, registerFailedMsg)
+		return
+	}
+	err := s.store.EnsureUser(r.Context(), store.Account{
+		Username:    username,
+		Pin:         req.Pin,
+		DisplayName: displayName,
+	})
+	if errors.Is(err, store.ErrInvalidPin) {
+		// A concurrent registration won the race between the check above and
+		// the insert: the name exists with another PIN, so nothing was written.
+		writeError(w, http.StatusConflict, registerAccountExistsMsg)
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, registerFailedMsg)
+		return
+	}
+	// Answer exactly what /api/login would answer for these credentials, with the
+	// same browser-wide session cookie the login sets.
+	auth, err := s.store.GetUserAuth(r.Context(), username)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, registerFailedMsg)
+		return
+	}
+	setAuthCookie(w, userCookieName, userCookieValue(auth), userCookiePath)
+	writeJSON(w, http.StatusCreated, loginResponse{Username: auth.Username, DisplayName: auth.DisplayName})
 }
 
 // handleMe renders the personal dashboard. It is always enabled: without a
@@ -282,6 +392,7 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 		data.Created = append(data.Created, meCreatedVoting{
 			Title:     v.Title,
 			VotingURL: votingShortLink(v.Code),
+			StatsURL:  "/stats/" + v.Code,
 			StartsAt:  s.formatDeadline(&v.StartsAt),
 			Deadline:  deadline,
 			Status:    createdVotingStatus(v, now),
@@ -314,6 +425,13 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 	if err := meTemplate.Execute(w, data); err != nil {
 		return
 	}
+}
+
+// handleMeLogout ends the dashboard's session: the cookie is cleared and the
+// page answers with the in-page login form again.
+func (s *Server) handleMeLogout(w http.ResponseWriter, r *http.Request) {
+	clearAuthCookie(w, userCookieName, userCookiePath)
+	http.Redirect(w, r, mePath, http.StatusSeeOther)
 }
 
 // handleMeLogin is the dashboard's own POST form: it bcrypt-compares the

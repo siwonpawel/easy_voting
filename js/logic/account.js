@@ -26,6 +26,161 @@ export function loginUrl(apiBase = null) {
   return `${base}/api/login`;
 }
 
+/** The registration endpoint on the chosen base; null means same origin. */
+export function registerUrl(apiBase = null) {
+  const base = typeof apiBase === 'string' ? apiBase.replace(/\/+$/, '') : '';
+  return `${base}/api/register`;
+}
+
+/** Optional account display name ("Imię/pseudonim"): 2–64 characters. */
+export const DISPLAY_NAME_MIN = 2;
+export const DISPLAY_NAME_MAX = 64;
+
+/** The Polish message of a duplicate registration (the backend's own answer). */
+export const DUPLICATE_ACCOUNT_MESSAGE = 'Konto o tej nazwie już istnieje.';
+
+/**
+ * Validate the optional display name of a new account: empty is fine (the
+ * username stands in for it), otherwise 2–64 characters.
+ *
+ * @param {string} displayName
+ * @returns {string} Polish error message, or '' when valid
+ */
+export function displayNameValidation(displayName) {
+  const name = typeof displayName === 'string' ? displayName.trim() : '';
+  if (name === '') return '';
+  const length = [...name].length;
+  if (length < DISPLAY_NAME_MIN || length > DISPLAY_NAME_MAX) {
+    return 'Imię/pseudonim: 2–64 znaki (albo zostaw puste).';
+  }
+  return '';
+}
+
+/**
+ * Validate a registration form before any request: the same username + PIN
+ * rules as the login, plus the optional display name.
+ *
+ * @param {string} username
+ * @param {string} pin
+ * @param {string} [displayName]
+ * @returns {string} Polish error message, or '' when valid
+ */
+export function registerValidation(username, pin, displayName = '') {
+  const invalid = accountValidation(username, pin);
+  if (invalid !== '') return invalid;
+  return displayNameValidation(displayName);
+}
+
+/**
+ * Create an account up front, without waiting for a vote to invent it. Never
+ * throws: a duplicate name, a rejected form and an unreachable backend all come
+ * back as `{ ok: false }` with a Polish message and a machine-readable
+ * `reason`.
+ *
+ * @param {typeof fetch} fetchImpl
+ * @param {string} url
+ * @param {{ username?: string, pin?: string, displayName?: string }} [form]
+ * @returns {Promise<{ ok: boolean, account: { username: string, pin: string, displayName: string } | null, reason: string, message: string }>}
+ */
+export async function registerAccount(fetchImpl, url, { username = '', pin = '', displayName = '' } = {}) {
+  const name = typeof username === 'string' ? username.trim() : '';
+  const code = typeof pin === 'string' ? pin.trim() : '';
+  const display = typeof displayName === 'string' ? displayName.trim() : '';
+
+  const invalid = registerValidation(name, code, display);
+  if (invalid !== '') {
+    return { ok: false, account: null, reason: 'invalid', message: invalid };
+  }
+
+  try {
+    const response = await fetchImpl(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: name, pin: code, displayName: display }),
+    });
+    // The backend answers "already taken" with 409 and its own Polish message;
+    // keep that wording and fall back to ours when the body carries none.
+    const body = response && !response.ok ? await readError(response) : '';
+    if (response && response.status === 409) {
+      return {
+        ok: false,
+        account: null,
+        reason: 'duplicate',
+        message: body || DUPLICATE_ACCOUNT_MESSAGE,
+      };
+    }
+    if (!response || !response.ok) {
+      return {
+        ok: false,
+        account: null,
+        reason: 'rejected',
+        message: body || 'Nie udało się utworzyć konta — sprawdź adres serwera i spróbuj ponownie.',
+      };
+    }
+    const data = await response.json();
+    const account = normalizeAccount(data, code);
+    if (!account) {
+      return {
+        ok: false,
+        account: null,
+        reason: 'rejected',
+        message: 'Serwer zwrócił nieoczekiwaną odpowiedź — spróbuj ponownie.',
+      };
+    }
+    return { ok: true, account, reason: '', message: '' };
+  } catch {
+    return {
+      ok: false,
+      account: null,
+      reason: 'unreachable',
+      message: 'Nie udało się połączyć z serwerem — sprawdź adres serwera i spróbuj ponownie.',
+    };
+  }
+}
+
+/** The logout endpoint on the chosen base; null means same origin. */
+export function logoutUrl(apiBase = null) {
+  const base = typeof apiBase === 'string' ? apiBase.replace(/\/+$/, '') : '';
+  return `${base}/api/logout`;
+}
+
+/**
+ * End the browser's session, not just this tab's: the backend drops the account
+ * cookie that /me and the create wizard read, while the SPA clears its own copy
+ * of the credentials separately. Never throws — logging out locally has to work
+ * even when the backend is unreachable.
+ *
+ * @param {typeof fetch} fetchImpl
+ * @param {string} url
+ * @returns {Promise<boolean>} whether the backend confirmed it
+ */
+export async function logout(fetchImpl, url) {
+  try {
+    const response = await fetchImpl(url, { method: 'POST' });
+    return !!(response && response.ok);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The `error` string of a refused response, or '' when the body carries none
+ * (a failed request may answer with nothing readable at all).
+ *
+ * @param {{ json?: () => Promise<unknown> } | null | undefined} response
+ * @returns {Promise<string>}
+ */
+async function readError(response) {
+  if (!response || typeof response.json !== 'function') return '';
+  try {
+    const data = await response.json();
+    const message = typeof data?.error === 'string' ? data.error.trim() : '';
+    return message;
+  } catch {
+    return '';
+  }
+}
+
 /**
  * Validate a username + PIN pair the way the backend does before a request is
  * made. Returns an empty message when both are well formed.
@@ -214,4 +369,54 @@ export function accountGreeting(account) {
 export function accountToggleLabel(account) {
   if (!account) return 'Twoje konto';
   return `Twoje konto: ${account.displayName}`;
+}
+
+/**
+ * Which account controls a header shows. The anonymous state is the single
+ * "Zaloguj" button, whose bubble carries the create-account face inside it
+ * (both start a session); the logged-in state trades it for the one toggle
+ * that opens the account bubble, which then holds the greeting, the personal
+ * dashboard link and "Wyloguj". Without a backend there is nothing to log in
+ * to, so every control stays hidden.
+ *
+ * @param {{ username: string, displayName: string } | null} account
+ * @param {{ hasBase?: boolean, mode?: 'login' | 'register' | null }} [opts]
+ * @returns {{ login: boolean, toggle: boolean, panel: boolean }}
+ */
+export function accountControls(account, { hasBase = false, mode = null } = {}) {
+  const loggedIn = !!account;
+  const base = hasBase === true;
+  return {
+    login: base && !loggedIn,
+    toggle: base && loggedIn,
+    panel: base && (mode === 'login' || mode === 'register'),
+  };
+}
+
+/**
+ * The personal dashboard's address on the chosen base (a null base means the
+ * same origin, which is how the app is deployed).
+ *
+ * @param {string | null} [apiBase]
+ * @returns {string}
+ */
+export function dashboardUrl(apiBase = null) {
+  const base = typeof apiBase === 'string' ? apiBase.replace(/\/+$/, '') : '';
+  return `${base}/me`;
+}
+
+/**
+ * The form fields that hand the tab's session to the dashboard. /me does not
+ * read the SPA's session — it logs in through its own POST form and keeps a
+ * cookie — so the dashboard link posts exactly what the voter typed once, and
+ * the page never asks again. Null without a session: /me then shows its form.
+ *
+ * @param {{ username: string, pin: string } | null} account
+ * @returns {{ username: string, pin: string } | null}
+ */
+export function dashboardLogin(account) {
+  if (!account || typeof account.username !== 'string' || typeof account.pin !== 'string') {
+    return null;
+  }
+  return { username: account.username, pin: account.pin };
 }

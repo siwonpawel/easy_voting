@@ -102,6 +102,8 @@ a {
 }
 
 .header-inner {
+  /* The account bubble anchors to this box, so it hangs under the buttons. */
+  position: relative;
   display: flex;
   flex-wrap: wrap;
   align-items: flex-end;
@@ -334,30 +336,103 @@ h2 {
 
 /* ----------------------------------------------------------- Empty state */
 
-.empty-state {
-  margin-bottom: 24px;
-  padding: 52px 24px;
-  text-align: center;
+/* The account bubble: a small floating card under the header's account buttons
+   (log in, create the account, or see the session) instead of a section that
+   pushed the page — and on a voting page the ranking — around. */
+.account-bubble {
+  position: absolute;
+  top: calc(100% + 12px);
+  right: 0;
+  z-index: 60;
+  width: min(24rem, calc(100vw - 2rem));
+  padding: 16px 18px 18px;
+  border: 1px solid var(--border-strong);
+  border-radius: 16px;
+  background: linear-gradient(180deg, rgba(23, 23, 48, 0.98), rgba(14, 14, 32, 0.99));
+  box-shadow: 0 22px 48px rgba(0, 0, 0, 0.55);
 }
 
-.empty-illustration {
-  font-size: 3rem;
-  line-height: 1;
-  background: linear-gradient(135deg, var(--pink), var(--purple) 55%, var(--cyan));
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
+/* The little arrow that ties the card to the buttons above it. */
+.account-bubble::before {
+  content: "";
+  position: absolute;
+  top: -7px;
+  right: 30px;
+  width: 12px;
+  height: 12px;
+  border-top: 1px solid var(--border-strong);
+  border-left: 1px solid var(--border-strong);
+  border-top-left-radius: 3px;
+  background: #171730;
+  transform: rotate(45deg);
 }
 
-/* The main page's account panel: log in with username + PIN so the voting
-   dialog can reuse that account. */
-.account-panel {
-  margin-bottom: 24px;
-  padding: 20px 22px 22px;
+.account-bubble-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
 }
 
-.account-panel h2 {
+.account-bubble h2 {
   margin: 0;
+  font-size: 1.05rem;
+}
+
+.account-bubble .icon-btn {
+  width: 30px;
+  height: 30px;
+  font-size: 1.1rem;
+}
+
+/* The bubble is narrow, so its forms stack instead of sitting side by side. */
+.account-bubble .account-form {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+}
+
+.account-bubble .account-form input {
+  width: 100%;
+  min-width: 0;
+}
+
+.account-bubble .account-form .btn {
+  width: 100%;
+}
+
+.account-note {
+  margin: 8px 0 0;
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+
+/* The bubble's own way between its two faces: creating an account sits under
+   the login form (and logging in under the create-account one), so the header
+   needs a single "Zaloguj" button. */
+.account-switch {
+  width: 100%;
+  margin: 0;
+  padding: 2px 0;
+  border: 0;
+  background: none;
+  color: var(--accent, #a78bfa);
+  font: inherit;
+  font-size: 0.82rem;
+  text-align: left;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.account-switch:hover,
+.account-switch:focus-visible {
+  color: var(--text);
+}
+
+/* The session's two actions — the dashboard and "Wyloguj" — share the bubble's
+   width instead of hugging their labels. */
+.account-bubble .account-links .btn {
+  flex: 1 1 auto;
 }
 
 .account-form {
@@ -432,6 +507,20 @@ h2 {
   margin: 0;
 }
 
+/* The open list's head: its title and count on the left, the way to create the
+   next voting on the right — where a list's own action belongs. */
+.voting-list-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.voting-list-head .btn {
+  flex: 0 0 auto;
+}
+
 .voting-list {
   margin: 14px 0 0;
   padding: 0;
@@ -488,21 +577,6 @@ h2 {
   font-style: italic;
 }
 
-.empty-state h2 {
-  margin: 14px 0 6px;
-  font-size: 1.55rem;
-}
-
-.empty-state p {
-  max-width: 540px;
-  margin: 0 auto 20px;
-  color: var(--muted);
-}
-
-.empty-state .btn + .btn {
-  margin-left: 8px;
-}
-
 /* --------------------------------------------------------------- Voting */
 
 .voting-layout {
@@ -521,6 +595,32 @@ h2 {
   min-width: 0;
 }
 
+/* The ranking's own action: "Wyślij wyniki" sits in the panel head, top-right,
+   next to the ranking it sends instead of in the page header. */
+.ranking-actions {
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: -2px;
+}
+
+/* A standalone copy of the SPA has no backend, so no button: the head must not
+   keep an empty gap for it. */
+.ranking-actions:empty {
+  display: none;
+}
+
+/* The points scale is a footnote of the ranking now: bottom-right, out of the
+   head the action took over. */
+.ranking-panel .points-note {
+  margin: 0 22px 18px;
+  padding: 0;
+  text-align: right;
+  white-space: normal;
+}
+
 .ranking-list {
   display: flex;
   flex-direction: column;
@@ -528,6 +628,13 @@ h2 {
   margin: 0;
   padding: 0 22px 22px;
   list-style: none;
+}
+
+/* Room for the first grip's bubble. The queue list always leaves it; with an
+   empty queue the invitation lands on the first ranking row instead, and
+   js/app.js gives this list `is-hinted` for exactly as long as it shows. */
+.ranking-list.is-hinted {
+  padding-top: 20px;
 }
 
 .rank-row {
@@ -620,6 +727,7 @@ h2 {
 /* Songs ------------------------------------------------------------- */
 
 .drag-handle {
+  position: relative;
   flex: 0 0 auto;
   padding: 8px 3px;
   color: var(--muted-2);
@@ -637,6 +745,133 @@ h2 {
 
 .drag-handle:active {
   cursor: grabbing;
+}
+
+/* While the invitation is showing, the grip itself is highlighted: a red
+   ring around it, so the eye lands on the thing to grab. */
+.drag-handle.is-hinted {
+  padding: 6px 5px;
+  border: 2px solid #e5484d;
+  border-radius: 999px;
+  background: rgba(229, 72, 77, 0.14);
+  color: var(--text);
+}
+
+/* The grip's tooltip: a bubble above it, from its data-tip attribute, with a
+   small arrow pointing back at the grip. It shows on hover and whenever the
+   card has keyboard focus, never takes pointer events (so a drag starting on
+   the grip is untouched) and hides while dragging. Its text is DRAG_HANDLE_HINT
+   in js/logic/songcard.js, the same words as the grip's aria-label. */
+.drag-handle::after,
+.drag-handle::before {
+  position: absolute;
+  z-index: 4;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition:
+    opacity 0.12s ease,
+    translate 0.12s ease,
+    visibility 0.12s ease;
+}
+
+.drag-handle::after {
+  content: attr(data-tip);
+  bottom: calc(100% + 6px);
+  left: -4px;
+  max-width: 62vw;
+  padding: 4px 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: #191933;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.5);
+  color: var(--text);
+  font-size: 0.7rem;
+  font-weight: 650;
+  letter-spacing: 0;
+  line-height: 1.3;
+  white-space: nowrap;
+  translate: 0 4px;
+}
+
+/* The arrow under the bubble: a square with two borders, turned 45deg. */
+.drag-handle::before {
+  content: '';
+  bottom: calc(100% + 2px);
+  left: 8px;
+  width: 8px;
+  height: 8px;
+  border-right: 1px solid var(--border-strong);
+  border-bottom: 1px solid var(--border-strong);
+  background: #191933;
+  rotate: 45deg;
+  translate: 0 4px;
+}
+
+.drag-handle:hover::after,
+.drag-handle:hover::before,
+.song-card:focus-within .drag-handle::after,
+.song-card:focus-within .drag-handle::before,
+.rank-row:focus-within .drag-handle::after,
+.rank-row:focus-within .drag-handle::before {
+  opacity: 1;
+  visibility: visible;
+  translate: 0 0;
+  animation: tip-float 1.6s ease-in-out infinite;
+}
+
+/* A gentle bob so the hint catches the eye without competing with the song
+   cards. Animating `translate` keeps the arrow's rotate intact. */
+@keyframes tip-float {
+  0%,
+  100% {
+    translate: 0 0;
+  }
+  50% {
+    translate: 0 -3px;
+  }
+}
+
+/* The invitation: until the voter has dragged (or tapped a grip) once, the one
+   card that invites the drag — the first of the queue, or the first ranking row
+   when the queue is empty — shows the same bubble and the same bob without
+   hover. js/app.js only adds `is-hinted` to that grip (dragHintSongId); the
+   bubble itself is still pure CSS, so without JS it simply does not appear. */
+.drag-handle.is-hinted::after,
+.drag-handle.is-hinted::before {
+  opacity: 1;
+  visibility: visible;
+  translate: 0 0;
+  animation: tip-float 1.6s ease-in-out infinite;
+}
+
+/* The invitation names the move it wants — into the ranking — where the hover
+   tooltip only promises a reorder; both texts are DRAG_HANDLE_*_HINT in
+   js/logic/songcard.js. */
+.drag-handle.is-hinted::after {
+  content: attr(data-tip-first);
+}
+
+/* Nothing floats over a song that is being dragged. The card-scoped selectors
+   match the focus-within ones above in specificity, and come later, so a card
+   that kept keyboard focus loses its bubble too. */
+.song-card.is-dragging .drag-handle::after,
+.song-card.is-dragging .drag-handle::before,
+.rank-row.is-dragging .drag-handle::after,
+.rank-row.is-dragging .drag-handle::before,
+body.touch-dragging .song-card .drag-handle::after,
+body.touch-dragging .song-card .drag-handle::before,
+body.touch-dragging .rank-row .drag-handle::after,
+body.touch-dragging .rank-row .drag-handle::before {
+  opacity: 0;
+  visibility: hidden;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .drag-handle::after,
+  .drag-handle::before {
+    transition: none;
+  }
 }
 
 .thumb {
@@ -782,7 +1017,9 @@ h2 {
   flex-direction: column;
   gap: 10px;
   max-height: calc(100vh - 250px);
-  padding: 0 18px 20px;
+  /* The top padding is room for the first card's grip tooltip: the list is the
+     scroll container, so its own overflow would cut the bubble off. */
+  padding: 22px 18px 20px;
   overflow-y: auto;
 }
 
@@ -890,6 +1127,36 @@ h2 {
   border-radius: 10px;
 }
 
+/* Under a playing preview: "Teraz odtwarzane" and the song's label, which
+   carries the catalog's country and year when the voting knows them
+   ("Polska 2025 — Justyna Steczkowska – Gaja"). It wraps rather than widening
+   the card, so a long label never overflows a narrow phone. */
+.now-playing {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  margin: 8px 2px 0;
+  min-width: 0;
+}
+
+.now-playing-caption {
+  flex: 0 0 auto;
+  color: var(--muted-2);
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+}
+
+.now-playing-label {
+  min-width: 0;
+  color: var(--text);
+  font-size: 0.86rem;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+
 .sandbox-empty {
   margin: 0;
   padding: 18px 4px;
@@ -916,6 +1183,32 @@ h2 {
 
 .footer-inner p {
   margin: 0;
+}
+
+/* The footer's own row: where the project lives and which release is running. */
+.footer-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 16px;
+}
+
+.footer-link {
+  color: var(--text);
+  text-decoration: none;
+  border-bottom: 1px solid var(--border-strong);
+}
+
+.footer-link:hover,
+.footer-link:focus-visible {
+  color: #fff;
+  border-bottom-color: var(--text);
+}
+
+.footer-version {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.75rem;
+  color: var(--muted-2);
 }
 
 /* --------------------------------------------------------------- Dialog */
@@ -1026,11 +1319,6 @@ h2 {
   margin-bottom: 6px;
 }
 
-.account-fields input[readonly] {
-  border-style: dashed;
-  color: var(--muted);
-}
-
 .send-field input,
 .account-fields input {
   display: block;
@@ -1068,6 +1356,18 @@ h2 {
   margin: 0 0 10px;
   font-size: 0.8rem;
   color: var(--muted-2);
+}
+
+/* A logged-in tab sees this line instead of the whole account block: the vote
+   is that account's, so there is nothing to fill in. */
+.send-account-note {
+  margin: 14px 20px 0;
+  padding: 10px 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: #14141f;
+  font-size: 0.82rem;
+  color: var(--muted);
 }
 
 /* The account section is off by default: the box switches it on, so the only

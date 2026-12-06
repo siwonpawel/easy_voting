@@ -58,8 +58,21 @@
           <a class="btn btn-ghost" id="esc-stats-link" href="/esc/stats" hidden
             >Statystyki Eurowizji</a
           >
-          <!-- The account panel's toggle: it opens and folds the "Twoje konto"
-               section below, on the main page and on a voting page alike. -->
+          <!-- Anonymous visitors get one invitation, "Zaloguj": it opens the
+               "Twoje konto" bubble, whose login face carries the way into
+               creating an account. -->
+          <button
+            class="btn btn-ghost"
+            id="login-btn"
+            type="button"
+            aria-expanded="false"
+            aria-controls="account"
+            hidden
+          >
+            Zaloguj
+          </button>
+          <!-- The logged-in state's toggle: it opens the "Twoje konto" bubble,
+               which holds the session, the dashboard link and "Wyloguj". -->
           <button
             class="btn btn-ghost"
             id="account-toggle"
@@ -70,11 +83,108 @@
           >
             Twoje konto
           </button>
-          <a class="btn btn-ghost" id="account-me-link" href="/me" hidden>Twoje głosowania</a>
-          <button class="btn btn-ghost btn-danger" id="reset-btn" type="button">
-            Wyczyść / zacznij od nowa
-          </button>
         </div>
+        <!-- The account bubble: a small floating card under the header's account
+             buttons, instead of a section that pushed the page around. It starts
+             folded; "Utwórz konto", "Zaloguj" and the logged-in toggle open it, and
+             Esc, its close button or a click elsewhere put it away again. -->
+        <section id="account" class="account-bubble" aria-labelledby="account-title" hidden>
+          <div class="account-bubble-head">
+            <h2 id="account-title">Twoje konto</h2>
+            <button
+              class="icon-btn"
+              id="account-close-btn"
+              type="button"
+              aria-label="Zamknij panel konta"
+            >
+              ×
+            </button>
+          </div>
+          <p class="account-note" id="account-login-note">
+            Zaloguj się nazwą użytkownika i PIN-em, których użyłeś przy głosowaniu — głosy z tej
+            karty trafią wtedy na Twoje konto. Głosować można też bez konta.
+          </p>
+          <p class="account-note" id="account-register-note" hidden>
+            Konto zakładasz od razu: nazwa użytkownika, PIN i — jeśli chcesz — imię/pseudonim, pod
+            którym zobaczą Cię inni. Głosować można też bez konta.
+          </p>
+          <form id="account-form" class="account-form" novalidate>
+            <label for="login-username">
+              <span>Nazwa użytkownika</span>
+              <input
+                id="login-username"
+                name="username"
+                type="text"
+                autocomplete="username"
+                spellcheck="false"
+                required
+              />
+            </label>
+            <label for="login-pin">
+              <span>PIN</span>
+              <input
+                id="login-pin"
+                name="pin"
+                type="password"
+                inputmode="numeric"
+                autocomplete="current-password"
+                required
+              />
+            </label>
+            <button class="btn btn-primary" id="account-login-btn" type="submit">Zaloguj się</button>
+            <button class="account-switch" id="account-switch-register" type="button">
+              Nie masz konta? Utwórz konto
+            </button>
+          </form>
+          <form id="register-form" class="account-form" novalidate hidden>
+            <label for="register-username">
+              <span>Nazwa użytkownika</span>
+              <input
+                id="register-username"
+                name="username"
+                type="text"
+                autocomplete="username"
+                spellcheck="false"
+                required
+              />
+            </label>
+            <label for="register-pin">
+              <span>PIN (4–8 cyfr)</span>
+              <input
+                id="register-pin"
+                name="pin"
+                type="password"
+                inputmode="numeric"
+                autocomplete="new-password"
+                required
+              />
+            </label>
+            <label for="register-display-name">
+              <span>Imię/pseudonim (opcjonalnie)</span>
+              <input
+                id="register-display-name"
+                name="displayName"
+                type="text"
+                autocomplete="nickname"
+                spellcheck="false"
+              />
+            </label>
+            <button class="btn btn-primary" id="register-submit-btn" type="submit">
+              Utwórz konto
+            </button>
+            <button class="account-switch" id="account-switch-login" type="button">
+              Masz już konto? Zaloguj się
+            </button>
+          </form>
+          <p id="account-status" class="account-status" role="status" aria-live="polite"></p>
+          <div id="account-session" class="account-session" hidden>
+            <p id="account-greeting" class="account-greeting"></p>
+            <p class="account-links">
+              <a class="btn btn-ghost" id="account-me-link" href="/me">Twoje głosowania</a>
+              <button class="btn btn-ghost" id="account-logout-btn" type="button">Wyloguj</button>
+            </p>
+          </div>
+        </section>
       </div>
     </header>
 
@@ -84,8 +194,18 @@
 
     <main id="main" class="wrap">
       <section id="open-votings" class="panel voting-list-panel" aria-labelledby="open-votings-title" hidden>
-        <h2 id="open-votings-title">Otwarte głosowania</h2>
-        <p class="panel-sub">Wybierz głosowanie i oddaj głos — bez konta i bez logowania.</p>
+        <div class="voting-list-head">
+          <div>
+            <h2 id="open-votings-title">Otwarte głosowania</h2>
+            <p class="panel-sub">Wybierz głosowanie i oddaj głos — bez konta i bez logowania.</p>
+          </div>
+          <!-- Creating the next voting is where this list leads, so the action
+               sits in its head. Hidden until a backend answered: a standalone
+               copy of the SPA has nothing to create on. -->
+          <a class="btn btn-primary" id="create-voting-link" href="/create" hidden>
+            <span aria-hidden="true">+</span> Utwórz głosowanie
+          </a>
+        </div>
         <ul id="open-votings-list" class="voting-list" aria-label="Głosowania przyjmujące głosy"></ul>
         <p id="open-votings-empty" class="voting-list-empty" hidden>Brak otwartych głosowań.</p>
       </section>
@@ -99,54 +219,6 @@
         <p id="closed-votings-empty" class="voting-list-empty" hidden>Brak zakończonych głosowań.</p>
       </section>
 
-      <section id="account" class="panel account-panel" aria-labelledby="account-title" hidden>
-        <h2 id="account-title">Twoje konto</h2>
-        <p class="panel-sub">
-          Zaloguj się nazwą użytkownika i PIN-em, których użyłeś przy głosowaniu — głosy z tej
-          karty trafią wtedy na Twoje konto. Głosować można też bez konta.
-        </p>
-        <form id="account-form" class="account-form" novalidate>
-          <label for="login-username">
-            <span>Nazwa użytkownika</span>
-            <input
-              id="login-username"
-              name="username"
-              type="text"
-              autocomplete="username"
-              spellcheck="false"
-              required
-            />
-          </label>
-          <label for="login-pin">
-            <span>PIN</span>
-            <input
-              id="login-pin"
-              name="pin"
-              type="password"
-              inputmode="numeric"
-              autocomplete="current-password"
-              required
-            />
-          </label>
-          <button class="btn btn-primary" id="account-login-btn" type="submit">Zaloguj się</button>
-        </form>
-        <p id="account-status" class="account-status" role="status" aria-live="polite"></p>
-        <div id="account-session" class="account-session" hidden>
-          <p id="account-greeting" class="account-greeting"></p>
-          <p class="account-links">
-            <button class="btn btn-ghost" id="account-logout-btn" type="button">Wyloguj</button>
-          </p>
-        </div>
-      </section>
-
-      <section id="empty-state" class="panel empty-state" hidden>
-        <div class="empty-illustration" aria-hidden="true">★</div>
-        <h2>Wymagany serwer głosowania</h2>
-        <p>
-          Głosowania są tworzone na serwerze organizatora. Otwórz link do głosowania, który
-          otrzymałeś, albo utwórz nowe głosowanie na serwerze.
-        </p>
-      </section>
 
       <section id="voting" class="voting-layout" hidden>
         <section class="panel ranking-panel" aria-labelledby="ranking-title">
@@ -155,9 +227,20 @@
               <h2 id="ranking-title">Twój ranking</h2>
               <p class="panel-sub" id="ranking-summary">Oceniono 0 z 0</p>
             </div>
-            <p class="points-note">Klasyczna skala · 12 10 8 7 6 5 4 3 2 1 · 0 od 11. miejsca</p>
+            <!-- The ranking's own actions. Clearing starts this ranking over
+                 again, and "Wyślij wyniki" lands next to it once app.js found a
+                 backend to send to. The whole panel is a voting page's, so the
+                 main page never shows either button. -->
+            <div class="ranking-actions" id="ranking-actions">
+              <button class="btn btn-ghost btn-danger" id="reset-btn" type="button">
+                Wyczyść / zacznij od nowa
+              </button>
+            </div>
           </div>
           <ol id="ranking-list" class="ranking-list" aria-label="Piosenki w rankingu"></ol>
+          <p class="points-note" id="points-note">
+            Klasyczna skala · 12 10 8 7 6 5 4 3 2 1 · 0 od 11. miejsca
+          </p>
         </section>
 
         <aside class="panel sandbox-panel" id="sandbox-panel" aria-labelledby="sandbox-title">
@@ -178,6 +261,20 @@
         <p>
           Bez kont i bez śledzenia. Głosowanie działa razem z serwerem organizatora — wyniki
           wysyłasz bezpośrednio na serwer. Pobierane są tylko miniatury i dane oEmbed z YouTube.
+        </p>
+        <p class="footer-meta">
+          <a
+            class="footer-link"
+            id="github-link"
+            href="https://github.com/siwonpawel/eurovision_easy_voting"
+            target="_blank"
+            rel="noopener noreferrer"
+            >GitHub <span aria-hidden="true">↗</span></a
+          >
+          <!-- The running release, read from the backend's /healthz: the
+               pipeline stamps the VERSION file into the image. Hidden until an
+               answer arrives, so a copy with no backend shows the link only. -->
+          <span class="footer-version" id="footer-version" hidden></span>
         </p>
       </div>
     </footer>
