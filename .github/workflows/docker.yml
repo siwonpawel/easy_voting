@@ -34,6 +34,13 @@
 # registry. Before this gate existed, any branch push republished `latest` and
 # the current semver tag from unmerged code, which is a deployment hazard.
 
+#
+# ACTIONS — Node 24 majors only. Every action below is pinned to the newest
+# major that ships a Node 24 runtime (checkout v7, setup-qemu v4, setup-buildx
+# v4, login v4, metadata v6, build-push v7). The previous majors declared
+# Node 20, which GitHub now forces onto Node 24 and reports as deprecated in
+# every run; these versions are otherwise drop-in for the inputs used here.
+
 name: Publish container images
 
 on:
@@ -57,7 +64,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       # The repository's VERSION file is the single source of truth: it becomes
       # the image tag, the build arg (backend /healthz, frontend /VERSION) and
@@ -77,16 +84,16 @@ jobs:
           echo "building Easy Voting $version"
 
       - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
+        uses: docker/setup-qemu-action@v4
 
       - name: Set up Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
 
       # Registry credentials only exist on master: a build-only run cannot push
       # even if a later step asked it to.
       - name: Log in to ghcr.io
         if: github.ref == 'refs/heads/master'
-        uses: docker/login-action@v3
+        uses: docker/login-action@v4
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
@@ -99,13 +106,12 @@ jobs:
       # equivalent to publishing ones.
       - name: Image metadata
         id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@v6
         with:
           images: ${{ env.REGISTRY }}/${{ github.repository }}-backend
           tags: |
             type=raw,value=latest,enable=${{ github.ref == 'refs/heads/master' }}
             type=raw,value=${{ steps.version.outputs.version }},enable=${{ github.ref == 'refs/heads/master' }}
-            # type=sha,format=short
           # Versioned by VERSION, not by a git tag, so the two always agree.
           labels: |
             org.opencontainers.image.version=${{ steps.version.outputs.version }}
@@ -113,7 +119,7 @@ jobs:
       # `push:` is false off master, so buildx still builds both platforms but
       # exports nothing: the run validates the build and stops there.
       - name: Build and push backend
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: ./backend
           file: ./backend/Containerfile.ci
@@ -132,7 +138,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       # The repository's VERSION file is the single source of truth: it becomes
       # the image tag, the build arg (backend /healthz, frontend /VERSION) and
@@ -152,16 +158,16 @@ jobs:
           echo "building Easy Voting $version"
 
       - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
+        uses: docker/setup-qemu-action@v4
 
       - name: Set up Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
 
       # Registry credentials only exist on master: a build-only run cannot push
       # even if a later step asked it to.
       - name: Log in to ghcr.io
         if: github.ref == 'refs/heads/master'
-        uses: docker/login-action@v3
+        uses: docker/login-action@v4
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
@@ -172,13 +178,12 @@ jobs:
       # stay equivalent to publishing ones.
       - name: Image metadata
         id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@v6
         with:
           images: ${{ env.REGISTRY }}/${{ github.repository }}-frontend
           tags: |
             type=raw,value=latest,enable=${{ github.ref == 'refs/heads/master' }}
             type=raw,value=${{ steps.version.outputs.version }},enable=${{ github.ref == 'refs/heads/master' }}
-            # type=sha,format=short
           # Versioned by VERSION, not by a git tag, so the two always agree.
           labels: |
             org.opencontainers.image.version=${{ steps.version.outputs.version }}
@@ -186,7 +191,7 @@ jobs:
       # `push:` is false off master, so buildx still builds both platforms but
       # exports nothing: the run validates the build and stops there.
       - name: Build and push frontend
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           file: ./Containerfile
