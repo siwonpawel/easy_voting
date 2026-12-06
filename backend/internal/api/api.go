@@ -172,6 +172,7 @@ func (s *Server) Handler() http.Handler {
 	// then one stateless cookie (no HTTP Basic auth, always on).
 	mux.HandleFunc("GET /me", s.handleMe)
 	mux.HandleFunc("POST /me", s.handleMeLogin)
+	mux.HandleFunc("POST /me/logout", s.handleMeLogout)
 	// The admin panel: the same user cookie, plus the account being listed in
 	// ADMIN_USERS. Registered unconditionally — with no admins configured the
 	// handlers answer 404, so the route never advertises itself.
@@ -181,6 +182,12 @@ func (s *Server) Handler() http.Handler {
 	// voting dialog can reuse that account (JSON, no cookie — the SPA keeps
 	// the credentials for the tab).
 	mux.HandleFunc("POST /api/login", s.handleLogin)
+	// The same session, ended: the SPA's "Wyloguj" drops the browser cookie so
+	// /me and the create wizard stop naming the account too.
+	mux.HandleFunc("POST /api/logout", s.handleLogout)
+	// The SPA's "Utwórz konto" panel: creates the account up front with the
+	// same username + PIN rules, so a voter does not need a vote to get one.
+	mux.HandleFunc("POST /api/register", s.handleRegister)
 	if s.staticDir != "" {
 		mux.Handle("/", s.staticHandler())
 	}

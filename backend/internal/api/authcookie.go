@@ -66,3 +66,18 @@ func setAuthCookie(w http.ResponseWriter, name, value, path string) {
 		SameSite: http.SameSiteLaxMode,
 	})
 }
+
+// clearAuthCookie ends the session that cookie carried: the browser is told to
+// drop it (MaxAge < 0) on the same path and with the same attributes, so the
+// next request arrives without it. Every surface that offers a login offers
+// this too, which is what keeps "zalogowany do wylogowania" true.
+func clearAuthCookie(w http.ResponseWriter, name, path string) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     name,
+		Value:    "",
+		Path:     path,
+		MaxAge:   -1,
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+	})
+}

@@ -188,7 +188,7 @@ test('index.html ships the hidden login panel with its own form', async () => {
   assert.match(html, /<p id="account-status"[^>]*role="status"[^>]*aria-live="polite"><\/p>/);
 });
 
-test('app.js logs in on the main page and locks the dialog to that account', async () => {
+test('app.js logs in on the main page and votes with that account afterwards', async () => {
   const app = await readFile(new URL('../js/app.js', import.meta.url), 'utf8');
   // The account module drives both the panel and the dialog.
   assert.match(app, /import \{[\s\S]*?\blogin\b[\s\S]*?\} from '\.\/logic\/account\.js'/);
@@ -198,42 +198,40 @@ test('app.js logs in on the main page and locks the dialog to that account', asy
   assert.match(app, /const result = await login\(fetch, loginUrl\(ui\.accountBase\), username, pin\)/);
   assert.match(app, /saveAccount\(safeSessionStorage\(\), result\.account\)/);
   assert.match(app, /clearAccount\(safeSessionStorage\(\)\)/);
-  // The send dialog reuses the very same credentials and locks them.
+  // The send dialog reuses the very same credentials without asking for them.
   assert.match(app, /sendEls\.accountUsername\.value = account \? account\.username : readUsername\(\)/);
   assert.match(app, /sendEls\.accountPin\.value = account \? account\.pin : ''/);
-  assert.match(app, /sendEls\.accountUsername\.readOnly = !!account/);
-  assert.match(app, /sendEls\.accountPin\.readOnly = !!account/);
-  // The panel is reachable from every view: the header's toggle shows it, and
-  // it starts folded on a voting page so the ranking keeps the screen.
+  // The panel is reachable from every view and starts folded on all of them,
+  // so it never pushes the ranking around; the header's buttons open it.
   assert.match(app, /function renderAccountPanel\(\)/);
-  assert.match(app, /if \(ui\.accountOpen === null\) ui\.accountOpen = !hasVoting/);
-  assert.match(app, /if \(els\.account\) els\.account\.hidden = !open/);
+  assert.match(app, /const mode = hasBase \? ui\.accountMode : null/);
+  assert.match(app, /if \(els\.account\) els\.account\.hidden = !shown\.panel/);
+  assert.match(app, /const shown = accountControls\(account, \{ hasBase, mode \}\)/);
+  assert.match(app, /function openAccountPanel\(mode, opener = null\)/);
 });
 
-test('the main page offers the dashboard in the header, logged in or not', async () => {
+test('the dashboard sits inside the account bubble, next to "Wyloguj"', async () => {
   const html = await readFile(new URL('../index.html', import.meta.url), 'utf8');
-  const link = html.match(/<a class="btn btn-ghost" id="account-me-link"[^>]*>[^<]*<\/a\s*>/);
-  assert.ok(link, 'the header has no #account-me-link');
-  const tag = link[0];
-  // Hidden by default like the other backend links, revealed once the page
-  // knows a backend — no login needed, /me asks for the credentials itself.
-  assert.match(tag, /\shidden/);
+  // The link belongs to the logged-in block of the bubble: it appears exactly
+  // while the session does, so it needs no hidden flag of its own.
+  const session = html.match(/<div id="account-session" class="account-session" hidden>([\s\S]*?)<\/div>/);
+  assert.ok(session, 'the bubble has no hidden #account-session block');
+  const link = session[1].match(/<a class="btn btn-ghost" id="account-me-link"[^>]*>[^<]*<\/a\s*>/);
+  assert.ok(link, 'the session block has no #account-me-link');
   assert.match(link[0], />Twoje głosowania</);
-  assert.match(html, /<div class="header-actions">[\s\S]*id="account-me-link"/);
+  assert.ok(!link[0].includes('hidden'), 'the link carries a second visibility flag');
   // Same tab as the other backend pages, so Back and /me's own header link
   // take the voter home again.
-  assert.ok(!tag.includes('target='), 'the dashboard link opens another tab');
+  assert.ok(!link[0].includes('target='), 'the dashboard link opens another tab');
+  // Beside the session's own action, not somewhere else in the bubble.
+  assert.match(session[1], /id="account-me-link"[\s\S]*id="account-logout-btn"/);
 
   const app = await readFile(new URL('../js/app.js', import.meta.url), 'utf8');
   assert.match(app, /accountMeLink: \$\('#account-me-link'\)/);
   // The href follows the ?api= base (same-origin when there is none), so the
   // dashboard cookie of that backend is sent.
-  assert.match(app, /els\.accountMeLink\.href = `\$\{apiBase \?\? ''\}\/me`/);
-  assert.match(app, /els\.accountMeLink\.hidden = false/);
-  // The logged-in block keeps the greeting and "Wyloguj", not a second link.
-  const session = html.match(/<div id="account-session" class="account-session" hidden>([\s\S]*?)<\/div>/);
-  assert.ok(session, 'the panel has no hidden #account-session block');
-  assert.ok(!session[1].includes('account-me-link'), 'the session block duplicates the header link');
+  assert.match(app, /els\.accountMeLink\.href = dashboardUrl\(ui\.accountBase\)/);
+  // The session block is what shows and hides it, with the greeting.
   assert.match(app, /els\.accountSession\.hidden = !account/);
 });
 
@@ -254,7 +252,7 @@ test('accountToggleLabel names the account behind the header toggle', () => {
   assert.equal(accountToggleLabel(ACCOUNT), 'Twoje konto: Ola Nowak');
 });
 
-test('the header carries the "Twoje konto" toggle on every view', async () => {
+test('the header carries the "Twoje konto" toggle in the logged-in state', async () => {
   const html = await readFile(new URL('../index.html', import.meta.url), 'utf8');
   const toggle = html.match(/<button[\s\S]*?id="account-toggle"[\s\S]*?<\/button>/);
   assert.ok(toggle, 'the header has no #account-toggle button');
@@ -270,20 +268,26 @@ test('the header carries the "Twoje konto" toggle on every view', async () => {
   assert.match(tag, /\shidden/);
   // In the header, next to the other backend links — the same header the voting
   // view shows, so login and logout are one click away there too.
-  assert.match(html, /<div class="header-actions">[\s\S]*id="account-toggle"[\s\S]*id="reset-btn"/);
+  assert.match(html, /<div class="header-actions">[\s\S]*id="account-toggle"[\s\S]*<\/div>/);
 
   const app = await readFile(new URL('../js/app.js', import.meta.url), 'utf8');
   assert.match(app, /accountToggle: \$\('#account-toggle'\)/);
-  assert.match(app, /els\.accountToggle\?\.addEventListener\('click', toggleAccountPanel\)/);
-  assert.match(app, /els\.accountToggle\.hidden = false/);
+  assert.match(
+    app,
+    /els\.accountToggle\?\.addEventListener\('click', \(\) => toggleAccountPanel\(els\.accountToggle\)\)/,
+  );
+  // Only a logged-in tab shows it: an anonymous visitor has "Utwórz konto" and
+  // "Zaloguj" instead, so the header never offers two ways to the same panel.
+  assert.match(app, /els\.accountToggle\.hidden = !shown\.toggle/);
   assert.match(app, /els\.accountToggle\.setAttribute\('aria-expanded', String\(open\)\)/);
   // The label carries the session into the header, so it shows without opening.
   assert.match(app, /els\.accountToggle\.textContent = accountToggleLabel\(account\)/);
-  // A click folds or unfolds the panel and moves the cursor where the next step
-  // is: the logout button of a logged-in tab, the username field otherwise.
-  assert.match(app, /ui\.accountOpen = ui\.accountOpen !== true/);
-  assert.match(app, /if \(ui\.account\) els\.accountLogout\?\.focus\(\)/);
-  assert.match(app, /else els\.accountUsername\?\.focus\(\)/);
+  // A click folds the bubble again, or opens it on the face a logged-in tab
+  // needs; closing hands the focus back to the button that opened it.
+  assert.match(app, /function closeAccountPanel\(\)/);
+  assert.match(app, /ui\.accountMode = null/);
+  assert.match(app, /openAccountPanel\('login', opener\)/);
+  assert.match(app, /ui\.accountOpener\?\.focus\(\)/);
 });
 
 test('the panel offers both the login and the logout control', async () => {
@@ -307,4 +311,38 @@ test('the panel offers both the login and the logout control', async () => {
   assert.match(logout[1], /ui\.account = null/);
   assert.match(logout[1], /renderAccount\(\)/);
   assert.match(logout[1], /showAccountStatus\('Wylogowano/);
+});
+
+test('logging out of the SPA also ends the browser-wide session', async () => {
+  const { logout, logoutUrl } = await import('../js/logic/account.js');
+
+  assert.equal(logoutUrl(null), '/api/logout');
+  assert.equal(logoutUrl('http://localhost:8080'), 'http://localhost:8080/api/logout');
+  assert.equal(logoutUrl('https://vote.example.com/'), 'https://vote.example.com/api/logout');
+
+  const calls = [];
+  const ok = async (url, options) => {
+    calls.push({ url, options });
+    return { ok: true, status: 204 };
+  };
+  assert.equal(await logout(ok, '/api/logout'), true);
+  assert.equal(calls[0].url, '/api/logout');
+  assert.equal(calls[0].options.method, 'POST');
+
+  // A backend that refuses or is unreachable never blocks the local logout.
+  assert.equal(await logout(async () => ({ ok: false, status: 500 }), '/api/logout'), false);
+  assert.equal(
+    await logout(async () => {
+      throw new Error('connection refused');
+    }, '/api/logout'),
+    false,
+  );
+
+  const app = await readFile(new URL('../js/app.js', import.meta.url), 'utf8');
+  // The tab forgets its copy of the credentials and the cookie goes with it, so
+  // /me and the create wizard are logged out too — one session, one way out.
+  const body = app.match(/function logoutAccount\(\) \{([\s\S]*?)\n\}/);
+  assert.ok(body, 'app.js has no logoutAccount');
+  assert.match(body[1], /clearAccount\(safeSessionStorage\(\)\)/);
+  assert.match(body[1], /void logout\(fetch, logoutUrl\(ui\.accountBase\)\)/);
 });

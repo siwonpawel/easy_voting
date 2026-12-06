@@ -139,6 +139,7 @@ var panelTemplate = template.Must(template.New("panel").Funcs(metaFuncMap).Parse
 <p class="count">Kod: <code>{{.Code}}</code> · Link do głosowania: <code>{{.VotingLink}}</code> · Rozpoczęcie: {{.StartsAt}} · Deadline: {{.Deadline}} · Liczba głosów: {{.Votes}}</p>
 {{if .NotStarted}}<p class="warn">Głosowanie jeszcze się nie rozpoczęło ({{.StartsAt}}) — jest niewidoczne dla głosujących i nie przyjmuje głosów.</p>{{end}}
 {{if .Closed}}<p class="warn">Głosowanie zakończone {{.Deadline}} — wyniki są publiczne, panel nie wymaga już PIN-u.</p>{{end}}
+{{if .AuthorSession}}<p class="ok">Zalogowany jako twórca tego głosowania — PIN nie jest potrzebny. PIN nadal otwiera ten panel osobom bez tego konta.</p>{{end}}
 
 {{if .HasVotes}}
 <section>
@@ -471,10 +472,14 @@ type panelData struct {
 	DistRows    []panelDistRow
 	Submissions []panelSubmission
 
-	// CanManage is true when the request carries this voting's panel
-	// cookie: only then does the panel offer the deadline form (a closed
-	// voting's panel is public, but editing it is not).
+	// CanManage is true when the request carries this voting's panel cookie
+	// or belongs to the account that created it: only then does the panel
+	// offer the deadline form (a closed voting's panel is public, but
+	// editing it is not).
 	CanManage bool
+	// AuthorSession marks a panel reached with the creator's account
+	// instead of the PIN, so the page can say why it asked for nothing.
+	AuthorSession bool
 	// HasDeadline reports whether the voting has a deadline at all; the
 	// deadline section renders "brak" otherwise.
 	HasDeadline bool
@@ -574,7 +579,8 @@ func (s *Server) statsVoting(w http.ResponseWriter, r *http.Request) (store.Voti
 }
 
 // statsAuth resolves the voting of a stats-panel request and accepts the
-// panel cookie when it is valid. Otherwise it renders the PIN page itself —
+// request when it may manage the panel — its cookie, or the session of the
+// account that created the voting. Otherwise it renders the PIN page itself —
 // 200 for a page view, 401 for the panel's own POST forms — and returns false.
 // There is no WWW-Authenticate header in this flow: the lock is the page.
 // It guards the organizer-only actions (the delete flow), which stay locked
@@ -584,7 +590,7 @@ func (s *Server) statsAuth(w http.ResponseWriter, r *http.Request) (store.Voting
 	if !ok {
 		return store.Voting{}, false
 	}
-	if s.statsCookieValid(r, v) {
+	if s.statsAccess(r, v) {
 		return v, true
 	}
 	status := http.StatusOK
@@ -593,6 +599,29 @@ func (s *Server) statsAuth(w http.ResponseWriter, r *http.Request) (store.Voting
 	}
 	s.writeStatsPIN(w, v, "", status)
 	return store.Voting{}, false
+}
+
+// statsAccess reports whether this request may read and manage the voting's
+// panel: it carries the panel cookie, or the browser is signed in as the
+// account that created the voting. The creator typed this PIN when creating the
+// voting, so asking for it again on every visit is busywork; everyone else —
+// a voter, or the author signed out on a shared machine — still needs it.
+func (s *Server) statsAccess(r *http.Request, v store.Voting) bool {
+	return s.statsCookieValid(r, v) || s.isVotingAuthor(r, v)
+}
+
+// isVotingAuthor reports whether the browser's session belongs to the account
+// that created this voting. An ownerless voting (created before accounts were
+// recorded) has no author, only its PIN.
+func (s *Server) isVotingAuthor(r *http.Request, v store.Voting) bool {
+	if v.CreatedBy == "" {
+		return false
+	}
+	auth, found, err := s.meAccount(r)
+	if err != nil || !found {
+		return false
+	}
+	return auth.Username == v.CreatedBy
 }
 
 // writeStatsPIN renders the PIN page with the given status and error message.
@@ -648,15 +677,16 @@ func (s *Server) statsCookieValid(r *http.Request, v store.Voting) bool {
 // --- handlers ------------------------------------------------------------------
 
 // handleStatsPanel renders one voting's statistics panel. It is readable with
-// the panel cookie, and — once the voting's deadline has passed — without it:
-// results become public when voting closes. Everything else (the delete flow
-// and the deadline editor) stays behind the PIN.
+// the panel cookie, by the account that created the voting, and — once the
+// voting's deadline has passed — without either: results become public when
+// voting closes. Everything else (the delete flow and the deadline editor)
+// stays behind the PIN or the creator's session.
 func (s *Server) handleStatsPanel(w http.ResponseWriter, r *http.Request) {
 	v, ok := s.statsVoting(w, r)
 	if !ok {
 		return
 	}
-	if !s.statsCookieValid(r, v) && !votingClosed(v) {
+	if !s.statsAccess(r, v) && !votingClosed(v) {
 		s.writeStatsPIN(w, v, "", http.StatusOK)
 		return
 	}
@@ -920,13 +950,16 @@ func (s *Server) handleStatsDelete(w http.ResponseWriter, r *http.Request) {
 // buildPanel assembles the panel data for one voting: song statistics,
 // distribution histogram and the submissions list.
 func (s *Server) buildPanel(r *http.Request, v store.Voting) (panelData, error) {
+	author := s.isVotingAuthor(r, v)
 	data := panelData{
 		Title:      v.Title,
 		Code:       v.Code,
 		VotingLink: s.publicBaseURL(r) + "/v/" + v.Code,
 		Deadline:   s.formatDeadline(v.Deadline),
 		DistHeader: store.DistPoints,
-		CanManage:  s.statsCookieValid(r, v),
+		CanManage:  author || s.statsCookieValid(r, v),
+		// The panel opened on the creator's session, not on the PIN.
+		AuthorSession: author && !s.statsCookieValid(r, v),
 	}
 
 	// Both editors start from the voting's current dates.
