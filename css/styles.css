@@ -558,6 +558,29 @@ h2 {
   margin-left: auto;
 }
 
+/* "Did I vote?" on one row of the home page's lists: a vote this browser (or
+   its account) already sent, and — for a signed-in voter — the rows still open. */
+.voting-list-voted,
+.voting-list-notvoted {
+  font-size: 0.78rem;
+  font-weight: 600;
+  border-radius: 999px;
+  padding: 2px 8px;
+  white-space: nowrap;
+}
+
+.voting-list-voted {
+  color: #bbf7d0;
+  background: rgba(34, 197, 94, 0.14);
+  border: 1px solid rgba(34, 197, 94, 0.45);
+}
+
+.voting-list-notvoted {
+  color: var(--muted);
+  background: rgba(170, 164, 201, 0.1);
+  border: 1px solid var(--border);
+}
+
 /* "Wyniki" of a closed voting: its stats panel, public after the deadline. */
 .voting-list-results {
   color: var(--accent, #a78bfa);

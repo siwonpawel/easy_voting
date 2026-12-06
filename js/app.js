@@ -36,10 +36,12 @@ import {
   fetchVotingMeta,
   fetchVotingList,
   formatRemainingTime,
+  localVotedCodes,
   openVotingsMarkup,
   openVotingsUrl,
   pullOwnTotals,
   recentVotingsUrl,
+  rememberVoted,
   voterHistoryUrl,
   votingMetaUrl,
 } from './logic/votings.js';
@@ -1118,19 +1120,23 @@ async function showVotingLists(apiBase) {
     fetchVotingList(fetch, openVotingsUrl(apiBase)),
     fetchVotingList(fetch, recentVotingsUrl(apiBase)),
   ]);
+  // What this browser voted in, for the rows the backend cannot answer for: a
+  // logged-in tab gets `voted` with the list itself, an anonymous voter only
+  // has this record.
+  const localVoted = localVotedCodes(safeLocalStorage());
   showVotingSection(
     open,
     els.openVotings,
     els.openVotingsList,
     els.openVotingsEmpty,
-    (items) => openVotingsMarkup(items, apiBase),
+    (items) => openVotingsMarkup(items, apiBase, localVoted),
   );
   showVotingSection(
     closed,
     els.closedVotings,
     els.closedVotingsList,
     els.closedVotingsEmpty,
-    (items) => closedVotingsMarkup(items, apiBase),
+    (items) => closedVotingsMarkup(items, apiBase, localVoted),
   );
 }
 
@@ -1765,6 +1771,16 @@ async function submitResults() {
     if (id) note += ` (id: ${id})`;
     if (usedAccount) note += ' (zapisano na koncie)';
     sendEls.status.textContent = note;
+    // This browser now has a vote in this voting: the home page says so, even
+    // for a voter without an account (the backend answers it for a session).
+    rememberVoted(
+      safeLocalStorage(),
+      {
+        code: ui.votingCode ?? '',
+        key: votingKey(),
+        voter: sendEls.name.value.trim(),
+      },
+    );
     saveVoterName(sendEls.name.value.trim());
     // The username is remembered only when the vote really went to an account.
     if (usedAccount) saveUsername(account.username);

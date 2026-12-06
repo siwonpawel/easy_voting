@@ -322,6 +322,10 @@ type openVotingEntry struct {
 	Code     string  `json:"code"`
 	Title    string  `json:"title"`
 	Deadline *string `json:"deadline"` // RFC3339, null when the voting has none
+	// Voted tells the browser's own account whether it already sent a vote
+	// here. It is null (absent) for a request without a session: the list is
+	// public, and an anonymous visitor has no identity to look up.
+	Voted *bool `json:"voted,omitempty"`
 }
 
 type openVotingsResponse struct {
@@ -533,7 +537,7 @@ func (s *Server) hiddenUntilStart(ctx context.Context, votingKey string) bool {
 // vote data — just enough for the SPA home page to link to them.
 func (s *Server) handleOpenVotings(w http.ResponseWriter, r *http.Request) {
 	votings, err := s.store.OpenVotings(r.Context())
-	writeVotingList(w, votings, err, "failed to list open votings")
+	s.writeVotingList(w, r, votings, err, "failed to list open votings")
 }
 
 // handleRecentVotings serves the closed half of that list: votings whose
@@ -541,15 +545,20 @@ func (s *Server) handleOpenVotings(w http.ResponseWriter, r *http.Request) {
 // closed voting is public (no PIN), which is why the home page links to it.
 func (s *Server) handleRecentVotings(w http.ResponseWriter, r *http.Request) {
 	votings, err := s.store.RecentVotings(r.Context())
-	writeVotingList(w, votings, err, "failed to list recent votings")
+	s.writeVotingList(w, r, votings, err, "failed to list recent votings")
 }
 
-// writeVotingList renders one public voting list (open or recent) as JSON.
-func writeVotingList(w http.ResponseWriter, votings []store.ListedVoting, err error, failure string) {
+// writeVotingList renders one public voting list (open or recent) as JSON. A
+// request carrying the browser's account session also gets each voting's
+// `voted` flag: the home page then says which of them this account already
+// voted in. Without a session the flag is absent, and the list stays exactly
+// what an anonymous visitor gets.
+func (s *Server) writeVotingList(w http.ResponseWriter, r *http.Request, votings []store.ListedVoting, err error, failure string) {
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, failure)
 		return
 	}
+	voted, known := s.votedVotingKeys(r)
 	out := openVotingsResponse{Votings: make([]openVotingEntry, 0, len(votings))}
 	for _, v := range votings {
 		entry := openVotingEntry{Code: v.Code, Title: v.Title}
@@ -557,9 +566,58 @@ func writeVotingList(w http.ResponseWriter, votings []store.ListedVoting, err er
 			formatted := v.Deadline.Format(time.RFC3339)
 			entry.Deadline = &formatted
 		}
+		if known {
+			cast := s.votedIn(r, voted, v.Code)
+			entry.Voted = &cast
+		}
 		out.Votings = append(out.Votings, entry)
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// votedVotingKeys reads what the browser's account already voted in, indexed by
+// both the submission's voting key and its code — a submission carries its code
+// only when the page knew it, so either one may be the only match. The second
+// result is false when there is no account session (or the lookup failed), which
+// is what makes the list omit the flag instead of claiming "not voted" for
+// somebody it cannot identify.
+func (s *Server) votedVotingKeys(r *http.Request) (map[string]bool, bool) {
+	auth, found, err := s.meAccount(r)
+	if err != nil || !found {
+		return nil, false
+	}
+	subs, err := s.store.ListUserSubmissions(r.Context(), auth.Username)
+	if err != nil {
+		return nil, false
+	}
+	done := make(map[string]bool, len(subs)*2)
+	for _, sub := range subs {
+		if sub.VotingKey != "" {
+			done[sub.VotingKey] = true
+		}
+		if sub.VotingCode != "" {
+			done[sub.VotingCode] = true
+		}
+	}
+	return done, true
+}
+
+// votedIn reports whether the account behind `voted` already voted in the
+// voting with this code: by its code when the submission carries one, else by
+// the code's voting key. Votings are few and short, so the extra lookup only
+// happens for a voting the code index did not already match.
+func (s *Server) votedIn(r *http.Request, voted map[string]bool, code string) bool {
+	if voted[code] {
+		return true
+	}
+	if len(voted) == 0 {
+		return false
+	}
+	v, err := s.store.GetVoting(r.Context(), code)
+	if err != nil || v.VotingKey == "" {
+		return false
+	}
+	return voted[v.VotingKey]
 }
 
 func (s *Server) handleListSubmissions(w http.ResponseWriter, r *http.Request) {

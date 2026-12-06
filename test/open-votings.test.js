@@ -3,12 +3,16 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 
 import {
+  VOTED_STORAGE_KEY,
   closedVotingsMarkup,
   fetchVotingList,
   formatVotingDeadline,
+  localVotedCodes,
   openVotingsMarkup,
   openVotingsUrl,
+  readVoted,
   recentVotingsUrl,
+  rememberVoted,
   statsHref,
   votingHref,
   votingItems,
@@ -17,6 +21,16 @@ import {
 // The home page lists the votings that still accept votes, fetched from the
 // backend's public `GET /api/votings/open`. Everything here is DOM-free: the
 // page only injects the markup these helpers build.
+
+/** A minimal Storage stand-in (localStorage in the browser). */
+function memoryStorage(initial = {}) {
+  const data = new Map(Object.entries(initial));
+  return {
+    getItem: (key) => (data.has(key) ? data.get(key) : null),
+    setItem: (key, value) => data.set(key, String(value)),
+    removeItem: (key) => data.delete(key),
+  };
+}
 
 /** A stub fetch answering with the given body (or failing). */
 function stubFetch(body, { ok = true } = {}) {
@@ -66,8 +80,8 @@ test('openVotingItems keeps usable entries and drops the rest', () => {
     ],
   });
   assert.deepEqual(items, [
-    { code: 'giF2ztga', title: 'Finał 2026', deadline: '2026-12-31T21:00:00Z' },
-    { code: 'AbCd1234', title: 'AbCd1234', deadline: null },
+    { code: 'giF2ztga', title: 'Finał 2026', deadline: '2026-12-31T21:00:00Z', voted: null },
+    { code: 'AbCd1234', title: 'AbCd1234', deadline: null, voted: null },
   ]);
   assert.deepEqual(votingItems(null), []);
   assert.deepEqual(votingItems({}), []);
@@ -81,6 +95,69 @@ test('the rendered list links each open voting with its title and deadline', () 
   // The deadline-less voting gets no deadline span at all.
   assert.match(markup, /<a class="voting-list-link" href="\/v\/AbCd1234">Półfinał<\/a><\/li>/);
   assert.equal((markup.match(/<li /g) ?? []).length, 2);
+});
+
+test('votingItems keeps the backend\'s voted flag, and leaves it unknown otherwise', () => {
+  const items = votingItems({
+    votings: [
+      { code: 'giF2ztga', title: 'Finał', deadline: null, voted: true },
+      { code: 'AbCd1234', title: 'Półfinał', deadline: null, voted: false },
+      { code: 'ZyXw9876', title: 'Bez flagi', deadline: null },
+      { code: 'QwEr1234', title: 'Śmieci', deadline: null, voted: 'tak' },
+    ],
+  });
+  assert.deepEqual(
+    items.map((item) => item.voted),
+    [true, false, null, null],
+  );
+});
+
+test('each row says whether this browser already voted there', () => {
+  const markup = openVotingsMarkup(
+    [
+      { code: 'votedHere', title: 'Zagłosowane', deadline: null, voted: true },
+      { code: 'stillOpen', title: 'Otwarte', deadline: null, voted: false },
+      { code: 'unknown', title: 'Nieznane', deadline: null, voted: null },
+    ],
+    null,
+    new Set(['localOnly']),
+  );
+  // Voted: a badge, in both the backend's and the browser's own answer.
+  assert.match(markup, /Zagłosowane<\/a><span class="voting-list-voted"/);
+  assert.match(markup, /✓ Zagłosowano/);
+  // A signed-in voter's untouched voting says so.
+  assert.match(markup, /Otwarte<\/a><span class="voting-list-notvoted">Nie zagłosowano<\/span>/);
+  // Unknown stays bare: no claim either way.
+  assert.match(markup, /Nieznane<\/a><\/li>/);
+});
+
+test('the browser\'s own votes fill in where the backend said nothing', () => {
+  const items = [
+    { code: 'giF2ztga', title: 'Finał', deadline: null, voted: null },
+    { code: 'AbCd1234', title: 'Półfinał', deadline: null, voted: null },
+  ];
+  const markup = openVotingsMarkup(items, null, new Set(['giF2ztga']));
+  assert.match(markup, /Finał<\/a><span class="voting-list-voted"/);
+  assert.match(markup, /Półfinał<\/a><\/li>/);
+});
+
+test('a vote this browser sends is remembered, and read back as codes', () => {
+  const storage = memoryStorage();
+  assert.deepEqual([...localVotedCodes(storage)], []);
+  assert.equal(rememberVoted(storage, { code: 'giF2ztga', voter: 'Ola' }, new Date('2026-12-06T10:00:00Z')), true);
+  assert.deepEqual([...localVotedCodes(storage)], ['giF2ztga']);
+  // A second vote adds to the record instead of replacing it.
+  rememberVoted(storage, { key: 'aaa,bbb', voter: 'Ola' });
+  assert.deepEqual([...localVotedCodes(storage)].sort(), ['aaa,bbb', 'giF2ztga']);
+  const record = readVoted(storage);
+  assert.equal(record.ids.giF2ztga.voter, 'Ola');
+  assert.equal(record.ids.giF2ztga.at, '2026-12-06T10:00:00.000Z');
+  // Nothing to identify means nothing written.
+  assert.equal(rememberVoted(storage, { voter: 'Ola' }), false);
+  assert.equal(rememberVoted(null, { code: 'x' }), false);
+  // A broken record never throws and never claims a vote.
+  storage.setItem(VOTED_STORAGE_KEY, 'not json');
+  assert.deepEqual([...localVotedCodes(storage)], []);
 });
 
 test('the markup escapes titles and codes', () => {

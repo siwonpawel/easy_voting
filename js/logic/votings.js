@@ -251,7 +251,10 @@ export function votingItems(data) {
     seen.add(code);
     const title = typeof entry?.title === 'string' ? entry.title.trim() : '';
     const deadline = typeof entry?.deadline === 'string' && entry.deadline !== '' ? entry.deadline : null;
-    items.push({ code, title: title === '' ? code : title, deadline });
+    // The backend answers `voted` only for a request that carried the account
+    // session; anything else leaves it unknown (null), never "not voted".
+    const voted = typeof entry?.voted === 'boolean' ? entry.voted : null;
+    items.push({ code, title: title === '' ? code : title, deadline, voted });
   }
   return items;
 }
@@ -261,12 +264,13 @@ export function votingItems(data) {
  * the deadline appended when the voting has one. Empty when there is nothing
  * to show.
  *
- * @param {{ code: string, title: string, deadline: string | null }[]} items
+ * @param {{ code: string, title: string, deadline: string | null, voted?: boolean | null }[]} items
  * @param {string | null} [apiBase]
+ * @param {Set<string>} [localVoted] codes this browser voted in
  * @returns {string}
  */
-export function openVotingsMarkup(items, apiBase = null) {
-  return votingListMarkup(items, apiBase, false);
+export function openVotingsMarkup(items, apiBase = null, localVoted = new Set()) {
+  return votingListMarkup(items, apiBase, false, localVoted);
 }
 
 /**
@@ -278,12 +282,12 @@ export function openVotingsMarkup(items, apiBase = null) {
  * @param {string | null} [apiBase]
  * @returns {string}
  */
-export function closedVotingsMarkup(items, apiBase = null) {
-  return votingListMarkup(items, apiBase, true);
+export function closedVotingsMarkup(items, apiBase = null, localVoted = new Set()) {
+  return votingListMarkup(items, apiBase, true, localVoted);
 }
 
 /** Shared row builder of both lists. */
-function votingListMarkup(items, apiBase, withResults) {
+function votingListMarkup(items, apiBase, withResults, localVoted = new Set()) {
   if (!Array.isArray(items)) return '';
   return items
     .map((item) => {
@@ -294,9 +298,101 @@ function votingListMarkup(items, apiBase, withResults) {
         : '';
       return `<li class="voting-list-item"><a class="voting-list-link" href="${esc(
         votingHref(item.code, apiBase),
-      )}">${esc(item.title)}</a>${when}${results}</li>`;
+      )}">${esc(item.title)}</a>${when}${votedBadge(item, localVoted)}${results}</li>`;
     })
     .join('');
+}
+
+/**
+ * One row's "did I vote?" mark. `voted` (the backend's answer for the browser's
+ * account) wins; without it the browser's own record of the votes it sent
+ * decides, so an anonymous voter still sees their vote here. Neither says
+ * anything about a name it cannot identify, so an unknown row stays bare
+ * instead of claiming the voter did not vote.
+ *
+ * @param {{ code: string, voted?: boolean | null }} item
+ * @param {Set<string>} localVoted
+ * @returns {string}
+ */
+function votedBadge(item, localVoted) {
+  const code = typeof item?.code === 'string' ? item.code : '';
+  const voted = typeof item?.voted === 'boolean' ? item.voted : localVoted.has(code);
+  if (voted) {
+    return '<span class="voting-list-voted" title="Ten głos jest już zapisany">✓ Zagłosowano</span>';
+  }
+  if (item?.voted === false) {
+    return '<span class="voting-list-notvoted">Nie zagłosowano</span>';
+  }
+  return '';
+}
+
+/** localStorage key of this browser's own votes: one entry per voting code. */
+export const VOTED_STORAGE_KEY = 'easy-voting:voted';
+
+/**
+ * Remember that this browser sent a vote in one voting, so the home page can
+ * say so even for a voter without an account. The record is keyed by the
+ * voting's code when the page knows it (a list-opened voting always does) and
+ * by its voting key otherwise; the value is the voter name and the time, for
+ * the tooltip. Never throws: a storage that refuses to write only costs the
+ * badge.
+ *
+ * @param {Storage | null} storage
+ * @param {{ code?: string, key?: string, voter?: string }} entry
+ * @param {Date} [now]
+ * @returns {boolean} whether the record was written
+ */
+export function rememberVoted(storage, { code = '', key = '', voter = '' } = {}, now = new Date()) {
+  const id = typeof code === 'string' && code !== '' ? code : typeof key === 'string' ? key : '';
+  if (!storage || id === '') return false;
+  try {
+    const all = readVoted(storage);
+    all.ids[id] = { voter: String(voter ?? ''), at: now.toISOString() };
+    storage.setItem(VOTED_STORAGE_KEY, JSON.stringify(all));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * This browser's own votes: `{ ids: { <code>: { voter, at } } }`, empty for a
+ * missing or unreadable record.
+ *
+ * @param {Storage | null} storage
+ * @returns {{ ids: Record<string, { voter: string, at: string }> }}
+ */
+export function readVoted(storage) {
+  const empty = { ids: {} };
+  if (!storage) return empty;
+  try {
+    const raw = storage.getItem(VOTED_STORAGE_KEY);
+    if (!raw) return empty;
+    const parsed = JSON.parse(raw);
+    const ids = parsed?.ids;
+    if (!ids || typeof ids !== 'object') return empty;
+    const clean = {};
+    for (const [id, value] of Object.entries(ids)) {
+      if (typeof id !== 'string' || id === '') continue;
+      clean[id] = {
+        voter: typeof value?.voter === 'string' ? value.voter : '',
+        at: typeof value?.at === 'string' ? value.at : '',
+      };
+    }
+    return { ids: clean };
+  } catch {
+    return empty;
+  }
+}
+
+/**
+ * The codes this browser has voted in, as a Set for the list markup.
+ *
+ * @param {Storage | null} storage
+ * @returns {Set<string>}
+ */
+export function localVotedCodes(storage) {
+  return new Set(Object.keys(readVoted(storage).ids));
 }
 
 /**
