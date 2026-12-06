@@ -69,6 +69,7 @@ LEFT JOIN (
 WHERE vs.voting_code = $1
 ORDER BY COALESCE(ag.total_points, 0) DESC,
 	COALESCE(ag.points_from_voters, 0) DESC,
+	COALESCE(ag.max_points, 0) DESC,
 	vs.video_id ASC
 `
 
@@ -107,8 +108,9 @@ type VotingStatsRow struct {
 // Per-song statistics of one managed voting. The order is the standings: total
 // points desc, then the number of voters that gave the song any points (points
 // above zero) desc — so of two songs on the same score, the one more people
-// voted for comes first — and finally the video id, which only keeps the result
-// stable for songs nobody scored.
+// voted for comes first — then the highest single score the song received, so
+// 8+5 beats 7+6 — and finally the video id, which only keeps the result stable
+// for songs nobody scored.
 func (q *Queries) VotingStats(ctx context.Context, code string) ([]VotingStatsRow, error) {
 	rows, err := q.db.Query(ctx, votingStats, code)
 	if err != nil {

@@ -29,11 +29,13 @@ export function totalsUrl(votingKey, apiBase = null) {
 
 /**
  * Normalize the totals payload into rows, ordered by points (desc), then by
- * vote count when the payload carries one, then by label. A song with a
- * non-numeric score counts as 0 points, so it still appears in the standings.
+ * vote count when the payload carries one, then by the song's best single
+ * score — the same tie-break the organizer panel's standings use — and finally
+ * by label. A song with a non-numeric score counts as 0 points, so it still
+ * appears in the standings.
  *
- * @param {{ totals?: Array<{ id?: string, artist?: string, title?: string, country?: string, year?: number | null, points?: number, votes?: number }> } | null} data
- * @returns {{ id: string, label: string, points: number, votes: number | null }[]}
+ * @param {{ totals?: Array<{ id?: string, artist?: string, title?: string, country?: string, year?: number | null, points?: number, votes?: number, best?: number }> } | null} data
+ * @returns {{ id: string, label: string, points: number, votes: number | null, best: number | null }[]}
  */
 export function totalRows(data) {
   const raw = Array.isArray(data?.totals) ? data.totals : [];
@@ -48,6 +50,7 @@ export function totalRows(data) {
       label: songLabel({ id, ...entry }),
       points: Number.isFinite(entry?.points) && entry.points > 0 ? Math.round(entry.points) : 0,
       votes: Number.isFinite(entry?.votes) && entry.votes >= 0 ? Math.round(entry.votes) : null,
+      best: Number.isFinite(entry?.best) && entry.best > 0 ? Math.round(entry.best) : null,
     });
   }
   return rows.sort(compareRows);
@@ -216,12 +219,18 @@ export function totalsSectionMarkup({ rows = [], error = false, loading = false,
   }>Odśwież</button></p>${body}`;
 }
 
-/** Points first, then the vote count (when known), then the label. */
+/**
+ * Points first, then the vote count (when known), then the best single score
+ * (when known), then the label: the organizer panel's standings order.
+ */
 function compareRows(a, b) {
   if (a.points !== b.points) return b.points - a.points;
   const votesA = a.votes ?? -1;
   const votesB = b.votes ?? -1;
   if (votesA !== votesB) return votesB - votesA;
+  const bestA = a.best ?? -1;
+  const bestB = b.best ?? -1;
+  if (bestA !== bestB) return bestB - bestA;
   const byLabel = a.label.localeCompare(b.label, 'pl');
   return byLabel !== 0 ? byLabel : a.id.localeCompare(b.id);
 }

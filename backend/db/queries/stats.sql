@@ -2,8 +2,9 @@
 -- Per-song statistics of one managed voting. The order is the standings: total
 -- points desc, then the number of voters that gave the song any points (points
 -- above zero) desc — so of two songs on the same score, the one more people
--- voted for comes first — and finally the video id, which only keeps the result
--- stable for songs nobody scored.
+-- voted for comes first — then the highest single score the song received, so
+-- 8+5 beats 7+6 — and finally the video id, which only keeps the result stable
+-- for songs nobody scored.
 SELECT
 	vs.video_id,
 	COALESCE(s.country, ''),
@@ -63,4 +64,5 @@ LEFT JOIN (
 WHERE vs.voting_code = sqlc.arg('code')
 ORDER BY COALESCE(ag.total_points, 0) DESC,
 	COALESCE(ag.points_from_voters, 0) DESC,
+	COALESCE(ag.max_points, 0) DESC,
 	vs.video_id ASC;

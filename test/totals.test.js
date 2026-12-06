@@ -64,23 +64,27 @@ test('totalRows keeps the labels the API serves and drops unusable entries', () 
   assert.equal(rows[1].label, 'Polska 2025 — Justyna Steczkowska – Gaja');
   // A song without catalog names falls back to its video id.
   assert.deepEqual(totalRows({ totals: [{ id: 'abc', points: 3 }] }), [
-    { id: 'abc', label: 'abc', points: 3, votes: null },
+    { id: 'abc', label: 'abc', points: 3, votes: null, best: null },
   ]);
 });
 
-test('totalRows orders by points, then votes, then label', () => {
+test('totalRows orders by points, then votes, then best score, then label', () => {
   const rows = totalRows({
     totals: [
       { id: 'b', artist: 'B', title: 'B', points: 6 },
       { id: 'a', artist: 'A', title: 'A', points: 12 },
       { id: 'c', artist: 'C', title: 'C', points: 0 },
       { id: 'd', artist: 'D', title: 'D', points: 6, votes: 3 },
+      { id: 'f', artist: 'F', title: 'F', points: 6, votes: 3, best: 5 },
+      { id: 'e', artist: 'E', title: 'E', points: 6, votes: 3, best: 4 },
     ],
   });
   assert.deepEqual(
     rows.map((row) => [row.id, row.points, row.votes]),
     [
       ['a', 12, null],
+      ['f', 6, 3],
+      ['e', 6, 3],
       ['d', 6, 3],
       ['b', 6, null],
       ['c', 0, null],
@@ -105,10 +109,10 @@ test('totalRows tolerates odd payloads and odd scores', () => {
   assert.deepEqual(totalRows({}), []);
   assert.deepEqual(totalRows({ totals: 'nope' }), []);
   assert.deepEqual(totalRows({ totals: [{ id: 'x', points: '9' }] }), [
-    { id: 'x', label: 'x', points: 0, votes: null },
+    { id: 'x', label: 'x', points: 0, votes: null, best: null },
   ]);
   assert.deepEqual(totalRows({ totals: [{ id: 'x', points: -3 }] }), [
-    { id: 'x', label: 'x', points: 0, votes: null },
+    { id: 'x', label: 'x', points: 0, votes: null, best: null },
   ]);
 });
 

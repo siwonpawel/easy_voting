@@ -848,6 +848,9 @@ func (m *memStore) VotingStats(_ context.Context, code string) ([]store.SongStat
 		if stats[i].PointsFromVoters != stats[j].PointsFromVoters {
 			return stats[i].PointsFromVoters > stats[j].PointsFromVoters
 		}
+		if stats[i].MaxPoints != stats[j].MaxPoints {
+			return stats[i].MaxPoints.Int64 > stats[j].MaxPoints.Int64
+		}
 		return stats[i].VideoID < stats[j].VideoID
 	})
 	return stats, nil

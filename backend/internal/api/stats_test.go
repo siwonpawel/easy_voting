@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -260,4 +261,66 @@ func TestVotingStatsTieBreakByVoters(t *testing.T) {
 		t.Fatalf("the tie this test is about vanished: C %d, A %d",
 			stats[1].TotalPoints, stats[2].TotalPoints)
 	}
+}
+
+// TestVotingStatsTieBreakByBestScore pins the tie-break under the voters one:
+// two songs on the same total from the same number of voters are split by the
+// highest single score each received, so 8+5 beats 7+6 — and the id, which
+// would put the lower-scoring song first here, only breaks a full tie.
+func TestVotingStatsTieBreakByBestScore(t *testing.T) {
+	ctx := context.Background()
+	ts, st := newTestServer(Config{})
+	t.Cleanup(ts.Close)
+
+	ids := []string{
+		"AAAAAAAAAAA", "BBBBBBBBBBB", "CCCCCCCCCCC", "DDDDDDDDDDD", "EEEEEEEEEEE",
+		"FFFFFFFFFFF", "GGGGGGGGGGG", "HHHHHHHHHHH", "IIIIIIIIIII", "JJJJJJJJJJJ",
+	}
+	key := strings.Join(ids, ",")
+	created, err := st.CreateVoting(ctx, "Test", key, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := created.Code
+	song := func(id string) string {
+		return `{"id":"` + id + `","artist":"","title":""}`
+	}
+	// The higher-peaking song gets the larger id, so only the best-score rule
+	// can put it first.
+	high, low := ids[2], ids[0]
+
+	// Ala: C third (8) and A fourth (7).
+	submit(t, ts, key, code,
+		`{"voter":"Ala","code":"`+code+`","ranked":[`+
+			song(ids[3])+`,`+song(ids[4])+`,`+song(high)+`,`+song(low)+`],"unranked":[]}`)
+	// Bob: A sixth (5) and C seventh (4) — A 7+5 and C 8+4, both 12 from two.
+	submit(t, ts, key, code,
+		`{"voter":"Bob","code":"`+code+`","ranked":[`+
+			song(ids[5])+`,`+song(ids[6])+`,`+song(ids[7])+`,`+song(ids[8])+`,`+song(ids[9])+`,`+
+			song(low)+`,`+song(high)+`],"unranked":[]}`)
+
+	stats, err := st.VotingStats(ctx, code)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats[0].VideoID != high || stats[1].VideoID != low {
+		t.Fatalf("standings start %s, %s; want %s, %s (order %v)",
+			stats[0].VideoID, stats[1].VideoID, high, low, describeStats(stats))
+	}
+	if stats[0].TotalPoints != stats[1].TotalPoints ||
+		stats[0].PointsFromVoters != stats[1].PointsFromVoters {
+		t.Fatalf("the tie this test is about vanished: %+v vs %+v", stats[0], stats[1])
+	}
+	if stats[0].MaxPoints.Int64 != 8 || stats[1].MaxPoints.Int64 != 7 {
+		t.Errorf("best scores = %v, %v; want 8, 7", stats[0].MaxPoints, stats[1].MaxPoints)
+	}
+}
+
+// describeStats renders the standings order for a failure message.
+func describeStats(stats []store.SongStats) []string {
+	out := make([]string, 0, len(stats))
+	for _, s := range stats {
+		out = append(out, fmt.Sprintf("%s(%d pkt, %d gł., max %d)", s.VideoID, s.TotalPoints, s.PointsFromVoters, s.MaxPoints.Int64))
+	}
+	return out
 }

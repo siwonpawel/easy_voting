@@ -273,8 +273,9 @@ type Store interface {
 	SetVotingStart(ctx context.Context, code string, startsAt time.Time) error
 	// VotingStats returns per-song statistics for a managed voting, ordered
 	// by total points desc, then by the number of voters that gave the song
-	// points desc, then video id asc. Songs of the catalog that never
-	// received a vote appear with zeros.
+	// points desc, then by the song's highest single score desc, then video
+	// id asc. Songs of the catalog that never received a vote appear with
+	// zeros.
 	VotingStats(ctx context.Context, code string) ([]SongStats, error)
 	// GetUserAuth returns the auth data of a user, or ErrNotFound.
 	GetUserAuth(ctx context.Context, username string) (UserAuth, error)
