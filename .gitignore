@@ -1,0 +1,2 @@
+# Console logs and traces dropped by the Playwright MCP browser tool.
+.playwright-mcp/

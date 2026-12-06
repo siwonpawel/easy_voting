@@ -1185,11 +1185,20 @@ function showNoServerNotice() {
 }
 
 /**
- * Reveal the header's "Wyniki Eurowizji" and "Statystyki Eurowizji" links once
- * the same backend that serves /create is known to be reachable (it serves the
- * /esc browse pages and the /esc/stats dashboard from the same origin). Hidden
- * by default so a standalone, backend-less copy of the SPA never offers a dead
- * link.
+ * The ESC dashboard ("Statystyki Eurowizji") is hidden for now: the backend keeps
+ * /esc/stats and everything behind it but links nothing to it (escStatsVisible in
+ * backend/internal/api/esc.go). This flag mirrors that decision for the header
+ * button, which stays in index.html so the feature is one word away from coming
+ * back — see docs/BACKEND.md, "Hidden for now".
+ */
+const ESC_STATS_VISIBLE = false;
+
+/**
+ * Reveal the header's "Wyniki Eurowizji" link once the same backend that serves
+ * /create is known to be reachable (it serves the /esc browse pages from the same
+ * origin). Hidden by default so a standalone, backend-less copy of the SPA never
+ * offers a dead link. The "Statystyki Eurowizji" button next to it keeps its
+ * address up to date but stays hidden while ESC_STATS_VISIBLE is false.
  */
 function showEscResultsLinks(escHref) {
   const link = els.escResultsLink;
@@ -1201,7 +1210,7 @@ function showEscResultsLinks(escHref) {
   const stats = els.escStatsLink;
   if (!stats) return;
   stats.href = `${escHref.replace(/\/+$/, '')}/stats`;
-  stats.hidden = false;
+  stats.hidden = !ESC_STATS_VISIBLE;
 }
 
 /* --------------------------------------------------------------- Results */

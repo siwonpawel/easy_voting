@@ -359,7 +359,7 @@ var escIndexTemplate = template.Must(template.New("escIndex").Funcs(metaFuncMap)
 ` + siteHeader + `
 <h1>Eurowizja</h1>
 <p class="count">Wszystkie edycje Konkursu Piosenki Eurowizji w bazie. Wybierz rok, żeby zobaczyć wyniki.</p>
-<p class="count"><a href="/esc/stats">Statystyki ogólne</a> — zwycięstwa i ulubieńcy głosujących w całej historii.</p>
+{{if escStatsOn}}<p class="count"><a href="/esc/stats">Statystyki ogólne</a> — zwycięstwa i ulubieńcy głosujących w całej historii.</p>{{end}}
 <section>
   <ul class="editions">
     {{range .Years}}
@@ -1026,7 +1026,7 @@ var escCountryTemplate = template.Must(template.New("escCountry").Funcs(metaFunc
 <body>
 ` + siteHeader + `
 <h1>{{.Name}}</h1>
-<p class="count"><a href="/esc">← wszystkie edycje</a> · <a href="/esc/stats">statystyki ogólne</a></p>
+<p class="count"><a href="/esc">← wszystkie edycje</a>{{if escStatsOn}} · <a href="/esc/stats">statystyki ogólne</a>{{end}}</p>
 <form class="esc-jump" method="get" action="/esc/country">
   <label>Kraj
     <select name="country" onchange="this.form.submit()">{{range .Countries}}<option value="{{.Code}}"{{if eq .Code $.Code}} selected{{end}}>{{.Label}}</option>{{end}}</select>
@@ -1396,6 +1396,18 @@ func escDecimal(v float64) string {
 }
 
 // --- overall statistics dashboard --------------------------------------------
+
+// escStatsVisible hides the all-time ESC dashboard ("Statystyki Eurowizji").
+// The feature stays whole — GET /esc/stats, its data, its charts and its tests —
+// but while this is false nothing links to it: not the SPA header, not /esc, not
+// a country page. Flip it to true and the links come back on their own
+// (templates read it through escStatsOn). The SPA mirrors the same decision in
+// js/app.js (ESC_STATS_VISIBLE); docs/BACKEND.md, "Hidden for now", records why
+// and how to bring it back.
+const escStatsVisible = false
+
+// escStatsOn is escStatsVisible for the templates: {{if escStatsOn}}…{{end}}.
+func escStatsOn() bool { return escStatsVisible }
 
 // escStatsMinVotes is the minimum number of votes a country must have received
 // before the dashboard ranks it among the voters' favourites: below it a

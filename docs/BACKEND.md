@@ -315,6 +315,34 @@ the data the server exposes:
   `(year, country_code, performer, song)` answers 409 with a Polish message,
   and an entry that no longer matches the form's identity answers 404.
 
+### Hidden for now: the all-time dashboard (`/esc/stats`)
+
+The aggregated dashboard — winners per country, the all-time win chart, and the
+favourite / jury / televote rankings — is **hidden, not deleted**. The route and
+everything behind it stay in place (`GET /esc/stats`, `escStatsTemplate`, the
+`esc_*` queries, `esc_test.go`), but no page links to it any more:
+
+| surface | where | state |
+|---|---|---|
+| SPA header button "Statystyki Eurowizji" | `index.html` `#esc-stats-link` | in the markup, stays `hidden` |
+| SPA reveal | `js/app.js`, `ESC_STATS_VISIBLE` | `false` — the button keeps its `href` but is never unhidden |
+| `/esc` index | `internal/api/esc.go`, "Statystyki ogólne" line | wrapped in `{{if escStatsOn}}`, not rendered |
+| `/esc/country/{code}` | `internal/api/esc.go`, next to the back link | same guard, no dangling `·` |
+| the route itself | `GET /esc/stats` | **still answers 200**; reach it by typing the URL |
+
+Two flags, one decision: `escStatsVisible` in `backend/internal/api/esc.go`
+(templates read it through `escStatsOn`, registered in `meta.go`) and
+`ESC_STATS_VISIBLE` in `js/app.js`. Set both to `true` to bring the feature back
+everywhere; nothing else has to change. `TestESCStatsHiddenFromEveryPage` pins
+the hidden state — including that the route keeps answering and that these two
+flags are still the switch — so flipping them is a one-line change plus that
+test's expectations.
+
+Why it is hidden rather than removed: the data and the page are wanted later, but
+the dashboard is not part of the voting story the app tells right now, and its
+numbers (aggregated over imported ESC results) would be the first thing a visitor
+reads as "the app's own results".
+
 ## Aggregated results (totals)
 
 Submitted rankings are aggregated server-side. The API exposes the running

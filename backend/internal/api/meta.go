@@ -46,6 +46,9 @@ const metaSiteName = "Easy Voting"
 var metaFuncMap = template.FuncMap{
 	"metaTags":        metaTags,
 	"privateMetaTags": privateMetaTags,
+	// The ESC pages ask this before offering a link to the all-time dashboard:
+	// it is hidden for now (see escStatsVisible in esc.go).
+	"escStatsOn": escStatsOn,
 }
 
 // metaTags renders the Open Graph + Twitter Card block of a public page.

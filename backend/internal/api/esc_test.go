@@ -2048,35 +2048,44 @@ func TestESCStatsPageStoreError(t *testing.T) {
 	}
 }
 
-// The dashboard is reachable from the app's main page and from the two pages it
-// summarises.
-func TestESCStatsLinks(t *testing.T) {
+// The dashboard is hidden for now: /esc/stats still answers, but no page links
+// to it — the SPA header, /esc and the country pages all stop offering it, and
+// the flags that bring it back are the ones this test pins.
+func TestESCStatsHiddenFromEveryPage(t *testing.T) {
 	ts, _ := newTestServer(Config{ESCStore: newESCFake()})
 	defer ts.Close()
+
+	// The route itself is intact: hiding is not deleting.
+	if status, body, _ := get(t, ts, "/esc/stats"); status != http.StatusOK ||
+		!strings.Contains(body, "statystyki") {
+		t.Fatalf("/esc/stats status = %d", status)
+	}
 
 	status, index, _ := get(t, ts, "/esc")
 	if status != http.StatusOK {
 		t.Fatalf("/esc status = %d", status)
 	}
-	if !strings.Contains(index, `<a href="/esc/stats">Statystyki ogólne</a>`) {
-		t.Error("/esc index does not link the dashboard")
+	if strings.Contains(index, `href="/esc/stats"`) {
+		t.Error("/esc still links the hidden dashboard")
 	}
-	// The link sits above the country list, not buried at the bottom.
-	if strings.Index(index, `href="/esc/stats"`) > strings.Index(index, "Statystyki według kraju") {
-		t.Error("/esc index links the dashboard below the country list")
+	if strings.Contains(index, "Statystyki ogólne") {
+		t.Error("/esc still offers the hidden dashboard's label")
 	}
 
 	status, country, _ := get(t, ts, "/esc/country/pl")
 	if status != http.StatusOK {
 		t.Fatalf("/esc/country/pl status = %d", status)
 	}
-	if !strings.Contains(country, `<a href="/esc/stats">statystyki ogólne</a>`) {
-		t.Error("country page does not link the dashboard next to its back link")
+	if strings.Contains(country, `href="/esc/stats"`) {
+		t.Error("country page still links the hidden dashboard")
+	}
+	// Its back link stays, without a dangling separator.
+	if !strings.Contains(country, `<a href="/esc">← wszystkie edycje</a></p>`) {
+		t.Error("country page lost its back link, or kept a dangling separator")
 	}
 
-	// The SPA at / is a static file, so its header link lives in the
-	// repository's index.html and is revealed by js/app.js once a backend
-	// answers — exactly like the "Wyniki Eurowizji" link next to it.
+	// The SPA keeps the header button in the markup — hidden — and js/app.js
+	// reveals it only through ESC_STATS_VISIBLE, which mirrors the Go flag.
 	page, err := os.ReadFile("../../../index.html")
 	if err != nil {
 		t.Fatalf("read index.html: %v", err)
@@ -2085,6 +2094,7 @@ func TestESCStatsLinks(t *testing.T) {
 		`id="esc-results-link" href="/esc"`,
 		`id="esc-stats-link" href="/esc/stats"`,
 		"Statystyki Eurowizji",
+		"Hidden for now",
 	} {
 		if !strings.Contains(string(page), want) {
 			t.Errorf("index.html missing %q", want)
@@ -2096,11 +2106,28 @@ func TestESCStatsLinks(t *testing.T) {
 	}
 	for _, want := range []string{
 		`escStatsLink: $('#esc-stats-link'),`,
-		"stats.href = `${escHref.replace(/\\/+$/, '')}/stats`;",
-		"stats.hidden = false;",
+		"const ESC_STATS_VISIBLE = false;",
+		"stats.hidden = !ESC_STATS_VISIBLE;",
 	} {
 		if !strings.Contains(string(app), want) {
 			t.Errorf("js/app.js missing %q", want)
+		}
+	}
+
+	// One switch per surface, and the docs say where they are.
+	if strings.Contains(string(app), "stats.hidden = false;") {
+		t.Error("js/app.js still unhides the dashboard button unconditionally")
+	}
+	if escStatsVisible {
+		t.Error("escStatsVisible is on: this test describes the hidden state")
+	}
+	docs, err := os.ReadFile("../../../docs/BACKEND.md")
+	if err != nil {
+		t.Fatalf("read docs/BACKEND.md: %v", err)
+	}
+	for _, want := range []string{"Hidden for now", "escStatsVisible", "ESC_STATS_VISIBLE", "/esc/stats"} {
+		if !strings.Contains(string(docs), want) {
+			t.Errorf("docs/BACKEND.md does not record %q", want)
 		}
 	}
 }
