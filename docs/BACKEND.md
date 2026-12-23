@@ -227,6 +227,16 @@ panel then notes "Głos usunięty. Konto `<username>` też usunięte — nie mia
 those buttons, and both `/stats/{code}/votes/delete[/confirm]` still answer 401
 (PIN page) without the cookie.
 
+Each entry of "Głosy" is numbered as "Głos 1/N". Above that list, **„Zmiany
+miejsc”** is an interactive, server-rendered SVG bump chart of the running
+standings: one line per song, starting at the voting's catalog order
+(„Start”) and moving through the cumulative places after each vote. The
+standings use the same tie-break as the final table (points, scoring voters,
+best single score, video id), and every song stays on the chart, including
+those on 0 points. Hovering or keyboard-focusing a line isolates that song;
+each point has a native tooltip with its place and cumulative points. The
+chart is HTML + inline SVG + CSS only — still no client-side JavaScript.
+
 The exact endpoint reference is documented in
 [backend/README.md](../backend/README.md).
 

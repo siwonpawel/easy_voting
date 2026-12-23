@@ -117,6 +117,23 @@ const panelStyle = `
   table.heat td.h3 { background: rgba(255,215,110,.46); }
   table.heat td.h4 { background: rgba(255,215,110,.6); }
   table.heat td.h5 { background: rgba(255,215,110,.75); }
+  /* The bump chart: one line per song, from the catalog order through every
+     vote. Hover/focus isolates a song without any client-side JavaScript. */
+  .rounds-chart-wrap { overflow-x: auto; margin: .5rem 0 1rem; border: 1px solid #2c2c44;
+                       border-radius: .4rem; background: #181822; }
+  .rounds-chart { display: block; }
+  .rounds-chart .grid-line { stroke: #2c2c44; stroke-width: 1; }
+  .rounds-chart .axis-label { fill: #a6a6c3; font-size: 11px; text-anchor: middle; }
+  .rounds-chart .place-label { fill: #a6a6c3; font-size: 11px; text-anchor: end; }
+  .rounds-chart .song { outline: none; cursor: default; }
+  .rounds-chart .song polyline { fill: none; stroke-width: 2; opacity: .9; }
+  .rounds-chart .song circle { stroke-width: 2; }
+  .rounds-chart .song-label { font-size: 12px; }
+  .rounds-chart .song:hover polyline, .rounds-chart .song:focus polyline { stroke-width: 4; opacity: 1; }
+  .rounds-chart .song:hover circle, .rounds-chart .song:focus circle { stroke-width: 3; }
+  .rounds-chart .song:hover .song-label, .rounds-chart .song:focus .song-label { font-weight: 700; }
+  .rounds-chart:has(.song:hover) .song:not(:hover),
+  .rounds-chart:has(.song:focus) .song:not(:focus) { opacity: .16; }
   details.fold { margin: .6rem 0 1rem; }
   details.fold summary { cursor: pointer; color: #c3c3dd; padding: .3rem 0; }
   details.fold[open] summary { border-bottom: 1px dashed #2c2c44; margin-bottom: .6rem; }
@@ -169,6 +186,37 @@ var panelTemplate = template.Must(template.New("panel").Funcs(metaFuncMap).Parse
     </div>
     {{end}}
   </div>
+
+  {{if .Rounds}}
+  <h3>Zmiany miejsc</h3>
+  <p class="hint">Każda linia to jeden utwór: miejsce przed głosowaniem („Start”)
+    i po kolejnych głosach. Najedź na linię albo punkt (lub przejdź klawiszem Tab),
+    aby podświetlić utwór; punkt pokazuje też jego miejsce i punkty.</p>
+  <div class="rounds-chart-wrap">
+    <svg class="rounds-chart" viewBox="0 0 {{.Rounds.Width}} {{.Rounds.Height}}"
+      width="{{.Rounds.Width}}" height="{{.Rounds.Height}}" role="img"
+      aria-label="Zmiany miejsc utworów po kolejnych głosach">
+      <title>Zmiany miejsc utworów po kolejnych głosach</title>
+      {{range .Rounds.Grid}}
+      <line class="grid-line" x1="{{.X1}}" y1="{{.Y}}" x2="{{.X2}}" y2="{{.Y}}"></line>
+      <text class="place-label" x="{{.LabelX}}" y="{{.LabelY}}">{{.Label}}</text>
+      {{end}}
+      {{range .Rounds.Axis}}
+      <text class="axis-label" x="{{.X}}" y="{{.Y}}">{{.Label}}</text>
+      {{end}}
+      {{range .Rounds.Songs}}
+      <g class="song" tabindex="0" stroke="{{.Color}}" fill="{{.Color}}">
+        <title>{{.FullLabel}}</title>
+        <polyline points="{{.Path}}"></polyline>
+        {{range .Points}}
+        <circle cx="{{.X}}" cy="{{.Y}}" r="3" fill="#181822"><title>{{.Tooltip}}</title></circle>
+        {{end}}
+        <text class="song-label" x="{{.LabelX}}" y="{{.LabelY}}">{{.Label}}</text>
+      </g>
+      {{end}}
+    </svg>
+  </div>
+  {{end}}
 
   <h3>Rozkład punktów</h3>
   <table class="heat">
@@ -225,7 +273,7 @@ var panelTemplate = template.Must(template.New("panel").Funcs(metaFuncMap).Parse
   {{range .Submissions}}
   <div class="sub">
     <div class="sub-top">
-      <p class="sub-head">Data: {{.CreatedAt}} — Głosujący: {{if .Voter}}{{.Voter}}{{else}}—{{end}}{{if .User}} (user: {{.User}}){{end}}</p>
+      <p class="sub-head">Głos {{.Number}}/{{.Total}} · Data: {{.CreatedAt}} — Głosujący: {{if .Voter}}{{.Voter}}{{else}}—{{end}}{{if .User}} (user: {{.User}}){{end}}</p>
       {{if $.CanManage}}
       <form method="post" action="/stats/{{$.Code}}/votes/delete">
         <input type="hidden" name="submission_id" value="{{.ID}}">
@@ -452,6 +500,8 @@ type panelRankedRow struct {
 
 type panelSubmission struct {
 	ID        int64
+	Number    int // 1-based position among the voting's submissions
+	Total     int // how many submissions the voting has
 	CreatedAt string
 	Voter     string
 	User      string
@@ -471,6 +521,9 @@ type panelData struct {
 	DistHeader  [11]int
 	DistRows    []panelDistRow
 	Submissions []panelSubmission
+	// Rounds is the interactive bump chart of places over the submissions;
+	// nil while the voting has no votes.
+	Rounds *panelRoundsChart
 
 	// CanManage is true when the request carries this voting's panel cookie
 	// or belongs to the account that created it: only then does the panel
@@ -1070,10 +1123,21 @@ func (s *Server) buildPanel(r *http.Request, v store.Voting) (panelData, error) 
 	if err != nil {
 		return panelData{}, errors.New("failed to list submissions")
 	}
+	catalog, err := s.store.ListSongs(r.Context(), v.Code)
+	if err != nil {
+		return panelData{}, errors.New("failed to load the song catalog")
+	}
+	songs, rounds := roundStandings(catalog, subs)
+	if len(rounds) > 0 {
+		data.Rounds = buildRoundsChart(songs, rounds)
+	}
+	total := len(subs)
 	data.Submissions = []panelSubmission{}
-	for _, sub := range subs {
+	for i, sub := range subs {
 		entry := panelSubmission{
 			ID:        sub.ID,
+			Number:    i + 1,
+			Total:     total,
 			CreatedAt: sub.CreatedAt.Format(time.RFC3339),
 			Voter:     sub.Voter,
 			User:      sub.UserID,
